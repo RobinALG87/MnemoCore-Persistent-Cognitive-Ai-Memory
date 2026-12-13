@@ -6,12 +6,16 @@ import importlib.util
 import subprocess
 import sys
 import tempfile
-import tomllib
 import zipfile
 from os import environ
 from pathlib import Path
 
 import pytest
+
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
 
 _WHEEL_BUILD_AVAILABLE = (
     importlib.util.find_spec("hatchling") is not None
