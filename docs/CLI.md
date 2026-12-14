@@ -196,6 +196,13 @@ mnemocore-v3 dream --db ./memory.db --json
 mnemocore-v3 dream --db ./memory.db --similarity 0.8 --max-clusters 50 --max-usd 0.02 --model mistral-small-latest
 ```
 
+**On/off:** `dream` planning is always offline and read-only. Model-backed
+runs are disabled by default and require an explicit opt-in switch
+(`MNEMOCORE_DREAM=1`, plus `MNEMOCORE_DREAM_PROVIDER`); see
+[`docs/DREAM.md`](DREAM.md) for the full switch matrix, budgets and agent
+operating procedure. The JSON output reports the current state under
+`dreaming.enabled`.
+
 Fields in `--json` output: `clusters`, `conflicts`, `skipped_exact_duplicates`,
 `estimated_input_tokens`, `estimated_output_tokens`, `estimated_usd`,
 `budget.within_budget` (true only if USD, input tokens, output tokens and call

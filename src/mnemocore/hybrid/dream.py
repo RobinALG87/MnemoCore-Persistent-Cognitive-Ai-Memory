@@ -27,9 +27,10 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
 from mnemocore.agent_memory.models import MemoryKind, MemoryRecord, MemoryScope
@@ -86,6 +87,16 @@ _WHITESPACE_RE = re.compile(r"\s+")
 
 class DreamError(ValueError):
     """Raised when a dream plan or proposal violates its contract."""
+
+
+class DreamDisabledError(DreamError):
+    """Raised when a model-backed dream is attempted while dreaming is off.
+
+    Dreaming is opt-in by design: nothing in MnemoCore schedules or triggers a
+    dream on its own. This error is the single, explicit refusal point so an
+    operator (or an agent acting for one) cannot start a billable run by
+    accident.
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -326,6 +337,179 @@ class NullDreamer:
 
     def propose(self, prompt: str, *, max_output_tokens: int) -> str:
         return '{"proposals":[]}'
+
+
+DREAM_ENV_PREFIX = "MNEMOCORE_DREAM_"
+TRUE_VALUES = frozenset({"1", "true", "yes", "on", "enabled"})
+FALSE_VALUES = frozenset({"0", "false", "no", "off", "disabled", ""})
+DREAM_PROVIDERS = frozenset({"none", "ollama", "openai-compat"})
+
+
+def _parse_bool(value: str, *, name: str) -> bool:
+    normalized = value.strip().lower()
+    if normalized in TRUE_VALUES:
+        return True
+    if normalized in FALSE_VALUES:
+        return False
+    raise DreamError(
+        f"{name} must be one of {sorted(TRUE_VALUES | FALSE_VALUES)}, got {value!r}"
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class DreamSettings:
+    """Opt-in switch and defaults for dreaming.
+
+    ``enabled`` is ``False`` by default and every model-backed entry point
+    refuses to run while it is false. Planning (``plan_dream``) is read-only and
+    offline, so it stays available; *spending tokens* does not.
+
+    Environment (all optional, read by :meth:`from_env`):
+
+    - ``MNEMOCORE_DREAM``: ``1/true/yes/on`` enables dreaming (default off).
+    - ``MNEMOCORE_DREAM_PROVIDER``: ``none`` | ``ollama`` | ``openai-compat``.
+    - ``MNEMOCORE_DREAM_MODEL``: model id passed to the provider.
+    - ``MNEMOCORE_DREAM_MAX_USD``, ``MNEMOCORE_DREAM_MAX_CALLS``,
+      ``MNEMOCORE_DREAM_MAX_INPUT_TOKENS``, ``MNEMOCORE_DREAM_MAX_OUTPUT_TOKENS``.
+    - ``MNEMOCORE_DREAM_SIMILARITY``, ``MNEMOCORE_DREAM_MAX_CLUSTERS``,
+      ``MNEMOCORE_DREAM_BATCH_SIZE``, ``MNEMOCORE_DREAM_ALLOW_WRITE``.
+    """
+
+    enabled: bool = False
+    provider: str = "none"
+    model: str | None = None
+    budget: DreamBudget = field(default_factory=DreamBudget)
+    similarity_threshold: float = DEFAULT_SIMILARITY_THRESHOLD
+    max_clusters: int = DEFAULT_MAX_CLUSTERS
+    batch_size: int = DEFAULT_BATCH_SIZE
+    include_superseded: bool = False
+    allow_write: bool = False
+
+    def __post_init__(self) -> None:
+        if self.provider not in DREAM_PROVIDERS:
+            raise DreamError(
+                f"provider must be one of {sorted(DREAM_PROVIDERS)}, "
+                f"got {self.provider!r}"
+            )
+        if not isinstance(self.budget, DreamBudget):
+            raise DreamError("budget must be a DreamBudget")
+
+    def ensure_enabled(self, action: str = "run a model-backed dream") -> None:
+        """Raise :class:`DreamDisabledError` unless dreaming is enabled."""
+        if not self.enabled:
+            raise DreamDisabledError(
+                f"dreaming is disabled; refusing to {action}. Set "
+                f"{DREAM_ENV_PREFIX.rstrip('_')}=1 (and "
+                f"{DREAM_ENV_PREFIX}PROVIDER) to opt in explicitly."
+            )
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str] | None = None) -> DreamSettings:
+        """Build settings from ``MNEMOCORE_DREAM_*`` variables (defaults otherwise)."""
+        source = os.environ if environ is None else environ
+
+        def _get(name: str) -> str | None:
+            value = source.get(f"{DREAM_ENV_PREFIX}{name}")
+            return None if value is None else str(value)
+
+        switch_name = DREAM_ENV_PREFIX.rstrip("_")
+        enabled_raw = source.get(switch_name)
+        enabled = (
+            False
+            if enabled_raw is None
+            else _parse_bool(str(enabled_raw), name=switch_name)
+        )
+        provider = (_get("PROVIDER") or "none").strip().lower()
+        model = _get("MODEL")
+        if model is not None and not model.strip():
+            model = None
+
+        budget = DreamBudget()
+        max_usd = _get("MAX_USD")
+        if max_usd is not None:
+            try:
+                budget = DreamBudget(
+                    max_input_tokens=budget.max_input_tokens,
+                    max_output_tokens=budget.max_output_tokens,
+                    max_usd=float(max_usd),
+                    max_calls=budget.max_calls,
+                )
+            except (DreamError, ValueError) as error:
+                raise DreamError(f"{DREAM_ENV_PREFIX}MAX_USD: {error}") from error
+        for env_name, attribute in (
+            ("MAX_CALLS", "max_calls"),
+            ("MAX_INPUT_TOKENS", "max_input_tokens"),
+            ("MAX_OUTPUT_TOKENS", "max_output_tokens"),
+        ):
+            raw = _get(env_name)
+            if raw is None:
+                continue
+            try:
+                parsed = int(raw)
+            except ValueError as error:
+                raise DreamError(
+                    f"{DREAM_ENV_PREFIX}{env_name} must be an integer"
+                ) from error
+            budget = DreamBudget(
+                max_input_tokens=(
+                    parsed
+                    if attribute == "max_input_tokens"
+                    else budget.max_input_tokens
+                ),
+                max_output_tokens=(
+                    parsed
+                    if attribute == "max_output_tokens"
+                    else budget.max_output_tokens
+                ),
+                max_usd=budget.max_usd,
+                max_calls=parsed if attribute == "max_calls" else budget.max_calls,
+            )
+
+        def _number(name: str, default: float) -> float:
+            raw = _get(name)
+            if raw is None:
+                return default
+            try:
+                return float(raw)
+            except ValueError as error:
+                raise DreamError(
+                    f"{DREAM_ENV_PREFIX}{name} must be a number"
+                ) from error
+
+        def _integer(name: str, default: int) -> int:
+            raw = _get(name)
+            if raw is None:
+                return default
+            try:
+                return int(raw)
+            except ValueError as error:
+                raise DreamError(
+                    f"{DREAM_ENV_PREFIX}{name} must be an integer"
+                ) from error
+
+        allow_write_raw = _get("ALLOW_WRITE")
+        include_superseded_raw = _get("INCLUDE_SUPERSEDED")
+        return cls(
+            enabled=enabled,
+            provider=provider,
+            model=model,
+            budget=budget,
+            similarity_threshold=_number("SIMILARITY", DEFAULT_SIMILARITY_THRESHOLD),
+            max_clusters=_integer("MAX_CLUSTERS", DEFAULT_MAX_CLUSTERS),
+            batch_size=_integer("BATCH_SIZE", DEFAULT_BATCH_SIZE),
+            include_superseded=(
+                False
+                if include_superseded_raw is None
+                else _parse_bool(
+                    include_superseded_raw, name=f"{DREAM_ENV_PREFIX}INCLUDE_SUPERSEDED"
+                )
+            ),
+            allow_write=(
+                False
+                if allow_write_raw is None
+                else _parse_bool(allow_write_raw, name=f"{DREAM_ENV_PREFIX}ALLOW_WRITE")
+            ),
+        )
 
 
 def _normalize_text(text: str) -> str:
@@ -884,7 +1068,11 @@ __all__ = [
     "DreamBudget",
     "DreamCluster",
     "DreamConflict",
+    "DREAM_ENV_PREFIX",
+    "DREAM_PROVIDERS",
+    "DreamDisabledError",
     "DreamError",
+    "DreamSettings",
     "DreamLedger",
     "DreamPlan",
     "DreamProposal",
@@ -898,6 +1086,8 @@ __all__ = [
     "NullDreamer",
     "PROPOSAL_OPS",
     "PROPOSAL_SCHEMA_HINT",
+    "FALSE_VALUES",
+    "TRUE_VALUES",
     "chunks",
     "estimate_dream_tokens",
     "plan_dream",

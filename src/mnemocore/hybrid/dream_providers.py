@@ -28,7 +28,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from .dream import ModelProfile
+from .dream import Dreamer, DreamSettings, ModelProfile, NullDreamer
 
 DEFAULT_TIMEOUT_SECONDS = 30.0
 DEFAULT_MAX_RETRIES = 2
@@ -89,6 +89,41 @@ def _validate_url(url: str) -> None:
             f"{parsed.scheme or '(none)'!r}",
             retryable=False,
         )
+
+
+def build_dreamer(
+    settings: DreamSettings,
+    *,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    host: str | None = None,
+) -> Dreamer:
+    """Construct the dreamer a :class:`DreamSettings` selects.
+
+    Refuses to build anything while dreaming is disabled, so a billable
+    transport can never exist by accident. ``provider="none"`` returns
+    :class:`~mnemocore.hybrid.dream.NullDreamer` (a no-op proposer) instead of
+    raising, but only when dreaming was explicitly enabled.
+    """
+    settings.ensure_enabled("build a dream provider")
+    provider = settings.provider
+    if provider == "none":
+        return NullDreamer()
+    if provider == "ollama":
+        return OllamaDreamer(
+            host=host or "http://127.0.0.1:11434",
+            model=settings.model or "llama3.1:8b",
+        )
+    if provider == "openai-compat":
+        return OpenAICompatibleDreamer(
+            base_url=base_url or "https://api.openai.com/v1",
+            model=settings.model or "gpt-4.1-nano",
+            api_key=api_key,
+        )
+    raise DreamProviderError(
+        f"unsupported provider {provider!r}; expected one of "
+        "'none', 'ollama', 'openai-compat'"
+    )
 
 
 def resolve_model(
@@ -267,6 +302,7 @@ __all__ = [
     "MAX_RESPONSE_BYTES",
     "MODEL_CATALOG",
     "OllamaDreamer",
+    "build_dreamer",
     "OpenAICompatibleDreamer",
     "resolve_model",
 ]

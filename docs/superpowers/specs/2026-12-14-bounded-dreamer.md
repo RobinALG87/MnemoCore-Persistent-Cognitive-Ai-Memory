@@ -116,12 +116,14 @@ would bring the per-run cost toward the original sub-cent target.
 
 ## 5. Phases
 
-1. **P1 (done)** planner, budget, validation, cache, CLI `dream` (dry-run).
+1. **P1 (done)** planner, budget, validation, cache, CLI `dream` (dry-run),
+   opt-in `DreamSettings` switch (default off) and `build_dreamer` factory.
 2. **P2 (done)** zero-dep providers (Ollama, OpenAI-compatible).
 3. **P3 (next)** gate wiring: feed proposals to `run_sleep_cycle`, promote only
    on positive held-out delta, persist with `derived_from` provenance.
-4. **P4** MCP tools (`memory_dream_plan`, `memory_dream_apply`) + host-agent
-   skill package for users without a local model.
+4. **P4 (partial)** agent operating reference `docs/DREAM.md` and the
+   proposal-only template `integrations/dreamer/memory-dreamer.md` are in place;
+   MCP tools (`memory_dream_plan`, `memory_dream_apply`) remain.
 5. **P5** `benchmarks/dream_eval.py`: deterministic-only vs dreamer-augmented
    (precision/recall, false-merge rate, retention@256, tokens).
 

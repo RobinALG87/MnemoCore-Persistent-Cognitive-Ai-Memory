@@ -581,7 +581,7 @@ def main(
             return 0
 
         if args.command == "dream":
-            from mnemocore.hybrid.dream import DreamBudget, plan_dream
+            from mnemocore.hybrid.dream import DreamBudget, DreamSettings, plan_dream
             from mnemocore.hybrid.dream_providers import resolve_model
 
             records: list[Any] = []
@@ -623,6 +623,16 @@ def main(
                 "within_limits": limits,
                 "within_budget": all(limits.values()),
             }
+            settings = DreamSettings.from_env()
+            payload["dreaming"] = {
+                "enabled": settings.enabled,
+                "provider": settings.provider,
+                "note": (
+                    "model-backed dreaming is enabled"
+                    if settings.enabled
+                    else "disabled; planning is offline and read-only"
+                ),
+            }
             lines = [
                 f"Scope: tenant={scope.tenant_id} user={scope.user_id} "
                 f"agent={scope.agent_id} workspace={scope.project_id or '-'}",
@@ -643,6 +653,12 @@ def main(
                     + ")"
                 ),
                 "Planning only: no model calls were made and nothing was written.",
+                (
+                    "Dreaming: enabled " f"(provider={settings.provider})"
+                    if settings.enabled
+                    else "Dreaming: disabled (planning is offline and read-only; "
+                    "set MNEMOCORE_DREAM=1 to opt in)"
+                ),
             ]
             for conflict in plan.conflicts[:5]:
                 lines.append(

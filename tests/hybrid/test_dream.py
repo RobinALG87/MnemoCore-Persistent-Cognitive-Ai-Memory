@@ -23,9 +23,11 @@ from mnemocore.hybrid import dream_providers
 from mnemocore.hybrid.dream import (
     DreamBudget,
     DreamCluster,
+    DreamDisabledError,
     DreamError,
     DreamLedger,
     DreamPlan,
+    DreamSettings,
     NullDreamer,
     estimate_dream_tokens,
     plan_dream,
@@ -449,6 +451,8 @@ def test_cli_dream_plans_offline_without_writing(tmp_path: Path) -> None:
     assert code == 0
     assert payload["clusters"] >= 1
     assert payload["budget"]["within_budget"] is True
+    assert payload["dreaming"]["enabled"] is False
+    assert payload["dreaming"]["provider"] == "none"
     assert "estimated_usd" in payload
     with SyncAgentMemory.open(db_path, scope=scope) as memory:
         assert len(memory.list(limit=100)) == before
@@ -863,3 +867,89 @@ def test_cli_dream_rejects_negative_budget(tmp_path: Path) -> None:
     )
     assert code == 1
     assert "max_usd" in err.getvalue()
+
+
+def test_dream_settings_are_off_by_default() -> None:
+    settings = DreamSettings()
+    assert settings.enabled is False
+    assert settings.provider == "none"
+    with pytest.raises(DreamDisabledError, match="MNEMOCORE_DREAM=1"):
+        settings.ensure_enabled()
+    with pytest.raises(DreamDisabledError):
+        dream_providers.build_dreamer(settings)
+
+
+def test_dream_settings_from_env_parses_all_switches() -> None:
+    settings = DreamSettings.from_env(
+        {
+            "MNEMOCORE_DREAM": "on",
+            "MNEMOCORE_DREAM_PROVIDER": "OLLAMA",
+            "MNEMOCORE_DREAM_MODEL": "phi4:mini",
+            "MNEMOCORE_DREAM_MAX_USD": "0.02",
+            "MNEMOCORE_DREAM_MAX_CALLS": "3",
+            "MNEMOCORE_DREAM_MAX_INPUT_TOKENS": "900",
+            "MNEMOCORE_DREAM_MAX_OUTPUT_TOKENS": "90",
+            "MNEMOCORE_DREAM_SIMILARITY": "0.8",
+            "MNEMOCORE_DREAM_MAX_CLUSTERS": "5",
+            "MNEMOCORE_DREAM_BATCH_SIZE": "2",
+            "MNEMOCORE_DREAM_ALLOW_WRITE": "1",
+            "MNEMOCORE_DREAM_INCLUDE_SUPERSEDED": "yes",
+        }
+    )
+    assert settings.enabled is True
+    assert settings.provider == "ollama"
+    assert settings.model == "phi4:mini"
+    assert settings.budget.max_usd == pytest.approx(0.02)
+    assert settings.budget.max_calls == 3
+    assert settings.budget.max_input_tokens == 900
+    assert settings.budget.max_output_tokens == 90
+    assert settings.similarity_threshold == pytest.approx(0.8)
+    assert settings.max_clusters == 5
+    assert settings.batch_size == 2
+    assert settings.allow_write is True
+    assert settings.include_superseded is True
+
+
+def test_dream_settings_from_env_defaults_to_off_when_absent() -> None:
+    settings = DreamSettings.from_env({})
+    assert settings.enabled is False
+    assert settings.provider == "none"
+
+
+@pytest.mark.parametrize(
+    ("env", "message"),
+    [
+        ({"MNEMOCORE_DREAM": "maybe"}, "must be one of"),
+        ({"MNEMOCORE_DREAM_MAX_USD": "free"}, "MAX_USD"),
+        ({"MNEMOCORE_DREAM_MAX_CALLS": "lots"}, "MAX_CALLS"),
+        ({"MNEMOCORE_DREAM_SIMILARITY": "high"}, "SIMILARITY"),
+        ({"MNEMOCORE_DREAM_MAX_CLUSTERS": "1.5"}, "MAX_CLUSTERS"),
+    ],
+)
+def test_dream_settings_reject_invalid_env(env: dict[str, str], message: str) -> None:
+    with pytest.raises(DreamError, match=message):
+        DreamSettings.from_env(env)
+
+
+def test_dream_settings_reject_unknown_provider() -> None:
+    with pytest.raises(DreamError, match="provider must be one of"):
+        DreamSettings(enabled=True, provider="magic")
+
+
+def test_build_dreamer_selects_the_configured_provider() -> None:
+    assert isinstance(
+        dream_providers.build_dreamer(DreamSettings(enabled=True)), NullDreamer
+    )
+    ollama = dream_providers.build_dreamer(
+        DreamSettings(enabled=True, provider="ollama", model="phi4:mini")
+    )
+    assert isinstance(ollama, dream_providers.OllamaDreamer)
+    assert ollama.model == "phi4:mini"
+
+    remote = dream_providers.build_dreamer(
+        DreamSettings(enabled=True, provider="openai-compat", model="gpt-4.1-nano"),
+        api_key="k",
+        base_url="https://example.test/v1",
+    )
+    assert isinstance(remote, dream_providers.OpenAICompatibleDreamer)
+    assert remote.base_url == "https://example.test/v1"
