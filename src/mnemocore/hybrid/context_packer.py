@@ -482,23 +482,23 @@ def pack_context(
     selected: list[_Candidate] = []
     token_counts: dict[str, int] = {}
     used_tokens = 0
-    skipped_redundant = 0
+    redundant_ids: set[str] = set()
     skipped_over_budget = 0
 
     while remaining:
         best_idx = -1
         best_key: tuple[float, float, str] | None = None
-        last_selected = selected[-1] if selected else None
 
         feasible: list[_Candidate] = []
+        keep: list[_Candidate] = []
         for cand in remaining:
             if used_tokens + cand.cost > token_budget:
+                # Budget only shrinks, so an over-budget candidate stays out.
                 skipped_over_budget += 1
                 continue
-            if last_selected is not None and _is_redundant_pair(
-                cand, last_selected, redundancy_threshold
-            ):
-                skipped_redundant += 1
+            keep.append(cand)
+            if any(_is_redundant_pair(cand, s, redundancy_threshold) for s in selected):
+                redundant_ids.add(cand.item.item_id)
                 continue
             feasible.append(cand)
 
@@ -525,7 +525,7 @@ def pack_context(
         for token in chosen.tokens:
             token_counts[token] = token_counts.get(token, 0) + 1
 
-        remaining = [c for i, c in enumerate(feasible) if i != best_idx]
+        remaining = [c for c in keep if c is not chosen]
 
     greedy_obj = _evaluate_subset(
         selected, coverage_weight=cov_w, term_weights=validated_weights
@@ -546,7 +546,7 @@ def pack_context(
         ),
         total_tokens=final_tokens,
         token_budget=token_budget,
-        skipped_redundant=skipped_redundant,
+        skipped_redundant=len(redundant_ids),
         skipped_over_budget=skipped_over_budget,
         objective_score=round(final_obj, 6),
     )
