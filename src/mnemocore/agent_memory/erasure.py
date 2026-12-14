@@ -7,13 +7,15 @@ import hashlib
 import os
 import random
 import sqlite3
+import threading
 import time
-from collections.abc import Iterator, Sequence
+import weakref
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 from uuid import uuid4
 
 from .errors import (
@@ -28,6 +30,159 @@ from .schema import _IMMUTABLE_TRIGGER_SQL
 
 _SQL_CHUNK_SIZE = 399
 _SQL_PAIR_CHUNK_SIZE = 199
+_SIDECAR_CLOSERS_LOCK = threading.Lock()
+_SIDECAR_CLOSERS_BY_PATH: dict[str, list[weakref.ref[Any]]] = {}
+
+
+def _canonical_sidecar_key(path: Path) -> str:
+    return os.path.abspath(os.fspath(path))
+
+
+def register_sidecar_closer(sidecar_path: Path, holder: Any) -> None:
+    """Register a projection-store connection holder (must define ``.close()``)."""
+    if str(sidecar_path) == ":memory:":
+        return
+    key = _canonical_sidecar_key(sidecar_path)
+    with _SIDECAR_CLOSERS_LOCK:
+        bucket = _SIDECAR_CLOSERS_BY_PATH.setdefault(key, [])
+        bucket[:] = [ref for ref in bucket if ref() is not None]
+        bucket.append(weakref.ref(holder))
+
+
+def unregister_sidecar_closer(sidecar_path: Path, holder: Any) -> None:
+    """Unregister a projection-store connection holder."""
+    if str(sidecar_path) == ":memory:":
+        return
+    key = _canonical_sidecar_key(sidecar_path)
+    with _SIDECAR_CLOSERS_LOCK:
+        bucket = _SIDECAR_CLOSERS_BY_PATH.get(key)
+        if not bucket:
+            return
+        remaining = [
+            ref for ref in bucket if (obj := ref()) is not None and obj is not holder
+        ]
+        if remaining:
+            _SIDECAR_CLOSERS_BY_PATH[key] = remaining
+        else:
+            _SIDECAR_CLOSERS_BY_PATH.pop(key, None)
+
+
+def close_sidecar_connections(sidecar_path: Path) -> None:
+    """Close any open projection-store handles targeting *sidecar_path*."""
+    if str(sidecar_path) == ":memory:":
+        return
+    key = _canonical_sidecar_key(sidecar_path)
+    with _SIDECAR_CLOSERS_LOCK:
+        refs = list(_SIDECAR_CLOSERS_BY_PATH.get(key, ()))
+    for ref in refs:
+        holder = ref()
+        if holder is not None:
+            close_fn: Callable[[], None] | None = getattr(holder, "close", None)
+            if callable(close_fn):
+                close_fn()
+
+
+def _scrub_hybrid_sidecar(
+    db_path: Path,
+    scope_key: str,
+    erased: set[str],
+) -> None:
+    """Physically erase *erased* IDs from co-located ``<db>.hybrid.db`` sidecar."""
+    sidecar_path = Path(f"{db_path}.hybrid.db")
+    if sidecar_path.is_symlink():
+        raise StorageError(
+            f"Refusing to scrub symlinked hybrid projection sidecar: {sidecar_path}"
+        )
+    if not sidecar_path.exists():
+        return
+
+    close_sidecar_connections(sidecar_path)
+    params = tuple(sorted(erased))
+    tmp_sidecar = sidecar_path.with_name(
+        f".{sidecar_path.name}.erase-{uuid4().hex}.tmp"
+    )
+    try:
+        with closing(sqlite3.connect(sidecar_path, timeout=10)) as source:
+            ckpt = source.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if ckpt is not None and int(ckpt[0]) != 0:
+                raise StorageError(
+                    f"Sidecar WAL checkpoint was blocked (busy={ckpt[0]}) for {sidecar_path}"
+                )
+            target = sqlite3.connect(tmp_sidecar)
+            try:
+                _restrict_file_permissions(tmp_sidecar)
+                source.backup(target)
+            finally:
+                target.close()
+
+        with closing(sqlite3.connect(tmp_sidecar)) as rewritten:
+            pre_mode = rewritten.execute("PRAGMA journal_mode=DELETE").fetchone()
+            if pre_mode is None or str(pre_mode[0]).lower() != "delete":
+                raise StorageError(
+                    "Temporary sidecar database failed to enter DELETE mode"
+                )
+            rewritten.execute("BEGIN IMMEDIATE")
+            has_embeddings = _table_exists(rewritten, "quantized_embeddings")
+            has_nodes = _table_exists(rewritten, "graph_nodes")
+            has_edges = _table_exists(rewritten, "graph_edges")
+            has_meta = _table_exists(rewritten, "projection_meta")
+            for chunk in _iter_chunks(params):
+                marks = ",".join("?" for _ in chunk)
+                if has_embeddings:
+                    rewritten.execute(
+                        f"DELETE FROM quantized_embeddings WHERE scope_key = ? AND memory_id IN ({marks})",
+                        (scope_key, *chunk),
+                    )
+                if has_nodes:
+                    rewritten.execute(
+                        f"DELETE FROM graph_nodes WHERE scope_key = ? AND memory_id IN ({marks})",
+                        (scope_key, *chunk),
+                    )
+            if has_edges:
+                for chunk in _iter_chunks(params, size=_SQL_PAIR_CHUNK_SIZE):
+                    marks = ",".join("?" for _ in chunk)
+                    rewritten.execute(
+                        f"DELETE FROM graph_edges WHERE scope_key = ? "
+                        f"AND (source_id IN ({marks}) OR target_id IN ({marks}))",
+                        (scope_key, *chunk, *chunk),
+                    )
+            if has_meta:
+                rewritten.execute(
+                    "DELETE FROM projection_meta WHERE scope_key = ?",
+                    (scope_key,),
+                )
+            rewritten.commit()
+            rewritten.execute("VACUUM")
+            post_mode = rewritten.execute("PRAGMA journal_mode=DELETE").fetchone()
+            if post_mode is None or str(post_mode[0]).lower() != "delete":
+                raise StorageError(
+                    "Temporary sidecar database did not remain in DELETE mode after VACUUM"
+                )
+            integrity = rewritten.execute("PRAGMA integrity_check").fetchone()
+            if integrity is None or integrity[0] != "ok":
+                raise sqlite3.IntegrityError(
+                    "sidecar erasure rewrite failed integrity_check"
+                )
+
+        with tmp_sidecar.open("r+b") as file_handle:
+            os.fsync(file_handle.fileno())
+        _restrict_file_permissions(tmp_sidecar)
+        os.replace(tmp_sidecar, sidecar_path)
+        for suffix in ("-wal", "-shm"):
+            Path(f"{sidecar_path}{suffix}").unlink(missing_ok=True)
+        _restrict_file_permissions(sidecar_path)
+    finally:
+        for candidate in (
+            tmp_sidecar,
+            Path(f"{tmp_sidecar}-wal"),
+            Path(f"{tmp_sidecar}-shm"),
+            Path(f"{tmp_sidecar}-journal"),
+        ):
+            if candidate.exists():
+                try:
+                    candidate.unlink()
+                except OSError:
+                    pass
 
 
 def _iter_chunks(
@@ -481,11 +636,17 @@ def physically_erase(
         with temporary.open("r+b") as file_handle:
             os.fsync(file_handle.fileno())
         _restrict_file_permissions(temporary)
+        # Fail closed BEFORE replacing the main database if a symlinked sidecar exists.
+        if Path(f"{path}.hybrid.db").is_symlink():
+            raise StorageError(
+                f"Refusing to erase with symlinked hybrid projection sidecar: {path}.hybrid.db"
+            )
         replacement_sha256 = _sha256_file(temporary)
         os.replace(temporary, path)
         for suffix in ("-wal", "-shm"):
             Path(f"{path}{suffix}").unlink(missing_ok=True)
         _restrict_file_permissions(path)
+        _scrub_hybrid_sidecar(path, scope_key, erased)
         if os.name != "nt":
             try:
                 directory_fd = os.open(path.parent, os.O_RDONLY)

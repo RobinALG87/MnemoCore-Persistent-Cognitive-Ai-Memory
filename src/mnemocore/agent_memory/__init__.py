@@ -35,6 +35,13 @@ from .checks import (
     verdict_from_tests,
 )
 from .client import AgentMemory, MemorySession, SyncAgentMemory, SyncMemorySession
+from .conflicts import (
+    STATEFUL_CONTRADICTION_KINDS,
+    ContradictionCandidate,
+    ContradictionConfig,
+    detect_contradictions,
+    find_contradictions,
+)
 from .erasure import ErasureReceipt
 from .errors import (
     AgentMemoryError,
@@ -129,6 +136,8 @@ __all__ = [
     "ContextItem",
     "ContextPack",
     "ContextualUtilityScore",
+    "ContradictionCandidate",
+    "ContradictionConfig",
     "DEFAULT_MAX_PINNED_BYTES",
     "DEFAULT_MAX_PINNED_LINES",
     "DownstreamBlastRadius",
@@ -158,6 +167,7 @@ __all__ = [
     "PrunePolicy",
     "RecallResult",
     "ReceiptError",
+    "STATEFUL_CONTRADICTION_KINDS",
     "ReviewBatch",
     "ReviewBudget",
     "ReviewFinding",
@@ -183,9 +193,11 @@ __all__ = [
     "compute_blast_radius",
     "delete_block",
     "derive_provenance",
+    "detect_contradictions",
     "export_bundle",
     "extract_provenance",
     "extract_trust",
+    "find_contradictions",
     "get_block",
     "import_bundle",
     "list_blocks",
