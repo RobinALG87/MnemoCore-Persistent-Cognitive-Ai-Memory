@@ -749,6 +749,46 @@ async def test_recall_uses_independent_valid_and_known_time_boundaries(tmp_path,
 
 
 @pytest.mark.asyncio
+async def test_recall_known_at_only_defaults_valid_time_to_now_documented(tmp_path, scope):
+    """P2-13 pinned semantics: known_at-only queries mean "known by known_at AND
+    valid at now" (valid-time defaults to now, not to known_at); when both are
+    given the axes intersect and an unsatisfiable combination is empty, not an
+    error."""
+    path = tmp_path / "known-at-only.db"
+    store = await SQLiteMemoryStore.open(path)
+    open_fact = await store.remember(
+        scope, "zebraopen fact", kind=MemoryKind.FACT
+    )
+    bounded = await _remember_fact(store, scope, content="zebrabounded fact")
+    await _wait_until_after(bounded.updated_at)
+    known_after = _canonical_timestamp(bounded.updated_at + timedelta(microseconds=1))
+    known_before = _canonical_timestamp(open_fact.created_at - timedelta(microseconds=1))
+
+    # known_at-only, known_at after creation: open fact is known and valid at
+    # now -> returned; the bounded fact (valid_to 2026-08-01, already past at
+    # real now) is NOT valid at now -> excluded. This pins "valid defaults to
+    # now" at the store level.
+    hits = await store.recall(scope, "zebraopen", known_at=known_after)
+    assert [r.memory.id for r in hits] == [open_fact.id]
+    assert await store.recall(scope, "zebrabounded", known_at=known_after) == []
+
+    # known_at before creation: nothing was known then -> documented empty.
+    assert await store.recall(scope, "zebraopen", known_at=known_before) == []
+
+    # known_at < as_of is allowed and intersects both axes: as_of beyond the
+    # bounded fact's valid_to -> empty (documented, no error); as_of inside
+    # its valid window -> returned.
+    assert await store.recall(
+        scope, "zebrabounded", as_of="2026-09-01T00:00:00Z", known_at=known_after
+    ) == []
+    hits2 = await store.recall(
+        scope, "zebrabounded", as_of="2026-07-15T00:00:00Z", known_at=known_after
+    )
+    assert [r.memory.id for r in hits2] == [bounded.id]
+    await store.close()
+
+
+@pytest.mark.asyncio
 async def test_recall_returns_complete_deduplicated_temporal_evidence_chain(tmp_path, scope):
     path = tmp_path / "timeline.db"
     store = await SQLiteMemoryStore.open(path)
@@ -1761,3 +1801,27 @@ async def test_rebuild_fails_closed_on_corrupt_foreign_supersession_payload(
     assert isinstance(caught.value.__cause__, ValidationError)
     assert _database_snapshot(path) == before
     await store.close()
+
+
+@pytest.mark.asyncio
+async def test_store_open_rejects_memory_db_path_early(tmp_path):
+    """P2-15: ':memory:' is rejected up front with a clear ValidationError instead
+    of failing later on a CWD-relative ':memory:.lock' sidecar file."""
+    from pathlib import Path
+
+    from mnemocore.agent_memory import AgentMemory
+
+    for bad in (":memory:", Path(":memory:")):
+        with pytest.raises(ValidationError, match=":memory:"):
+            await SQLiteMemoryStore.open(bad)
+
+    scope = MemoryScope(
+        tenant_id="tenant-a", user_id="user-a", agent_id="codex", project_id="p"
+    )
+    with pytest.raises(ValidationError, match="persistent filesystem path"):
+        await AgentMemory.open(":memory:", scope=scope)
+
+    # No stray lock/db files are created in the CWD.
+    assert not Path(":memory:.lock").exists()
+    assert not Path(":memory:").exists()
+    assert list(tmp_path.iterdir()) == []
