@@ -428,8 +428,12 @@ async def test_quarantine_partition_restore_rebuild_and_erasure(tmp_path: Path) 
         assert chain_res.valid is True
 
         # Erase wipes a quarantined record permanently and blast radius still sees leaf from root.
-        erased_receipt = await mem.erase([summary.id])
-        assert erased_receipt.erased_count == 1
+        # The leaf is derived from the summary, so erasure now requires cascade.
+        with pytest.raises(MemoryConflictError, match="derived"):
+            await mem.erase([summary.id])
+        erased_receipt = await mem.erase([summary.id], cascade=True)
+        assert set(erased_receipt.memory_ids) == {summary.id, leaf.id}
+        assert erased_receipt.erased_count == 2
         with pytest.raises(MemoryNotFoundError):
             await mem.get(summary.id, include_quarantined=True)
         assert (await mem.verify_chain()).valid is True
