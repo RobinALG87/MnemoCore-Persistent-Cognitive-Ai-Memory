@@ -22,7 +22,7 @@ from .errors import (
     StorageError,
     ValidationError,
 )
-from .hashchain import ChainVerificationResult
+from .hashchain import ChainVerificationResult, CommitmentVerificationResult
 from .manifest import StoreManifest
 from .models import (
     ContextPack,
@@ -596,6 +596,13 @@ class AgentMemory:
         result: ChainVerificationResult = await operation(self._scope)
         return result
 
+    async def verify_commitments(self) -> CommitmentVerificationResult:
+        operation = self._require_store_method(
+            "verify_commitments", "commitment verification"
+        )
+        result: CommitmentVerificationResult = await operation(self._scope)
+        return result
+
     async def manifest(self) -> StoreManifest:
         operation = self._require_store_method("manifest", "store manifests")
         result: StoreManifest = await operation(self._scope)
@@ -1147,6 +1154,9 @@ class SyncAgentMemory:
 
     def verify_chain(self) -> ChainVerificationResult:
         return self._run(self._client.verify_chain)
+
+    def verify_commitments(self) -> CommitmentVerificationResult:
+        return self._run(self._client.verify_commitments)
 
     def manifest(self) -> StoreManifest:
         return self._run(self._client.manifest)

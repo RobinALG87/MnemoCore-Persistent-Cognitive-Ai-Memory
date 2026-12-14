@@ -22,8 +22,13 @@ from .blocks import upsert_block as _upsert_block
 from .erasure import ErasureReceipt, database_operation_lock, physically_erase
 from .errors import ClosedStoreError, MemoryNotFoundError, ValidationError
 from .fingerprint import fingerprint_similarity
-from .hashchain import ChainVerificationResult, _normalize_hmac_key
+from .hashchain import (
+    ChainVerificationResult,
+    CommitmentVerificationResult,
+    _normalize_hmac_key,
+)
 from .hashchain import verify_chain as _verify_chain
+from .hashchain import verify_commitments as _verify_commitments
 from .manifest import StoreManifest
 from .manifest import build_manifest as _build_manifest
 from .models import (
@@ -638,6 +643,14 @@ class SQLiteMemoryStore:
                 expected_head_seq=expected_head_seq,
                 verify_triggers=verify_triggers,
             ),
+        )
+
+    async def verify_commitments(
+        self, scope: MemoryScope
+    ) -> CommitmentVerificationResult:
+        return await self._run(
+            _with_conn,
+            lambda conn: _verify_commitments(conn, scope.scope_key),
         )
 
     async def manifest(

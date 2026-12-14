@@ -540,7 +540,11 @@ def main(
         if args.command == "verify":
             with SyncAgentMemory.open(db_path, scope=scope) as memory:
                 verification = memory.verify_chain()
-            payload = asdict(verification)
+                commitments = memory.verify_commitments()
+            payload = {
+                "chain": asdict(verification),
+                "commitments": asdict(commitments),
+            }
             lines = [
                 f"Chain valid={verification.valid} entries={verification.entry_count} "
                 f"head_seq={verification.head_seq} head_hash={verification.head_hash}"
@@ -549,8 +553,15 @@ def main(
                 lines.append(
                     f"Error: {verification.error} (seq={verification.broken_seq})"
                 )
+            lines.append(
+                f"Commitments valid={commitments.valid} "
+                f"checked={commitments.checked_count} "
+                f"mismatched={len(commitments.mismatched_ids)} "
+                f"missing={len(commitments.missing_ids)} "
+                f"unanchored={len(commitments.unanchored_ids)}"
+            )
             _emit(out, payload, as_json=as_json, text_lines=lines)
-            return 0 if verification.valid else 1
+            return 0 if verification.valid and commitments.valid else 1
 
         if args.command == "manifest":
             with SyncAgentMemory.open(db_path, scope=scope) as memory:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import secrets
 import sqlite3
 from collections.abc import Mapping
@@ -131,6 +132,131 @@ def verify_salted_commitment(salt: str, content: str, expected_commitment: str) 
         return False
     actual = salted_commitment(salt, content)
     return hmac.compare_digest(actual, expected_commitment)
+
+
+@dataclass(frozen=True, slots=True)
+class CommitmentVerificationResult:
+    """Outcome of re-checking stored salted commitments against memory rows.
+
+    ``mismatched_ids`` lists memories whose row no longer matches its stored
+    commitment, or whose commitment no longer matches the audit-journal entry
+    that minted it. ``missing_ids`` lists memories without a commitment row.
+    ``unanchored_ids`` lists memories with no per-memory journal entry (legacy
+    v2-migrated or bundle-imported); they are checked against their stored
+    commitment only, and are not a failure.
+    """
+
+    scope_key: str
+    valid: bool
+    checked_count: int
+    mismatched_ids: tuple[str, ...] = ()
+    missing_ids: tuple[str, ...] = ()
+    unanchored_ids: tuple[str, ...] = ()
+
+
+def _safe_commitment_matches(salt: Any, text: Any, expected: Any) -> bool:
+    try:
+        return verify_salted_commitment(salt, text, expected)
+    except ValidationError:
+        return False
+
+
+def _journal_metadata_hash(payload_json: Any) -> str | None:
+    if not isinstance(payload_json, str):
+        return None
+    try:
+        payload = json.loads(payload_json)
+    except ValueError:
+        return None
+    if isinstance(payload, dict):
+        value = payload.get("metadata_hash")
+        if isinstance(value, str):
+            return value
+    return None
+
+
+def _digests_equal(left: Any, right: Any) -> bool:
+    if not isinstance(left, str) or not isinstance(right, str):
+        return False
+    return hmac.compare_digest(left.encode("utf-8"), right.encode("utf-8"))
+
+
+def verify_commitments(
+    conn: sqlite3.Connection, scope_key: str
+) -> CommitmentVerificationResult:
+    """Verify every memory row in ``scope_key`` against its salted commitments.
+
+    Each row's content and metadata are recomputed against the stored
+    ``content_hash``/``metadata_hash``, and the stored commitment is compared
+    with the lowest-``seq`` journal entry that minted it, so rewriting both the
+    row and the commitment table is still detected. Read-only.
+    """
+    rows = conn.execute(
+        """
+        SELECT m.id, m.content, m.metadata_json,
+               c.memory_id, c.content_salt, c.content_hash, c.metadata_hash
+        FROM memories AS m
+        LEFT JOIN memory_commitments AS c ON c.memory_id = m.id
+        WHERE m.scope_key = ?
+        ORDER BY m.id
+        """,
+        (scope_key,),
+    ).fetchall()
+    anchors: dict[str, tuple[Any, Any]] = {
+        str(memory_id): (commitment, payload_json)
+        for memory_id, commitment, payload_json in conn.execute(
+            """
+            SELECT a.memory_id, a.commitment, a.payload_json
+            FROM audit_journal AS a
+            JOIN (
+                SELECT memory_id, MIN(seq) AS seq
+                FROM audit_journal
+                WHERE scope_key = ? AND memory_id IS NOT NULL
+                  AND commitment IS NOT NULL
+                GROUP BY memory_id
+            ) AS first ON first.memory_id = a.memory_id AND first.seq = a.seq
+            WHERE a.scope_key = ?
+            """,
+            (scope_key, scope_key),
+        )
+    }
+    mismatched: list[str] = []
+    missing: list[str] = []
+    unanchored: list[str] = []
+    for (
+        memory_id,
+        content,
+        metadata_json,
+        commitment_id,
+        salt,
+        content_hash,
+        metadata_hash,
+    ) in rows:
+        if commitment_id is None:
+            missing.append(memory_id)
+            continue
+        ok = _safe_commitment_matches(
+            salt, content, content_hash
+        ) and _safe_commitment_matches(salt, metadata_json, metadata_hash)
+        anchor = anchors.get(memory_id)
+        if anchor is None:
+            unanchored.append(memory_id)
+        else:
+            anchored_commitment, payload_json = anchor
+            ok = ok and _digests_equal(content_hash, anchored_commitment)
+            anchored_metadata = _journal_metadata_hash(payload_json)
+            if anchored_metadata is not None:
+                ok = ok and _digests_equal(metadata_hash, anchored_metadata)
+        if not ok:
+            mismatched.append(memory_id)
+    return CommitmentVerificationResult(
+        scope_key=scope_key,
+        valid=not mismatched and not missing,
+        checked_count=len(rows),
+        mismatched_ids=tuple(sorted(mismatched)),
+        missing_ids=tuple(sorted(missing)),
+        unanchored_ids=tuple(sorted(unanchored)),
+    )
 
 
 def compute_entry_hash(
@@ -551,6 +677,7 @@ __all__ = [
     "REQUIRED_AUDIT_TRIGGERS",
     "REQUIRED_AUDIT_TRIGGER_SQL",
     "ChainVerificationResult",
+    "CommitmentVerificationResult",
     "GENESIS",
     "JournalEntry",
     "append_journal_entry",
@@ -559,5 +686,6 @@ __all__ = [
     "journal_head",
     "salted_commitment",
     "verify_chain",
+    "verify_commitments",
     "verify_salted_commitment",
 ]

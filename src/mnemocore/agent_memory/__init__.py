@@ -48,8 +48,10 @@ from .errors import (
 from .hashchain import (
     GENESIS,
     ChainVerificationResult,
+    CommitmentVerificationResult,
     JournalEntry,
     verify_chain,
+    verify_commitments,
 )
 from .manifest import (
     MANIFEST_FORMAT,
@@ -121,6 +123,7 @@ __all__ = [
     "CacheStableContextConfig",
     "CacheStableContextResult",
     "ChainVerificationResult",
+    "CommitmentVerificationResult",
     "CheckVerdict",
     "ClosedStoreError",
     "ContextItem",
@@ -195,6 +198,7 @@ __all__ = [
     "verdict_from_tests",
     "verify_bundle",
     "verify_chain",
+    "verify_commitments",
     "verify_manifest",
 ]
 
