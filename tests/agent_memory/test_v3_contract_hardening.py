@@ -508,9 +508,7 @@ def test_restrict_bundle_file_permissions_posix_0600_and_chmod_failure_is_best_e
     os.name != "nt",
     reason="Windows-only: exercises the nt branch via _ctypes.FormatError",
 )
-def test_restrict_bundle_file_permissions_nt_failure_is_loud(
-    tmp_path, monkeypatch
-):
+def test_restrict_bundle_file_permissions_nt_failure_is_loud(tmp_path, monkeypatch):
     from mnemocore.agent_memory import portable as portable_mod
     from mnemocore.agent_memory.portable import (
         BundleError,
