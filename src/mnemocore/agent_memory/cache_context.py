@@ -12,7 +12,6 @@ Pure Python standard library; lazily invokes MnemoCore's own submodular
 from __future__ import annotations
 
 import hashlib
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -22,6 +21,7 @@ from .blocks import MemoryBlock, render_blocks_prompt
 from .context import estimate_tokens
 from .errors import ValidationError
 from .models import MemoryKind, MemoryRecord, MemoryStatus
+from .untrusted import escape_untrusted_line as _escape_untrusted_line
 
 if TYPE_CHECKING:
     from mnemocore.hybrid.context_packer import PackableItem
@@ -37,10 +37,6 @@ DYNAMIC_TAIL_START = "<<<UNTRUSTED_STORED_CONTENT:DYNAMIC_TAIL>>>"
 DYNAMIC_TAIL_END = "<<<END_UNTRUSTED_STORED_CONTENT>>>"
 
 _UNTRUSTED_DEFAULT_TRUST = "untrusted-stored-content"
-_EMBEDDED_DELIMITER_RE = re.compile(
-    r"<<<\s*(?:END_)?UNTRUSTED_STORED_CONTENT(?::[A-Z0-9_]+)?\s*>>>",
-    re.IGNORECASE,
-)
 
 
 def _is_positive_int(value: Any) -> bool:
@@ -67,15 +63,6 @@ def _format_utc(value: datetime) -> str:
         .isoformat(timespec="seconds")
         .replace("+00:00", "Z")
     )
-
-
-def _escape_untrusted_line(text: str) -> str:
-    """Escape embedded delimiters, block closing tags, and newlines cleanly."""
-    cleaned = _EMBEDDED_DELIMITER_RE.sub("[ESCAPED_CONTENT_DELIMITER]", text)
-    cleaned = cleaned.replace("</memory_block>", "<\\/memory_block>")
-    cleaned = cleaned.replace(CACHE_BREAKPOINT_MARKER, "[ESCAPED_CACHE_BREAKPOINT]")
-    cleaned = cleaned.replace("\r\n", "\\n").replace("\r", "\\n").replace("\n", "\\n")
-    return cleaned
 
 
 def _extract_trust_label(record: MemoryRecord) -> str:
