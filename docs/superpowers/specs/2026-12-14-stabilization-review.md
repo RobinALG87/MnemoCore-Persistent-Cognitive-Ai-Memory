@@ -34,9 +34,9 @@ The core is sound. Scope isolation is enforced in SQL and backed by triggers, wr
   - `memory_record_outcome` accepts any caller `model_id` when the server is not pinned with `--model`.
   - *Requirement:* a supplied `model_id` must equal the session model (pinned, or `clientInfo.name` from `initialize`). Otherwise reject it.
 - **F1.6 — the packer is not order-invariant as claimed.** *Withdrawn — false positive: the original last-item filter permanently drops redundant candidates, so it is equivalent to checking every selected item (verified in Task 6; regression tests added).*
-  - `context_packer.pack_context` checks redundancy only against the *last* selected item, and permanently drops candidates.
-  - *Requirement:* check redundancy against every selected item.
-- **F1.7 — the docs contradict the code.** *Done (Task 7 docs commit).*
+  - ~~`context_packer.pack_context` checks redundancy only against the *last* selected item, and permanently drops candidates.~~ (withdrawn)
+  - ~~*Requirement:* check redundancy against every selected item.~~ (not required: already equivalent)
+- **F1.7 — the docs contradict the code.** *Done (326144a).*
   - `max_entity_df_ratio`: the docs say 0.15 and `min(500, …)`; the code uses 0.5 with no cap.
   - The runtime prefilter default is 1500, not 1000.
   - The RRF boost formula: the docs say `1/(k + rank/divisor)`; the code uses `divisor/(k + rank)`.

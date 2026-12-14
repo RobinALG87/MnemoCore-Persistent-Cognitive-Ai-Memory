@@ -17,10 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **F1.3 Unsigned bundle import**: unsigned bundles cannot overwrite an existing differing block unless `overwrite_blocks=True` (skips are counted in `ImportReport.blocks_skipped`), import sets `known_from` and the `remembered` event `occurred_at` to import time, caveat overflow raises `BundleError`, and the client fallback path keeps the keyed chain. **Behavior change**: unsigned imports no longer overwrite blocks or backdate knowledge time.
 - **F1.4 Erasure cascade**: `erase()` follows `derived_from` edges downstream and transitively, and requires `cascade=True` when supersession or derived dependents exist.
 - **F1.5 MCP outcome model**: `memory_record_outcome` rejects a `model_id` that differs from the session model (pinned `--model` or `clientInfo.name`), and rejects any `model_id` when the session has no identity. **Behavior change**: callers can no longer attribute outcomes to an arbitrary model.
-- **F1.6**: withdrawn as a false positive. The packer's redundancy filter already matches checking every selected item; added packer order-invariance regression tests only.
 
 ### Changed
 
+- F1.6 was withdrawn as a false positive: the packer's redundancy filter already matches checking every selected item, so there is no packer behavior change; only packer order-invariance regression tests were added.
 - **Behavior change**: `mnemocore-v3 verify` JSON is now `{"chain": ..., "commitments": ...}`, adds a commitments text line, and exits `0` only if both are valid.
 - **Docs**: aligned `max_entity_df_ratio` (`0.5`, no cap), prefilter thresholds (`1,000` on `HybridRetriever`, `1,500` runtime default), the RRF boost formula (`divisor / (rrf_k + rank)`), the FTS fallback claim, and the security guarantees (`SECURITY.md`, `docs/FORGETTING.md`) with the code.
 

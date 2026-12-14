@@ -99,7 +99,7 @@ by mode, and `verify_chain()` reports which mode it ran in via the result's
 ## Physical erasure (`erase()`) — coverage and limits
 
 - `erase()` rewrites the database without the selected exact-scope memories
-  (plus the supersession component when `cascade=True`), rebuilds and optimizes
+  (plus the supersession and derived (downstream) components when `cascade=True`), rebuilds and optimizes
   the FTS5 index, runs `VACUUM`, checks `integrity_check`/`foreign_key_check`,
   fsyncs, atomically replaces the file, and removes stale `-wal`/`-shm`
   sidecars. Regression tests scan the **raw file bytes**: a unique marker is
@@ -133,7 +133,7 @@ by mode, and `verify_chain()` reports which mode it ran in via the result's
 `memory_record_outcome` binds `model_id` to the session model identity (the
 pinned `--model`, otherwise `clientInfo.name` from `initialize`). A `model_id`
 that differs from it is rejected, and any `model_id` is rejected when the
-session has no identity; omitting `model_id` records under the session model.
+session has no identity; omitting `model_id` records under the session model (empty if the session has no identity).
 
 ## Security Best Practices for Users
 
