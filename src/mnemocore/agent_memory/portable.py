@@ -1838,6 +1838,7 @@ def import_bundle(
                     "imported": imported,
                     "skipped_existing": skipped_existing,
                     "blocks_imported": blocks_imported,
+                    "blocks_skipped": blocks_skipped,
                     "trust_ledger": bool(trust_ledger),
                 },
                 hmac_key=journal_hmac_key,

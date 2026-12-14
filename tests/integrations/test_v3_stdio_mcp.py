@@ -2501,6 +2501,35 @@ def test_record_outcome_rejects_model_id_without_session_identity(
     assert "no model identity" in result["content"][0]["text"]
 
 
+def test_record_outcome_accepts_model_id_matching_session_identity(
+    tmp_path: Path,
+) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "outcome_match.db"
+    mem_id = _seed_memory(db_path)
+    result = _run_outcome_session(
+        db_path,
+        client_name="claude-code",
+        arguments={
+            "memory_id": mem_id,
+            "task_id": "t1",
+            "delta": 1.0,
+            "model_id": "claude-code",
+        },
+    )
+    assert result["isError"] is False
+    conn = sqlite3.connect(str(db_path))
+    try:
+        rows = conn.execute(
+            "SELECT model_id FROM memory_outcome_observations WHERE memory_id = ?",
+            (mem_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+    assert rows == [("claude-code",)]
+
+
 def test_record_outcome_without_model_id_uses_session_model(tmp_path: Path) -> None:
     import sqlite3
 

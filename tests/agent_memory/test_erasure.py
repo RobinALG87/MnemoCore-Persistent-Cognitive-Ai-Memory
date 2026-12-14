@@ -155,6 +155,24 @@ async def test_erase_derived_only_does_not_pull_sources(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_cascade_erases_derived_of_one_source_and_keeps_other_source(tmp_path):
+    path = tmp_path / "memory.db"
+    scope = MemoryScope(user_id="local", agent_id="codex")
+    store = await SQLiteMemoryStore.open(path)
+    a = await store.remember(scope, "source a delta")
+    b = await store.remember(scope, "source b delta")
+    d = await store.remember_derived(
+        scope, "summary of a and b delta", source_memory_ids=[a.id, b.id]
+    )
+
+    receipt = await store.erase(scope, [a.id], cascade=True)
+
+    assert set(receipt.memory_ids) == {a.id, d.id}
+    assert (await store.get(scope, b.id)).content == "source b delta"
+    await store.close()
+
+
+@pytest.mark.asyncio
 async def test_erase_cascades_transitively_through_derived_chain(tmp_path):
     path = tmp_path / "memory.db"
     scope = MemoryScope(user_id="local", agent_id="codex")

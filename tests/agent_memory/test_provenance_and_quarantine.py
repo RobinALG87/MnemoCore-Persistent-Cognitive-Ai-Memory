@@ -750,10 +750,10 @@ async def test_remember_derived_is_atomic_when_relation_write_fails(
 
 
 @pytest.mark.asyncio
-async def test_supersede_inherits_min_trust_and_traces_supersedes_edges(
+async def test_supersede_replacement_is_untrusted_keeps_lineage_and_traces_supersedes_edges(
     tmp_path: Path,
 ) -> None:
-    """P1-6: supersede never launders trust and replacements join the blast radius."""
+    """P1-6/F1.2: replacements are external_untrusted, keep lineage, and join the blast radius."""
     db_path = tmp_path / "supersede-trust.db"
     scope = _scope()
     async with await AgentMemory.open(db_path, scope=scope) as mem:

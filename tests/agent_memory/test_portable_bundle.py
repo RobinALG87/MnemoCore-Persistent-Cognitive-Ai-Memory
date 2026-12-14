@@ -1026,6 +1026,83 @@ def test_unsigned_import_does_not_overwrite_existing_block(tmp_path: Path) -> No
         assert list_blocks(conn, scope)[0].value == "attacker text"
 
 
+def test_unsigned_import_skips_differing_read_only_block_without_raising(
+    tmp_path: Path,
+) -> None:
+    scope = _scope()
+    bundle = _persona_bundle(tmp_path, scope, "attacker text")
+    dst_path = tmp_path / "dst_readonly.db"
+    with SyncAgentMemory.open(dst_path, scope=scope):
+        pass
+    with closing(sqlite3.connect(dst_path)) as conn:
+        upsert_block(conn, scope, "persona", "operator text", read_only=True)
+        report = import_bundle(conn, scope, bundle)
+        assert report.blocks_skipped == 1
+        assert report.blocks_imported == 0
+        block = list_blocks(conn, scope)[0]
+        assert block.value == "operator text"
+        assert block.read_only is True
+
+
+async def test_async_client_import_bundle_overwrite_blocks_overwrites_unsigned_block(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+
+    from mnemocore.agent_memory.client import AgentMemory
+
+    scope = _scope()
+    bundle = await asyncio.to_thread(_persona_bundle, tmp_path, scope, "attacker text")
+    async with await AgentMemory.open(tmp_path / "async_dst.db", scope=scope) as mem:
+        await mem.upsert_block("persona", "operator text")
+        skipped = await mem.import_bundle(bundle)
+        assert skipped.blocks_skipped == 1
+        assert (await mem.get_block("persona")).value == "operator text"
+        report = await mem.import_bundle(bundle, overwrite_blocks=True)
+        assert report.blocks_imported == 1
+        assert report.blocks_skipped == 0
+        assert (await mem.get_block("persona")).value == "attacker text"
+
+
+def test_sync_client_import_bundle_overwrite_blocks_overwrites_unsigned_block(
+    tmp_path: Path,
+) -> None:
+    scope = _scope()
+    bundle = _persona_bundle(tmp_path, scope, "attacker text")
+    with SyncAgentMemory.open(tmp_path / "sync_dst.db", scope=scope) as mem:
+        mem.upsert_block("persona", "operator text")
+        skipped = mem.import_bundle(bundle)
+        assert skipped.blocks_skipped == 1
+        assert mem.get_block("persona").value == "operator text"
+        report = mem.import_bundle(bundle, overwrite_blocks=True)
+        assert report.blocks_imported == 1
+        assert report.blocks_skipped == 0
+        assert mem.get_block("persona").value == "attacker text"
+
+
+def test_bundle_imported_journal_payload_records_blocks_skipped(
+    tmp_path: Path,
+) -> None:
+    scope = _scope()
+    bundle = _persona_bundle(tmp_path, scope, "attacker text")
+    dst_path = tmp_path / "dst_journal.db"
+    with SyncAgentMemory.open(dst_path, scope=scope):
+        pass
+    with closing(sqlite3.connect(dst_path)) as conn:
+        upsert_block(conn, scope, "persona", "operator text")
+        import_bundle(conn, scope, bundle)
+        payload = json.loads(
+            conn.execute(
+                "SELECT payload_json FROM audit_journal "
+                "WHERE scope_key = ? AND event_type = 'bundle_imported' "
+                "ORDER BY seq DESC LIMIT 1",
+                (scope.scope_key,),
+            ).fetchone()[0]
+        )
+        assert payload["blocks_skipped"] == 1
+        assert verify_chain(conn, scope.scope_key).valid is True
+
+
 def test_identical_block_reimport_is_not_counted_as_skipped(tmp_path: Path) -> None:
     scope = _scope()
     bundle = _persona_bundle(tmp_path, scope, "same text")
