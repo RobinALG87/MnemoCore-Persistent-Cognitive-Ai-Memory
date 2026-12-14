@@ -642,6 +642,14 @@ def _extract_json_payload(raw: str) -> Any:
     return payload
 
 
+def _is_json_payload(raw: str) -> bool:
+    try:
+        _extract_json_payload(raw)
+    except DreamError:
+        return False
+    return True
+
+
 def validate_proposals(
     raw: str,
     *,
@@ -790,26 +798,42 @@ def run_dream(
             cluster, max_output_tokens=max_output_tokens_per_cluster
         )
         estimated_input = estimate_dream_tokens(prompt)
-        if not active_ledger.allows(estimated_input, max_output_tokens_per_cluster):
-            stopped_early = True
-            break
         cache_key = hashlib.sha256(
             f"{active_ledger.model.name if active_ledger.model else '-'}|"
             f"{max_output_tokens_per_cluster}|{prompt}".encode("utf-8")
         ).hexdigest()
         raw = store.get(cache_key)
         if raw is not None:
+            # Cached responses cost nothing: they neither consume budget nor
+            # can be refused by an exhausted one.
             cache_hits += 1
         else:
+            if not active_ledger.allows(estimated_input, max_output_tokens_per_cluster):
+                stopped_early = True
+                break
             try:
                 raw = dreamer.propose(
                     prompt, max_output_tokens=max_output_tokens_per_cluster
                 )
             except Exception as error:  # noqa: BLE001 - provider failures are data
+                # A failed attempt still counts: max_calls must bound network
+                # attempts even when every call fails, and the prompt may
+                # already have been billed.
+                active_ledger.record(estimated_input, 0)
                 errors.append(f"{cluster.cluster_id}: {type(error).__name__}: {error}")
                 continue
-            store[cache_key] = raw
-        active_ledger.record(estimated_input, estimate_dream_tokens(raw))
+            if not isinstance(raw, str):
+                active_ledger.record(estimated_input, 0)
+                errors.append(
+                    f"{cluster.cluster_id}: dreamer returned "
+                    f"{type(raw).__name__}, expected str"
+                )
+                continue
+            active_ledger.record(estimated_input, estimate_dream_tokens(raw))
+            # Only cache parseable payloads so a garbled response is retried on
+            # the next dream instead of being replayed forever.
+            if _is_json_payload(raw):
+                store[cache_key] = raw
         processed += 1
         # Only ids actually shown to the model are acceptable targets.
         validated, validation_errors = validate_proposals(
@@ -820,10 +844,12 @@ def run_dream(
         )
         if not validated:
             continue
-        gated = list(active_gate(cluster, validated))
-        accepted_ids = {id(proposal) for proposal in gated}
+        # Match by value, not object identity: a gate may rebuild equal
+        # proposals. Anything the gate returns that was not validated here is
+        # ignored, so a gate can only remove proposals, never inject them.
+        accepted = set(active_gate(cluster, validated))
         for proposal in validated:
-            if id(proposal) in accepted_ids:
+            if proposal in accepted:
                 proposals.append(proposal)
             else:
                 rejected.append((proposal, "deterministic gate rejected"))

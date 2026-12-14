@@ -252,22 +252,8 @@ def test_validate_proposals_rejects_unparseable_payload() -> None:
 
 
 def test_run_dream_stops_at_budget() -> None:
-    cluster = DreamCluster(
-        cluster_id="c0000",
-        kind=MemoryKind.FACT,
-        members=(("m-1", "alpha"), ("m-2", "alpha")),
-    )
-    plan = DreamPlan(
-        clusters=(cluster, cluster, cluster),
-        conflicts=(),
-        scope_key="scope",
-        considered_records=2,
-        skipped_exact_duplicates=0,
-        similarity_threshold=0.7,
-        batch_size=1,
-        estimated_input_tokens=0,
-        estimated_output_tokens=0,
-    )
+    # Distinct clusters: identical prompts would be served from the run cache.
+    plan = _plan_of(3)
     ledger = DreamLedger(DreamBudget(max_calls=1, max_input_tokens=10**6))
     dreamer = _CountingDreamer()
 
@@ -317,8 +303,9 @@ def test_run_dream_uses_cache_and_accounts_tokens() -> None:
     second = run_dream(plan, dreamer, ledger=ledger, cache=cache)
 
     assert first.calls == 1
-    assert second.calls == 2  # ledger accumulates across runs
+    assert second.calls == 1  # ledger accumulates; cache hits are not billed
     assert second.cache_hits == 1
+    assert second.input_tokens == first.input_tokens
     assert dreamer.calls == 1
     assert first.input_tokens > 0
     assert first.output_tokens > 0
@@ -605,3 +592,101 @@ def test_run_dream_only_accepts_ids_shown_in_the_prompt() -> None:
 
     assert report.proposals == ()
     assert any("unknown target ids" in error for error in report.errors)
+
+
+def _plan_of(count: int) -> DreamPlan:
+    clusters = tuple(
+        DreamCluster(
+            cluster_id=f"c{i:04d}",
+            kind=MemoryKind.FACT,
+            members=((f"x{i}", f"alpha note {i}"), (f"y{i}", f"alpha note {i}")),
+        )
+        for i in range(count)
+    )
+    return DreamPlan(
+        clusters=clusters,
+        conflicts=(),
+        scope_key="scope",
+        considered_records=2 * count,
+        skipped_exact_duplicates=0,
+        similarity_threshold=0.7,
+        batch_size=1,
+        estimated_input_tokens=0,
+        estimated_output_tokens=0,
+    )
+
+
+def test_run_dream_failed_calls_count_against_max_calls() -> None:
+    class _Raising:
+        calls = 0
+
+        def propose(self, prompt: str, *, max_output_tokens: int) -> str:
+            _Raising.calls += 1
+            raise RuntimeError("HTTP 500")
+
+    report = run_dream(
+        _plan_of(3), _Raising(), ledger=DreamLedger(DreamBudget(max_calls=1))
+    )
+
+    assert _Raising.calls == 1
+    assert report.calls == 1
+    assert report.stopped_early is True
+    assert report.clusters_processed == 0
+
+
+def test_run_dream_cache_hits_bypass_exhausted_budget() -> None:
+    model = dream_mod.ModelProfile("m", 1.0, 1.0)
+    cache: dict[str, str] = {}
+    plan = _plan_of(3)
+    warm = run_dream(
+        plan, _CountingDreamer(), ledger=DreamLedger(DreamBudget(), model), cache=cache
+    )
+    assert warm.calls == 3
+
+    dreamer = _CountingDreamer()
+    replay = run_dream(
+        plan,
+        dreamer,
+        ledger=DreamLedger(DreamBudget(max_calls=0, max_usd=0.0), model),
+        cache=cache,
+    )
+
+    assert dreamer.calls == 0
+    assert replay.cache_hits == 3
+    assert replay.calls == 0 and replay.usd == 0.0
+    assert replay.stopped_early is False
+
+
+def test_run_dream_does_not_cache_unparseable_or_non_string_responses() -> None:
+    class _Garbled:
+        calls = 0
+
+        def propose(self, prompt: str, *, max_output_tokens: int) -> Any:
+            _Garbled.calls += 1
+            return "no json here" if _Garbled.calls == 1 else None
+
+    cache: dict[str, str] = {}
+    first = run_dream(_plan_of(1), _Garbled(), cache=cache)
+    second = run_dream(_plan_of(1), _Garbled(), cache=cache)
+
+    assert cache == {}
+    assert _Garbled.calls == 2
+    assert first.cache_hits == second.cache_hits == 0
+    assert any("expected str" in error for error in second.errors)
+
+
+def test_run_dream_gate_matches_equal_rebuilt_proposals() -> None:
+    from dataclasses import replace
+
+    dreamer = _CountingDreamer(
+        {"proposals": [{"op": "merge", "target_ids": ["x0", "y0"], "text": "n"}]}
+    )
+
+    def rebuilding_gate(cluster: DreamCluster, proposals: Any) -> list[Any]:
+        injected = replace(proposals[0], target_ids=("x0",), text="forged")
+        return [replace(item) for item in proposals] + [injected]
+
+    report = run_dream(_plan_of(1), dreamer, gate=rebuilding_gate)
+
+    assert [p.text for p in report.proposals] == ["n"]
+    assert report.rejected == ()
