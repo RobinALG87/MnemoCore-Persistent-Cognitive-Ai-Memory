@@ -68,16 +68,25 @@ _CONNECTION_HOLDERS_BY_PATH: dict[str, list[weakref.ref[Any]]] = {}
 class _ConnectionHolder:
     """Mutable container owning one reusable SQLite connection for a store."""
 
-    __slots__ = ("path", "path_key", "conn", "__weakref__")
+    __slots__ = ("path", "path_key", "conn", "identity", "__weakref__")
 
     def __init__(self, path: Path) -> None:
         self.path = path
         self.path_key = _canonical_path_key(path)
         self.conn: sqlite3.Connection | None = None
+        self.identity: tuple[int, int] | None = None
 
     def get_or_open(self) -> sqlite3.Connection:
+        if self.conn is not None:
+            # The database file may have been atomically replaced by another
+            # process (e.g. physical erasure). Reopen on the new inode instead
+            # of serving stale reads from the old one.
+            current = _stat_identity(self.path)
+            if current is not None and current != self.identity:
+                self.close()
         if self.conn is None:
             self.conn = _connect(self.path, check_same_thread=False)
+            self.identity = _stat_identity(self.path)
         return self.conn
 
     def close(self) -> None:
@@ -213,11 +222,10 @@ def _stat_identity(path: Path) -> tuple[int, int] | None:
     return (st.st_dev, st.st_ino)
 
 
-def _invalidate_connection_caches(path: Path) -> None:
-    """Drop cached WAL, permission state, and pooled connections for *path*."""
+def _invalidate_file_caches(path: Path) -> None:
+    """Drop cached WAL and permission state for *path* (never closes connections)."""
     if str(path) == ":memory:":
         return
-    _close_cached_connections(path)
     keys = (
         _canonical_path_key(path),
         _canonical_path_key(Path(f"{path}-wal")),
@@ -227,6 +235,21 @@ def _invalidate_connection_caches(path: Path) -> None:
         _WAL_VERIFIED_FILES.pop(keys[0], None)
         for key in keys:
             _RESTRICTED_FILE_CACHE.pop(key, None)
+
+
+def _invalidate_connection_caches(path: Path) -> None:
+    """Drop cached WAL, permission state, and pooled connections for *path*.
+
+    Only call this while holding ``database_operation_lock(path)`` (e.g. during
+    physical erasure): closing pooled connections outside the lock would race
+    with other live stores using them. Outside the lock, use
+    ``_invalidate_file_caches``; ``_ConnectionHolder.get_or_open`` revalidates
+    the file identity and reopens lazily if the file was replaced.
+    """
+    if str(path) == ":memory:":
+        return
+    _close_cached_connections(path)
+    _invalidate_file_caches(path)
 
 
 def _restrict_database_files(path: Path) -> None:

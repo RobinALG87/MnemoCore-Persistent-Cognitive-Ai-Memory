@@ -1891,7 +1891,7 @@ def _current_windows_user_sid() -> str:
     if not advapi32.OpenProcessToken(
         kernel32.GetCurrentProcess(), token_query, ctypes.byref(token)
     ):
-        err = ctypes.get_last_error()
+        err = ctypes.get_last_error()  # type: ignore[attr-defined]
         raise BundleError(
             f"failed to open Windows process token for ACL restriction (error {err})"
         )
@@ -1901,7 +1901,7 @@ def _current_windows_user_sid() -> str:
             token, token_user_info_class, None, 0, ctypes.byref(needed)
         )
         if needed.value == 0:
-            err = ctypes.get_last_error()
+            err = ctypes.get_last_error()  # type: ignore[attr-defined]
             raise BundleError(
                 f"failed to query Windows token user size for ACL restriction (error {err})"
             )
@@ -1909,7 +1909,7 @@ def _current_windows_user_sid() -> str:
         if not advapi32.GetTokenInformation(
             token, token_user_info_class, buf, needed.value, ctypes.byref(needed)
         ):
-            err = ctypes.get_last_error()
+            err = ctypes.get_last_error()  # type: ignore[attr-defined]
             raise BundleError(
                 f"failed to read Windows token user for ACL restriction (error {err})"
             )
@@ -1918,11 +1918,15 @@ def _current_windows_user_sid() -> str:
         if not advapi32.ConvertSidToStringSidW(
             token_user.User.Sid, ctypes.byref(sid_ptr)
         ):
-            err = ctypes.get_last_error()
+            err = ctypes.get_last_error()  # type: ignore[attr-defined]
             raise BundleError(
                 f"failed to format Windows user SID for ACL restriction (error {err})"
             )
         try:
+            if not sid_ptr.value:
+                raise BundleError(
+                    "failed to resolve valid Windows user SID for ACL restriction"
+                )
             sid = ctypes.wstring_at(sid_ptr.value)
         finally:
             if sid_ptr.value:

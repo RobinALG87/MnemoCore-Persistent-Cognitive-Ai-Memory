@@ -61,6 +61,7 @@ from .sqlite_writes import (
     _history,
     _initialize_schema,
     _invalidate_connection_caches,
+    _invalidate_file_caches,
     _list,
     _register_connection_holder,
     _remember,
@@ -165,7 +166,11 @@ class SQLiteMemoryStore:
             )
         normalized_hmac_key = _normalize_hmac_key(hmac_key)
         resolved_path = Path(path).expanduser().resolve()
-        _invalidate_connection_caches(resolved_path)
+        # Do NOT close pooled connections here: this runs outside
+        # database_operation_lock and would race with other live stores on the
+        # same file. File caches are dropped and _ConnectionHolder.get_or_open
+        # revalidates the file identity, reopening if it was replaced.
+        _invalidate_file_caches(resolved_path)
         await asyncio.to_thread(_initialize_schema, resolved_path)
         return cls(resolved_path, hmac_key=normalized_hmac_key)
 
