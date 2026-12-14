@@ -1729,10 +1729,11 @@ def restrict_bundle_file_permissions(path: Path) -> None:
             ["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:F"],
             capture_output=True,
             text=True,
+            errors="replace",
             check=False,
         )
         if result.returncode != 0:
-            detail = (result.stderr or result.stdout).strip()
+            detail = (result.stderr or result.stdout or "").strip()
             raise BundleError(
                 f"failed to restrict bundle file ACLs on Windows for {path}: "
                 f"{detail or 'icacls exited with code ' + str(result.returncode)}"

@@ -463,7 +463,11 @@ def test_restrict_bundle_file_permissions_applies_user_only_acl_on_windows(tmp_p
     restrict_bundle_file_permissions(target)
 
     listing = subprocess.run(
-        ["icacls", str(target)], capture_output=True, text=True, check=True
+        ["icacls", str(target)],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        check=True,
     ).stdout
     # Inherited ACEs are gone ...
     assert "(I)" not in listing
@@ -477,7 +481,10 @@ def test_restrict_bundle_file_permissions_posix_0600_and_nt_failure_is_loud(
     tmp_path, monkeypatch
 ):
     from mnemocore.agent_memory import portable as portable_mod
-    from mnemocore.agent_memory.portable import BundleError, restrict_bundle_file_permissions
+    from mnemocore.agent_memory.portable import (
+        BundleError,
+        restrict_bundle_file_permissions,
+    )
 
     target = tmp_path / "bundle.json"
     target.write_text("{}", encoding="utf-8")

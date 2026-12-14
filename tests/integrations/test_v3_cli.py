@@ -788,7 +788,10 @@ def test_cli_recall_kind_pre_filters_before_limit(tmp_path: Path, limit: int) ->
 
     db_path = tmp_path / f"cli_kind_l{limit}.db"
     scope = MemoryScope(
-        tenant_id="local", user_id="default", agent_id="default", project_id="kind-limits"
+        tenant_id="local",
+        user_id="default",
+        agent_id="default",
+        project_id="kind-limits",
     )
     with SyncAgentMemory.open(db_path, scope=scope) as mem:
         for idx in range(8):
@@ -832,17 +835,13 @@ def test_cli_recall_kind_pre_filters_before_limit(tmp_path: Path, limit: int) ->
 def test_cli_rejects_memory_db_path_cleanly(tmp_path: Path) -> None:
     """P2-15: --db :memory: is rejected with a clear error and exit code 1."""
     err_buf = io.StringIO()
-    rc = main(
-        ["--db", ":memory:", "stats"], stdout=io.StringIO(), stderr=err_buf
-    )
+    rc = main(["--db", ":memory:", "stats"], stdout=io.StringIO(), stderr=err_buf)
     assert rc == 1
     assert ":memory:" in err_buf.getvalue()
     assert "persistent SQLite file path" in err_buf.getvalue()
     assert not (tmp_path / ":memory:.lock").exists()
     # Also when the db flag comes after the subcommand.
     err_buf2 = io.StringIO()
-    rc2 = main(
-        ["stats", "--db", ":memory:"], stdout=io.StringIO(), stderr=err_buf2
-    )
+    rc2 = main(["stats", "--db", ":memory:"], stdout=io.StringIO(), stderr=err_buf2)
     assert rc2 == 1
     assert ":memory:" in err_buf2.getvalue()

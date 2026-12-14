@@ -322,7 +322,9 @@ class AdmissionConfig:
         if not _is_real_float(self.dedup_threshold) or not (
             0.5 <= self.dedup_threshold <= 1.0
         ):
-            raise ValidationError("dedup_threshold must be a finite float in [0.5, 1.0]")
+            raise ValidationError(
+                "dedup_threshold must be a finite float in [0.5, 1.0]"
+            )
         if not _is_real_float(self.max_code_symbol_ratio) or not (
             0.0 < self.max_code_symbol_ratio <= 1.0
         ):

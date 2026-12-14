@@ -482,7 +482,6 @@ def test_sync_agent_memory_provenance_and_quarantine(tmp_path: Path) -> None:
         assert r.status is MemoryStatus.ACTIVE
 
 
-
 @pytest.mark.asyncio
 async def test_remember_rejects_caller_supplied_provenance(tmp_path: Path) -> None:
     """P1-1: every remember-family write path rejects caller-asserted provenance."""
@@ -535,7 +534,9 @@ async def test_remember_rejects_caller_supplied_provenance(tmp_path: Path) -> No
         assert {rec.id for rec in await mem.list()} == {src.id, fact.id}
 
 
-def test_sync_and_store_layers_reject_caller_supplied_provenance(tmp_path: Path) -> None:
+def test_sync_and_store_layers_reject_caller_supplied_provenance(
+    tmp_path: Path,
+) -> None:
     """P1-1: the sync facade and the store layer reject provenance without async context."""
     import asyncio
 
@@ -691,7 +692,11 @@ async def test_remember_derived_is_atomic_when_relation_write_fails(
                 setattr(self._real, name, value)
 
             def execute(self, sql: str, parameters: Any = ()) -> Any:
-                if sql.lstrip().upper().startswith("INSERT OR IGNORE INTO MEMORY_RELATIONS"):
+                if (
+                    sql.lstrip()
+                    .upper()
+                    .startswith("INSERT OR IGNORE INTO MEMORY_RELATIONS")
+                ):
                     raise RuntimeError("simulated kill during relation write")
                 return self._real.execute(sql, parameters)
 
@@ -916,9 +921,17 @@ async def test_fts_maintenance_is_gated_on_scope_and_id_uniqueness(
         cur = conn.execute(gated_delete, (rec_b.id, scope_b.scope_key))
         assert cur.rowcount == 1
         # Unscoped legacy form would have deleted it cross-scope (what the gate prevents).
-        conn.execute("INSERT INTO memory_fts (memory_id, content) VALUES (?, ?)", (rec_b.id, "Beta scope FTS canary."))
+        conn.execute(
+            "INSERT INTO memory_fts (memory_id, content) VALUES (?, ?)",
+            (rec_b.id, "Beta scope FTS canary."),
+        )
         conn.execute("DELETE FROM memory_fts WHERE memory_id = ?", (rec_b.id,))
-        assert conn.execute("SELECT COUNT(*) FROM memory_fts WHERE memory_id = ?", (rec_b.id,)).fetchone()[0] == 0
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM memory_fts WHERE memory_id = ?", (rec_b.id,)
+            ).fetchone()[0]
+            == 0
+        )
         conn.rollback()
 
     # End-to-end: quarantining in scope A removes only scope A's FTS row.

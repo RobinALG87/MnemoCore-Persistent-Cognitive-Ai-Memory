@@ -643,7 +643,9 @@ class TestAdmissionErrorTaxonomy:
         with pytest.raises(AgentMemoryError):
             evaluate(123)  # type: ignore[arg-type]
 
-    def test_evaluate_dedup_rejects_bad_existing_items_with_validation_error(self) -> None:
+    def test_evaluate_dedup_rejects_bad_existing_items_with_validation_error(
+        self,
+    ) -> None:
         with pytest.raises(ValidationError, match="existing_memories items"):
             AdmissionFilter().evaluate_dedup("some text", [123])  # type: ignore[list-item]
 

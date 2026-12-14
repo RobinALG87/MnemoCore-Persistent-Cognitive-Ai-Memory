@@ -548,9 +548,7 @@ def parse_temporal_query(
         and win_start < win_end
     ):
         # Keep the anchor point inside the half-open valid window.
-        valid_at = min(
-            max(valid_at, win_start), win_end - timedelta(microseconds=1)
-        )
+        valid_at = min(max(valid_at, win_start), win_end - timedelta(microseconds=1))
 
     accepted_by_pos = sorted(accepted, key=lambda item: item[2][0])
     spans = [item[2] for item in accepted_by_pos]

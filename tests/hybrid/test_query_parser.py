@@ -191,9 +191,7 @@ class TestParseTemporalQuery:
             "Outages since 2026-06-01 before 2026-06-01", reference_time=_REF
         )
         assert q.window_start == datetime(2026, 6, 1, 0, 0, tzinfo=timezone.utc)
-        assert q.window_end == datetime(
-            2026, 6, 1, 0, 0, 0, 1, tzinfo=timezone.utc
-        )
+        assert q.window_end == datetime(2026, 6, 1, 0, 0, 0, 1, tzinfo=timezone.utc)
         assert q.window_start < q.window_end
         assert q.valid_at == q.window_start
         assert q.window_start <= q.valid_at < q.window_end

@@ -124,7 +124,9 @@ def _extract_provenance_view(
     )
     raw_origin = provenance.get("origin")
     origin = (
-        raw_origin.strip() if isinstance(raw_origin, str) and raw_origin.strip() else None
+        raw_origin.strip()
+        if isinstance(raw_origin, str) and raw_origin.strip()
+        else None
     )
     caveats: list[str] = []
     raw_caveats = provenance.get("caveats", ())
@@ -151,7 +153,9 @@ def quarantine_restore_caveat(entry: MemoryHistoryEntry) -> str:
     if not isinstance(entry, MemoryHistoryEntry):
         raise ValidationError("entry must be a MemoryHistoryEntry")
     reason = entry.details.get("reason") if isinstance(entry.details, Mapping) else None
-    clean_reason = reason.strip() if isinstance(reason, str) and reason.strip() else "unspecified"
+    clean_reason = (
+        reason.strip() if isinstance(reason, str) and reason.strip() else "unspecified"
+    )
     return f"{_QUARANTINE_CAVEAT_PREFIX}{_format_utc(entry.created_at)}:{clean_reason}"
 
 
@@ -164,7 +168,8 @@ def _latest_quarantine_caveat(
     quarantined = [
         entry
         for entry in history
-        if isinstance(entry, MemoryHistoryEntry) and entry.action is MemoryEventType.QUARANTINED
+        if isinstance(entry, MemoryHistoryEntry)
+        and entry.action is MemoryEventType.QUARANTINED
     ]
     if not quarantined:
         return None
@@ -554,9 +559,7 @@ def compile_cache_stable_context(
         )
     if observation_truncated:
         tail_parts.append(
-            _truncation_notice(
-                "observations", len(obs_ids), observation_count_supplied
-            )
+            _truncation_notice("observations", len(obs_ids), observation_count_supplied)
         )
     if tail_truncated:
         tail_parts.append(

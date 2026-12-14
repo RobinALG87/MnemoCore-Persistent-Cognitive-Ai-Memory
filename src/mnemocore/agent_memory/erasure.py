@@ -102,9 +102,7 @@ def _acquire_windows_lock(handle: BinaryIO) -> None:
                 _LOCK_MAX_BACKOFF_SECONDS,
                 _LOCK_BASE_BACKOFF_SECONDS * (2**attempt),
             )
-            time.sleep(
-                backoff * (1.0 + random.uniform(0.0, _LOCK_JITTER_FRACTION))
-            )
+            time.sleep(backoff * (1.0 + random.uniform(0.0, _LOCK_JITTER_FRACTION)))
 
 
 def _table_exists(connection: sqlite3.Connection, table_name: str) -> bool:

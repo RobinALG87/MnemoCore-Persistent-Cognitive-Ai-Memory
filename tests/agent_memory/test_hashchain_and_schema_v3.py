@@ -810,9 +810,7 @@ def test_keyed_chain_defeats_rehash_attack_even_without_trigger_check():
         )
         conn.commit()
 
-        res = verify_chain(
-            conn, "scope-poc-keyed", hmac_key=key, verify_triggers=False
-        )
+        res = verify_chain(conn, "scope-poc-keyed", hmac_key=key, verify_triggers=False)
         assert res.valid is False
         assert res.keyed is True
         assert res.broken_seq == 2
@@ -881,7 +879,9 @@ def test_verify_chain_tail_truncation_and_anchor_detection():
         conn.commit()
         head = verify_chain(conn, "scope-trunc")
         conn.execute("DROP TRIGGER trg_audit_journal_immutable_delete")
-        conn.execute("DELETE FROM audit_journal WHERE scope_key = 'scope-trunc' AND seq = 3")
+        conn.execute(
+            "DELETE FROM audit_journal WHERE scope_key = 'scope-trunc' AND seq = 3"
+        )
         conn.commit()
 
         # Without an anchor the truncated prefix still verifies (documented limit).
@@ -907,7 +907,10 @@ def test_verify_chain_tail_truncation_and_anchor_detection():
         assert seq_only.truncated is True
 
         hash_only = verify_chain(
-            conn, "scope-trunc", expected_head_hash=head.head_hash, verify_triggers=False
+            conn,
+            "scope-trunc",
+            expected_head_hash=head.head_hash,
+            verify_triggers=False,
         )
         assert hash_only.valid is False
         assert hash_only.truncated is False

@@ -610,7 +610,10 @@ def test_prune_dormant_is_persisted_exposed_and_idempotent(tmp_path) -> None:
 
     # Second prune is a no-op, also when ids are passed explicitly.
     assert ledger.prune(scope) == {"retire": [], "dormant": []}
-    assert ledger.prune(scope, memory_ids=["inert-mem"]) == {"retire": [], "dormant": []}
+    assert ledger.prune(scope, memory_ids=["inert-mem"]) == {
+        "retire": [],
+        "dormant": [],
+    }
     conn.close()
 
     # Reopen the same file: the dormant flag persists and stays idempotent.

@@ -416,14 +416,16 @@ def _block(value: str = "body", description: str = "") -> MemoryBlock:
         "space-self-closing-slash",
     ],
 )
-def test_rendered_block_value_escapes_every_closing_tag_variant(closing_tag: str) -> None:
+def test_rendered_block_value_escapes_every_closing_tag_variant(
+    closing_tag: str,
+) -> None:
     import re
 
     rendered = render_blocks_prompt([_block(value=f"before {closing_tag} after")])
     body = rendered.split(">\n", 1)[1].rsplit("</memory_block>", 1)[0]
 
     assert not re.search(r"<\s*/\s*memory_block[\s/]*>", body, re.IGNORECASE)
-    assert "<\/memory_block" in body
+    assert r"<\/memory_block" in body
     # the frame itself still closes exactly once
     assert rendered.count("</memory_block>") == 1
 
@@ -438,7 +440,9 @@ def test_rendered_block_value_escapes_every_closing_tag_variant(closing_tag: str
     ],
     ids=["plain", "arrow-injection", "bang-arrow-injection", "arrow-only"],
 )
-def test_rendered_block_description_cannot_break_out_of_its_comment(description: str) -> None:
+def test_rendered_block_description_cannot_break_out_of_its_comment(
+    description: str,
+) -> None:
     rendered = render_blocks_prompt([_block(description=description)])
     desc_line = next(
         line for line in rendered.splitlines() if line.startswith("<!-- description:")
@@ -454,7 +458,9 @@ def test_rendered_block_description_cannot_break_out_of_its_comment(description:
     assert not re.search(r"<\s*/\s*memory_block[\s/]*>", inner, re.IGNORECASE)
 
 
-def test_block_operations_reject_non_scope_with_validation_error(tmp_path: Path) -> None:
+def test_block_operations_reject_non_scope_with_validation_error(
+    tmp_path: Path,
+) -> None:
     with _open_conn(tmp_path) as conn:
         with pytest.raises(ValidationError, match="scope must be a MemoryScope"):
             upsert_block(conn, "not-a-scope", "label", "value")  # type: ignore[arg-type]

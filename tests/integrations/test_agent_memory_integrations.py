@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 import pytest
 
+from mnemocore.agent_memory import MemoryKind, MemoryReceipt, MemoryScope
 from mnemocore.integrations import (
     AgentMemoryBridge,
     CrewAIMemoryTools,
@@ -12,7 +13,6 @@ from mnemocore.integrations import (
     OpenClawMemory,
     create_mcp_server,
 )
-from mnemocore.agent_memory import MemoryKind, MemoryReceipt, MemoryScope
 from mnemocore.integrations.mcp import _json_safe
 
 
@@ -125,13 +125,7 @@ def _real_scope() -> MemoryScope:
 
 
 def _pack_items(pack):
-    return (
-        pack.core
-        + pack.working
-        + pack.episodic
-        + pack.semantic
-        + pack.procedural
-    )
+    return pack.core + pack.working + pack.episodic + pack.semantic + pack.procedural
 
 
 @pytest.mark.asyncio
@@ -142,7 +136,8 @@ async def test_bridge_real_client_roundtrip(tmp_path):
     db_path = tmp_path / "bridge-real.db"
     async with await AgentMemory.open(db_path, scope=_real_scope()) as mem:
         bridge = AgentMemoryBridge(
-            mem, policy=IntegrationPolicy(max_context_tokens=200, include_ancestors=False)
+            mem,
+            policy=IntegrationPolicy(max_context_tokens=200, include_ancestors=False),
         )
         rec = await bridge.remember("Zephyr quota limit is 42 per hour", kind="fact")
         assert rec.kind is MemoryKind.FACT
@@ -177,10 +172,13 @@ async def test_langgraph_real_client_nodes(tmp_path):
         pack = update["memory_context"]
         assert pack.query == "zephyr quota"
         assert any(
-            "Zephyr quota limit is 42 per hour" in item.content for item in _pack_items(pack)
+            "Zephyr quota limit is 42 per hour" in item.content
+            for item in _pack_items(pack)
         )
 
-        obs_update = await graph.observation_node({"observation": "zephyr throttled once"})
+        obs_update = await graph.observation_node(
+            {"observation": "zephyr throttled once"}
+        )
         stored = obs_update["memory_observation"]
         assert stored.kind is MemoryKind.OBSERVATION
         hits = await mem.recall("zephyr throttled")
@@ -200,7 +198,8 @@ async def test_openclaw_real_client_hooks(tmp_path):
         before = await hooks.before_turn({"goal": "zephyr quota"})
         pack = before["memory_context"]
         assert any(
-            "Zephyr quota limit is 42 per hour" in item.content for item in _pack_items(pack)
+            "Zephyr quota limit is 42 per hour" in item.content
+            for item in _pack_items(pack)
         )
 
         after = await hooks.after_turn({"observation": "zephyr throttled once"})
@@ -222,7 +221,8 @@ def test_crewai_real_client_tools(tmp_path):
         pack = tools.recall("zephyr quota")
         assert pack.token_budget == 200
         assert any(
-            "Zephyr quota limit is 42 per hour" in item.content for item in _pack_items(pack)
+            "Zephyr quota limit is 42 per hour" in item.content
+            for item in _pack_items(pack)
         )
 
         stored = tools.remember("zephyr throttled once", kind="observation")

@@ -62,10 +62,7 @@ def estimate_tokens(content: str) -> int:
         else:
             other_nonascii += 1
     estimate = (
-        math.ceil(ascii_chars / 4)
-        + wide_chars
-        + 3 * emoji_chars
-        + 2 * other_nonascii
+        math.ceil(ascii_chars / 4) + wide_chars + 3 * emoji_chars + 2 * other_nonascii
     )
     return max(1, estimate)
 
@@ -87,9 +84,7 @@ def compile_context_pack(
         raise ValidationError("token_budget must be a positive integer")
 
     remaining = token_budget
-    selected: dict[str, list[ContextItem]] = {
-        level: [] for level, _ in CONTEXT_LEVELS
-    }
+    selected: dict[str, list[ContextItem]] = {level: [] for level, _ in CONTEXT_LEVELS}
     seen_memory_ids: set[str] = set()
     for level, _ in CONTEXT_LEVELS:
         for result in results_by_level.get(level, ()):

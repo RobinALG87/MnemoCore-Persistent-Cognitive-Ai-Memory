@@ -724,7 +724,9 @@ def test_import_rejects_malicious_memory_id_injection(tmp_path: Path) -> None:
         assert dst.list() == []
 
 
-def _provenance_bundle(scope: MemoryScope, provenance: dict[str, Any], *, memory_id: str = "prov-1") -> dict[str, Any]:
+def _provenance_bundle(
+    scope: MemoryScope, provenance: dict[str, Any], *, memory_id: str = "prov-1"
+) -> dict[str, Any]:
     """Build an unsigned bundle whose single memory carries the given provenance."""
     body: dict[str, Any] = {
         "exported_at": "2026-04-01T12:00:00.000000Z",

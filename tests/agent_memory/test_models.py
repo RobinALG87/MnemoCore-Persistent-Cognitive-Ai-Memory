@@ -643,7 +643,14 @@ def test_memory_record_coerces_raw_string_kind_and_status():
         ("status", 3.5),
         ("status", None),
     ],
-    ids=["kind-unknown", "kind-int", "kind-none", "status-unknown", "status-float", "status-none"],
+    ids=[
+        "kind-unknown",
+        "kind-int",
+        "kind-none",
+        "status-unknown",
+        "status-float",
+        "status-none",
+    ],
 )
 def test_memory_record_rejects_invalid_kind_and_status(field, value):
     with pytest.raises(ValidationError):
@@ -687,12 +694,16 @@ def test_supersession_rule_superseded_at_requires_non_active_status():
 
 
 def test_supersession_rule_previous_valid_to_requires_superseded_at():
-    with pytest.raises(ValidationError, match="previous_valid_to requires superseded_at"):
+    with pytest.raises(
+        ValidationError, match="previous_valid_to requires superseded_at"
+    ):
         make_record(previous_valid_to=_NOW)
 
 
 def test_supersession_rule_previous_valid_to_must_not_exceed_superseded_at():
-    with pytest.raises(ValidationError, match="previous_valid_to must not be after superseded_at"):
+    with pytest.raises(
+        ValidationError, match="previous_valid_to must not be after superseded_at"
+    ):
         make_record(
             status=MemoryStatus.SUPERSEDED,
             superseded_at=_NOW,
@@ -704,7 +715,9 @@ def test_supersession_rule_previous_valid_to_must_not_exceed_superseded_at():
 
 
 def test_supersession_rule_superseded_at_must_not_precede_created_at():
-    with pytest.raises(ValidationError, match="superseded_at must not be before created_at"):
+    with pytest.raises(
+        ValidationError, match="superseded_at must not be before created_at"
+    ):
         make_record(
             status=MemoryStatus.SUPERSEDED,
             superseded_at=_NOW - timedelta(days=5),
@@ -715,7 +728,9 @@ def test_supersession_rule_superseded_at_must_not_precede_created_at():
 
 
 def test_supersession_rule_previous_valid_to_must_after_valid_from():
-    with pytest.raises(ValidationError, match="previous_valid_to must be after valid_from"):
+    with pytest.raises(
+        ValidationError, match="previous_valid_to must be after valid_from"
+    ):
         make_record(
             status=MemoryStatus.SUPERSEDED,
             superseded_at=_NOW + timedelta(days=2),
@@ -730,7 +745,9 @@ def test_supersession_rule_previous_valid_to_must_after_valid_from():
     "overrides",
     [
         pytest.param({}, id="plain-active"),
-        pytest.param({"status": MemoryStatus.SUPERSEDED}, id="superseded-no-timestamps"),
+        pytest.param(
+            {"status": MemoryStatus.SUPERSEDED}, id="superseded-no-timestamps"
+        ),
         pytest.param(
             {
                 "status": MemoryStatus.SUPERSEDED,
@@ -757,7 +774,9 @@ def test_supersession_rule_previous_valid_to_must_after_valid_from():
 )
 def test_supersession_valid_combinations_still_accepted(overrides):
     record = make_record(**overrides)
-    assert record.status is MemoryStatus.SUPERSEDED or record.status is MemoryStatus.ACTIVE
+    assert (
+        record.status is MemoryStatus.SUPERSEDED or record.status is MemoryStatus.ACTIVE
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -314,9 +314,7 @@ def _validate_supersession_fields(record: MemoryRecord) -> None:
             record.previous_valid_to is not None
             and record.previous_valid_to > record.superseded_at
         ):
-            raise ValidationError(
-                "previous_valid_to must not be after superseded_at"
-            )
+            raise ValidationError("previous_valid_to must not be after superseded_at")
     if (
         record.previous_valid_to is not None
         and record.valid_from is not None

@@ -431,8 +431,18 @@ class TestInferAssociativeEdges:
         scope = _scope()
         topics = ["TopicAlpha", "TopicBeta", "TopicGamma", "TopicDelta", "TopicEpsilon"]
         filler = [
-            "quixotic", "bramble", "cinder", "drift", "ember", "fathom",
-            "glint", "harbor", "isotope", "jasper", "kestrel", "lumen",
+            "quixotic",
+            "bramble",
+            "cinder",
+            "drift",
+            "ember",
+            "fathom",
+            "glint",
+            "harbor",
+            "isotope",
+            "jasper",
+            "kestrel",
+            "lumen",
         ]
         n = 2000
         records = [
@@ -457,9 +467,5 @@ class TestInferAssociativeEdges:
         assert len(co_edges) > 0
         # Corpus-wide hubs (df = n) are still filtered out: no edge may be
         # justified solely by the shared repo path or project name.
-        hub_only = {
-            (e.source_id, e.target_id)
-            for e in co_edges
-            if e.confidence >= 0.9
-        }
+        hub_only = {(e.source_id, e.target_id) for e in co_edges if e.confidence >= 0.9}
         assert not hub_only

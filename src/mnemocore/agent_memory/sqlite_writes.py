@@ -209,7 +209,9 @@ def _remember_on_conn(
         # Lazy import: the provenance module imports this module at load time.
         from .provenance import Provenance
 
-        metadata_dict["provenance"] = Provenance.from_mapping(minted_provenance).to_dict()
+        metadata_dict["provenance"] = Provenance.from_mapping(
+            minted_provenance
+        ).to_dict()
 
     connection.row_factory = sqlite3.Row
     if idempotency_key is not None:
@@ -274,9 +276,7 @@ def _remember_on_conn(
         else None
     )
     valid_to_timestamp = (
-        _timestamp_to_storage(record.valid_to)
-        if record.valid_to is not None
-        else None
+        _timestamp_to_storage(record.valid_to) if record.valid_to is not None else None
     )
 
     connection.execute(

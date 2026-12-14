@@ -935,7 +935,10 @@ def test_v3_audit_immutability_triggers_match_hashchain_contract():
     from pathlib import Path
 
     from mnemocore.agent_memory.hashchain import REQUIRED_AUDIT_TRIGGERS, verify_chain
-    from mnemocore.agent_memory.schema import _IMMUTABLE_TRIGGER_SQL_V3, initialize_or_migrate
+    from mnemocore.agent_memory.schema import (
+        _IMMUTABLE_TRIGGER_SQL_V3,
+        initialize_or_migrate,
+    )
 
     assert set(REQUIRED_AUDIT_TRIGGERS) <= set(_IMMUTABLE_TRIGGER_SQL_V3)
     assert len(REQUIRED_AUDIT_TRIGGERS) == 2

@@ -19,7 +19,6 @@ from mnemocore.agent_memory.timeline import (
     parse_superseded_payload,
 )
 
-
 NOW = datetime(2026, 7, 10, 12, 0, 0, 123456, tzinfo=timezone.utc)
 BOUNDARY = datetime(2026, 7, 11, 9, 30, 0, 1, tzinfo=timezone.utc)
 
@@ -98,7 +97,9 @@ def _supersession_fixture():
         ("2026-07-10T12:00:00.123456+00:00", "2026-07-10T12:00:00.123456Z"),
     ],
 )
-def test_supersede_timeline_query_normalizes_aware_inputs_to_canonical_utc(value, expected):
+def test_supersede_timeline_query_normalizes_aware_inputs_to_canonical_utc(
+    value, expected
+):
     valid_at, known_at = normalize_timeline_query(
         as_of=None,
         valid_at=value,
@@ -182,7 +183,9 @@ def test_known_at_only_defaults_valid_time_to_now_and_both_axes_intersect():
         ("  corrected after verification  ", "corrected after verification"),
     ],
 )
-def test_supersede_payload_normalizes_reason_and_contains_complete_snapshots(reason, expected):
+def test_supersede_payload_normalizes_reason_and_contains_complete_snapshots(
+    reason, expected
+):
     source, replacement, _, _ = _supersession_fixture()
 
     payload = build_superseded_payload(
@@ -267,22 +270,34 @@ def test_supersede_payload_parser_detaches_and_validates_complete_payload():
         (lambda payload: payload.pop("replacement"), "replacement"),
         (lambda payload: payload["source"].pop("content"), "source"),
         (lambda payload: payload["source"]["scope"].update(user_id="user-b"), "scope"),
-        (lambda payload: payload["source"]["scope"].update(user_id=" user-a "), "scope"),
+        (
+            lambda payload: payload["source"]["scope"].update(user_id=" user-a "),
+            "scope",
+        ),
         (lambda payload: payload.update(scope_key="foreign"), "scope"),
         (lambda payload: payload.update(source_memory_id="other"), "source_memory_id"),
         (
-            lambda payload: payload["replacement"].update(valid_from="2026-07-11T09:30:00.000002Z"),
+            lambda payload: payload["replacement"].update(
+                valid_from="2026-07-11T09:30:00.000002Z"
+            ),
             "boundary",
         ),
         (
-            lambda payload: payload["source"].update(valid_to="2026-07-11T09:30:00.000002Z"),
+            lambda payload: payload["source"].update(
+                valid_to="2026-07-11T09:30:00.000002Z"
+            ),
             "boundary",
         ),
-        (lambda payload: payload["relation"].update(relation_type="related_to"), "relation"),
+        (
+            lambda payload: payload["relation"].update(relation_type="related_to"),
+            "relation",
+        ),
         (lambda payload: payload["evidence"].update(memory_id="other"), "evidence"),
     ],
 )
-def test_supersede_payload_parser_rejects_incomplete_or_denormalized_values(mutation, match):
+def test_supersede_payload_parser_rejects_incomplete_or_denormalized_values(
+    mutation, match
+):
     _, _, payload, event = _supersession_fixture()
     corrupt = json.loads(json.dumps(payload))
     mutation(corrupt)

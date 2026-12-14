@@ -458,7 +458,9 @@ def test_windows_lock_backoff_stays_within_50ms_2s_plus_jitter_bounds(monkeypatc
             erasure_module._LOCK_BASE_BACKOFF_SECONDS * (2**idx),
         )
         # exponential backoff capped at 2 s, plus jitter of up to +50%
-        assert backoff <= delay <= backoff * (1.0 + erasure_module._LOCK_JITTER_FRACTION)
+        assert (
+            backoff <= delay <= backoff * (1.0 + erasure_module._LOCK_JITTER_FRACTION)
+        )
     assert erasure_module._LOCK_BASE_BACKOFF_SECONDS == 0.05
     assert erasure_module._LOCK_MAX_BACKOFF_SECONDS == 2.0
 

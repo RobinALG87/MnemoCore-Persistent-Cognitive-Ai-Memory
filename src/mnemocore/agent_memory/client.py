@@ -147,7 +147,9 @@ class AgentMemory:
         """Atomically persist a non-empty sequence of remember-only writes."""
         self._ensure_open()
         for write in writes:
-            _reject_caller_supplied_provenance(write.metadata, operation="remember_many")
+            _reject_caller_supplied_provenance(
+                write.metadata, operation="remember_many"
+            )
         return await self._store.remember_many(self._scope, writes)
 
     async def remember_many_with_active_sources(
