@@ -11,7 +11,7 @@ modules can drift and make release artifacts difficult to identify.
 
 The stable AgentMemory API is local-first and does not require a running
 server, vector store, or legacy-engine service. Existing 2.x installations,
-however, may import HAIM/REST functionality immediately after
+however, may import legacy REST functionality immediately after
 `pip install mnemocore`.
 
 ## Decision
@@ -30,7 +30,7 @@ however, may import HAIM/REST functionality immediately after
 
 ## Consequences
 
-AgentMemory remains service-independent at runtime, while existing HAIM/REST
+AgentMemory remains service-independent at runtime, while existing legacy REST
 installations remain compatible in 2.x. Future releases must update
 `_version.py`, create a matching tag, and verify wheel metadata plus runtime
 `__version__` before publishing. The future dependency split must not ship

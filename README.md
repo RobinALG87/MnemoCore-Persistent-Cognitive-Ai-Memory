@@ -4,7 +4,7 @@
 
 <p align="left">
   <a href="https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory/actions/workflows/ci.yml"><img src="https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI/CD Pipeline" /></a>
-  <a href="https://pypi.org/project/mnemocore/"><img src="https://img.shields.io/badge/PyPI-mnemocore%206.2.0-0969DA?style=flat-square&logo=pypi&logoColor=white" alt="PyPI 6.2.0" /></a>
+  <a href="https://pypi.org/project/mnemocore/"><img src="https://img.shields.io/badge/PyPI-mnemocore%206.2.1-0969DA?style=flat-square&logo=pypi&logoColor=white" alt="PyPI 6.2.1" /></a>
   <a href="https://huggingface.co/spaces/Granis87/MnemoCore-Demo"><img src="https://img.shields.io/badge/%F0%9F%A7%A0%20Live%20Demo-Hugging%20Face%20Space-FFD21E?style=flat-square" alt="Interactive Hugging Face Demo" /></a>
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/Core%20Dependencies-Zero%20(stdlib)-2ea44f?style=flat-square" alt="Zero Core Dependencies" />
@@ -40,7 +40,7 @@ MnemoCore gives AI agents durable, exact-scope memory in a single SQLite file—
 
 ```bash
 # From PyPI (recommended)
-pip install "mnemocore>=6.2.0"
+pip install "mnemocore>=6.2.1"
 
 # Or install directly from source
 pip install -e .
@@ -303,7 +303,6 @@ PYTHONPATH=src python benchmarks/consequence_eval.py
 - **Roadmap**: [docs/ROADMAP.md](docs/ROADMAP.md)
 - **Test Lanes & CI**: [docs/TEST_LANES.md](docs/TEST_LANES.md)
 - **Glossary**: [docs/GLOSSARY.md](docs/GLOSSARY.md)
-- **Archived Pre-v3 Notes**: [docs/archive/README.md](docs/archive/README.md)
 - **Optional v3 REST API**: install `pip install "mnemocore[server]"` and construct `mnemocore.api.create_v3_app(sqlite_path, scope_authorizer=...)`.
 
 ## License

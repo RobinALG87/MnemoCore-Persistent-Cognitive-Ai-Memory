@@ -10,10 +10,9 @@ _MEMORY_FACADE_REMOVAL_MESSAGE = (
 class Memory:
     """Removed v2 facade.
 
-    ``Memory`` accepted unscoped calls and could construct the legacy HAIM
-    persistence stack. That is unsafe under v3's exact-scope contract, so all
-    invocations fail closed. Direct ``HAIMEngine`` users retain the documented
-    v2 compatibility surface; v3 users must compose AgentMemory explicitly.
+    ``Memory`` accepted unscoped calls and could construct the legacy v2
+    engine. That is unsafe under v3's exact-scope contract, so all
+    invocations fail closed. Use AgentMemory with an explicit MemoryScope.
     """
 
     def __init__(self, profile: str = "lite", **engine_kwargs) -> None:

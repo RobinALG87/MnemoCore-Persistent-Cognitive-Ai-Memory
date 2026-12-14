@@ -1,6 +1,6 @@
 # MnemoCore CLI Reference
 
-> **Version**: 6.2.0 &nbsp;|&nbsp; **Entry Points**: `mnemocore-v3`, `mnemocore-cli`, or `python -m mnemocore.cli.v3_cli` &nbsp;|&nbsp; **Dependencies**: Zero (Python 3.10+ stdlib)
+> **Version**: 6.2.1 &nbsp;|&nbsp; **Entry Points**: `mnemocore-v3`, `mnemocore-cli`, or `python -m mnemocore.cli.v3_cli` &nbsp;|&nbsp; **Dependencies**: Zero (Python 3.10+ stdlib)
 
 `mnemocore-v3` is MnemoCore's local-first, zero-daemon command-line interface for exact-scope bitemporal SQLite memory, pinned core blocks, cache-stable context compilation, quarantine and lineage inspection, audit-journal verification, portable bundles, and stdio MCP hosting.
 
@@ -229,7 +229,7 @@ threshold: BinaryHDV similarity and content-token Jaccard must both reach it.
 
 Providers (`OllamaDreamer`, `OpenAICompatibleDreamer`) and the gated proposer
 are library APIs for now: see
-[`docs/superpowers/specs/2026-12-14-bounded-dreamer.md`](superpowers/specs/2026-12-14-bounded-dreamer.md).
+[the dreamer reference](DREAM.md).
 
 ---
 

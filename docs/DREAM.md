@@ -6,7 +6,6 @@
 dream on its own.
 **Modules:** `mnemocore.hybrid.dream`, `mnemocore.hybrid.dream_providers`
 **CLI:** `mnemocore-v3 dream`
-**Spec (rationale):** [`docs/superpowers/specs/2026-12-14-bounded-dreamer.md`](superpowers/specs/2026-12-14-bounded-dreamer.md)
 
 ---
 

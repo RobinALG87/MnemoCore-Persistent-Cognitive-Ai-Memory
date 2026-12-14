@@ -70,7 +70,7 @@ per-release record.
 - Thread-safe `SyncAgentMemory`, POSIX `0600` database/lock file permissions, and typed `StorageError` / `MemoryConflictError` / `ValidationError` contracts
 - NFKC + zero-width stripping + Shannon entropy secret detection in `AdmissionFilter`
 - Trust-tagged MCP outputs (`untrusted-stored-content`), opt-in `--admission`, protocol version negotiation, and zero-dependency `pyproject.toml` wheel builds
-- Legacy v2 HAIM stack (REST engine, Redis/Qdrant sidecars) removed; zero-dep core only
+- Legacy v2 stack (REST engine, Redis/Qdrant sidecars) removed; zero-dep core only
 
 ### v6.0.0 Memory-Engine Features ✅
 - Prompt-cache-stable context compiler: pinned named blocks (CAS `expected_version`, `read_only` directives, `owner_agent_id` single-writer locks) + append-only observation log with `CACHE_BREAKPOINT_MARKER` and a `pack_context()` tail
@@ -125,7 +125,3 @@ MnemoCore is open source under the **MIT License**.
 - **Install from PyPI:** `pip install "mnemocore>=6.1.0"`
 - **Install from Source:** `pip install -e .`
 - **Issues & PRs:** welcome via GitHub Issues and Pull Requests
-
----
-
-*For historical pre-v3 HAIM design notes, see [docs/archive/README.md](archive/README.md).*
