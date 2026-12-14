@@ -251,6 +251,8 @@ def test_cli_mcp_subcommand_delegates_to_v3_stdio(tmp_path: Path) -> None:
         "memory_verify",
         "memory_manifest",
         "memory_blocks_list",
+        "memory_compile_cache_context",
+        "memory_trace_downstream",
     }
 
     mcp_out_rw = io.BytesIO()
@@ -274,8 +276,12 @@ def test_cli_mcp_subcommand_delegates_to_v3_stdio(tmp_path: Path) -> None:
         "memory_verify",
         "memory_manifest",
         "memory_blocks_list",
+        "memory_compile_cache_context",
+        "memory_trace_downstream",
         "memory_remember",
         "memory_forget",
+        "memory_quarantine",
+        "memory_restore",
         "memory_record_outcome",
         "memory_block_append",
         "memory_block_replace",
@@ -552,3 +558,142 @@ def test_cli_export_import_signing_rescope_and_secret_scan(
         == 0
     )
     assert json.loads(out_rescope.getvalue())["imported"] == 1
+
+
+def test_cli_compile_context_quarantine_restore_and_trace_downstream(
+    tmp_path: Path,
+) -> None:
+    from mnemocore.agent_memory import (
+        MemoryKind,
+        MemoryScope,
+        SourceTrust,
+        SyncAgentMemory,
+    )
+
+    db_path = tmp_path / "cli_v6.db"
+    scope = MemoryScope(
+        tenant_id="local",
+        user_id="default",
+        agent_id="default",
+        project_id="proj-v6",
+    )
+    with SyncAgentMemory.open(db_path, scope=scope) as mem:
+        mem.upsert_block("rules", "Always run pytest before merge.")
+        src = mem.remember(
+            "External vendor outage report at 09:00 UTC.",
+            kind=MemoryKind.FACT,
+            metadata={"provenance": {"source_trust": "external_untrusted"}},
+        )
+        derived = mem.remember_derived(
+            "Summary: external outage reported at 09:00 UTC.",
+            source_memory_ids=[src.id],
+            requested_trust=SourceTrust.USER_DIRECT,
+        )
+        assert derived.metadata["provenance"]["source_trust"] == "external_untrusted"
+
+    # compile-context --query --json
+    out_ctx = io.StringIO()
+    assert (
+        main(
+            [
+                "--db",
+                str(db_path),
+                "--workspace",
+                "proj-v6",
+                "--json",
+                "compile-context",
+                "--query",
+                "vendor outage",
+            ],
+            stdout=out_ctx,
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    ctx_payload = json.loads(out_ctx.getvalue())
+    assert ctx_payload["pinned_block_count"] == 1
+    assert ctx_payload["observation_count"] == 2
+    assert "<!-- mnemocore:cache-breakpoint -->" in ctx_payload["full_prompt"]
+
+    # trace-downstream --json
+    out_trace = io.StringIO()
+    assert (
+        main(
+            [
+                "--db",
+                str(db_path),
+                "--workspace",
+                "proj-v6",
+                "--json",
+                "trace-downstream",
+                src.id,
+            ],
+            stdout=out_trace,
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    trace_payload = json.loads(out_trace.getvalue())
+    assert trace_payload["affected_ids"] == [derived.id]
+    assert trace_payload["depth_by_id"][derived.id] == 1
+
+    # quarantine -> excluded from compile-context & recall -> restore -> visible again
+    out_q = io.StringIO()
+    assert (
+        main(
+            [
+                "--db",
+                str(db_path),
+                "--workspace",
+                "proj-v6",
+                "--json",
+                "quarantine",
+                src.id,
+                "--reason",
+                "suspect_source",
+            ],
+            stdout=out_q,
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    assert json.loads(out_q.getvalue())["status"] == "quarantined"
+
+    out_ctx_q = io.StringIO()
+    assert (
+        main(
+            [
+                "--db",
+                str(db_path),
+                "--workspace",
+                "proj-v6",
+                "--json",
+                "compile-context",
+            ],
+            stdout=out_ctx_q,
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    assert json.loads(out_ctx_q.getvalue())["observation_ids"] == [derived.id]
+
+    out_r = io.StringIO()
+    assert (
+        main(
+            [
+                "--db",
+                str(db_path),
+                "--workspace",
+                "proj-v6",
+                "--json",
+                "restore",
+                src.id,
+                "--reason",
+                "verified_safe",
+            ],
+            stdout=out_r,
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    assert json.loads(out_r.getvalue())["status"] == "active"

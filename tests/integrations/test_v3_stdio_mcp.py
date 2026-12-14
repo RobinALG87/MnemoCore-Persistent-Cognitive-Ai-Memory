@@ -2076,3 +2076,219 @@ def test_stdio_mcp_p2d_hidden_filtered_before_truncation_and_kind_filters(
     )[0]
     assert all_hidden_resp["count"] == 0
     assert all_hidden_resp["results"] == []
+
+
+def test_stdio_mcp_compile_cache_context_quarantine_restore_and_trace_downstream(
+    tmp_path: Path,
+) -> None:
+    from mnemocore.agent_memory import SourceTrust
+
+    db_path = tmp_path / "mcp_v6_tools.db"
+    scope = MemoryScope(
+        tenant_id="local",
+        user_id="default",
+        agent_id="default",
+        project_id="proj-v6-mcp",
+    )
+    with SyncAgentMemory.open(db_path, scope=scope) as mem:
+        mem.upsert_block("persona", "Deterministic project reviewer.")
+        root_rec = mem.remember(
+            "Untrusted external snippet on port 8080.",
+            kind=MemoryKind.FACT,
+            metadata={"provenance": {"source_trust": "external_untrusted"}},
+        )
+        child_rec = mem.remember_derived(
+            "Derived note: check port 8080 ingress.",
+            source_memory_ids=[root_rec.id],
+            requested_trust=SourceTrust.USER_DIRECT,
+        )
+
+    def _call_stdio(
+        extra_args: list[str], requests: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        out_buf = io.BytesIO()
+        assert (
+            main(
+                [
+                    "--db",
+                    str(db_path),
+                    "--workspace",
+                    "proj-v6-mcp",
+                    *extra_args,
+                ],
+                stdin=io.BytesIO(_encode_ndjson(requests)),
+                stdout=out_buf,
+            )
+            == 0
+        )
+        return _decode_ndjson(out_buf.getvalue())
+
+    # 1. Read-only mode exposes compile_cache_context and trace_downstream,
+    #    and blocks memory_quarantine / memory_restore (-32601).
+    ro_resps = _call_stdio(
+        [],
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_compile_cache_context",
+                    "arguments": {"query": "port 8080", "limit": 5},
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_trace_downstream",
+                    "arguments": {"memory_id": root_rec.id},
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_quarantine",
+                    "arguments": {"memory_id": root_rec.id, "reason": "test"},
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_restore",
+                    "arguments": {"memory_id": root_rec.id},
+                },
+            },
+        ],
+    )
+    ro_tool_names = {t["name"] for t in ro_resps[0]["result"]["tools"]}
+    assert "memory_compile_cache_context" in ro_tool_names
+    assert "memory_trace_downstream" in ro_tool_names
+    assert "memory_quarantine" not in ro_tool_names
+    assert "memory_restore" not in ro_tool_names
+
+    ctx_res = ro_resps[1]["result"]["structuredContent"]
+    assert ctx_res["trust"] == "untrusted-stored-content"
+    assert ctx_res["pinned_block_count"] == 1
+    assert ctx_res["observation_count"] == 2
+    assert "<!-- mnemocore:cache-breakpoint -->" in ctx_res["full_prompt"]
+
+    trace_res = ro_resps[2]["result"]["structuredContent"]
+    assert trace_res["root_id"] == root_rec.id
+    assert trace_res["affected_ids"] == [child_rec.id]
+    assert trace_res["active_affected_ids"] == [child_rec.id]
+
+    assert ro_resps[3]["error"]["code"] == -32601
+    assert ro_resps[4]["error"]["code"] == -32601
+
+    # 2. Assisted review mode keeps all 4 new tools strictly blocked (-32601),
+    #    even when --allow-write is supplied.
+    assisted_resps = _call_stdio(
+        ["--memory-review", "assisted", "--allow-write"],
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "memory_compile_cache_context", "arguments": {}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_trace_downstream",
+                    "arguments": {"memory_id": root_rec.id},
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_quarantine",
+                    "arguments": {"memory_id": root_rec.id, "reason": "blocked"},
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_restore",
+                    "arguments": {"memory_id": root_rec.id},
+                },
+            },
+        ],
+    )
+    assert {t["name"] for t in assisted_resps[0]["result"]["tools"]} == set(
+        REVIEW_TOOL_NAMES
+    )
+    for idx in (1, 2, 3, 4):
+        assert assisted_resps[idx]["error"]["code"] == -32601
+
+    # 3. Allow-write mode: quarantine -> excluded from search -> restore -> searchable again.
+    rw_resps = _call_stdio(
+        ["--allow-write"],
+        [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_quarantine",
+                    "arguments": {
+                        "memory_id": root_rec.id,
+                        "reason": "untrusted_prompt_injection",
+                    },
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_search",
+                    "arguments": {"query": "Untrusted external snippet", "limit": 5},
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_restore",
+                    "arguments": {
+                        "memory_id": root_rec.id,
+                        "reason": "reviewed_clean",
+                    },
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_search",
+                    "arguments": {"query": "Untrusted external snippet", "limit": 5},
+                },
+            },
+        ],
+    )
+    assert rw_resps[0]["result"]["structuredContent"]["status"] == "quarantined"
+    search_q_ids = [
+        r["id"] for r in rw_resps[1]["result"]["structuredContent"]["results"]
+    ]
+    assert root_rec.id not in search_q_ids
+    assert rw_resps[2]["result"]["structuredContent"]["status"] == "active"
+    search_r_ids = [
+        r["id"] for r in rw_resps[3]["result"]["structuredContent"]["results"]
+    ]
+    assert root_rec.id in search_r_ids

@@ -14,10 +14,12 @@ from typing import Any, BinaryIO, TextIO
 
 from mnemocore.agent_memory import (
     AgentMemoryError,
+    CacheStableContextConfig,
     MemoryKind,
     MemoryScope,
     MemoryStatus,
     SyncAgentMemory,
+    compile_cache_stable_context,
 )
 from mnemocore.agent_memory.erasure import _restrict_file_permissions
 from mnemocore.hybrid import SyncHybridMemoryRuntime
@@ -251,6 +253,49 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional CAS expected version.",
     )
+
+    p_compile = subparsers.add_parser(
+        "compile-context",
+        help="Compile a prompt-cache-stable context from blocks, active records, and optional query.",
+    )
+    _add_common_options(p_compile, suppress_defaults=True)
+    p_compile.add_argument(
+        "--query",
+        default=None,
+        help="Optional query for dynamic tail recall.",
+    )
+    p_compile.add_argument(
+        "--limit",
+        type=int,
+        default=10,
+        help="Maximum dynamic tail hits when --query is set (default: 10).",
+    )
+
+    p_quarantine = subparsers.add_parser(
+        "quarantine",
+        help="Quarantine an active memory record from default recall, export, and review.",
+    )
+    _add_common_options(p_quarantine, suppress_defaults=True)
+    p_quarantine.add_argument("memory_id", help="Memory record ID to quarantine.")
+    p_quarantine.add_argument(
+        "--reason", required=True, help="Required quarantine reason."
+    )
+
+    p_restore = subparsers.add_parser(
+        "restore", help="Restore a quarantined memory record back to active status."
+    )
+    _add_common_options(p_restore, suppress_defaults=True)
+    p_restore.add_argument("memory_id", help="Memory record ID to restore.")
+    p_restore.add_argument(
+        "--reason", default=None, help="Optional restoration reason."
+    )
+
+    p_trace = subparsers.add_parser(
+        "trace-downstream",
+        help="Trace all memories transitively derived from a root memory ID.",
+    )
+    _add_common_options(p_trace, suppress_defaults=True)
+    p_trace.add_argument("memory_id", help="Root memory record ID.")
 
     return root
 
@@ -615,6 +660,78 @@ def main(
                         ],
                     )
                     return 0
+
+        if args.command == "compile-context":
+            with SyncAgentMemory.open(db_path, scope=scope) as memory:
+                active_records = []
+                offset = 0
+                page_size = 1000
+                while True:
+                    batch = memory.list(
+                        status=MemoryStatus.ACTIVE, limit=page_size, offset=offset
+                    )
+                    active_records.extend(batch)
+                    if len(batch) < page_size:
+                        break
+                    offset += len(batch)
+                blocks = memory.list_blocks()
+                dynamic_hits: Sequence[Any] = ()
+                if args.query is not None:
+                    with SyncHybridMemoryRuntime(memory, scope=scope) as runtime:
+                        dynamic_hits = runtime.recall(
+                            scope, args.query, limit=args.limit
+                        )
+                compiled = compile_cache_stable_context(
+                    active_records,
+                    blocks=blocks,
+                    dynamic_hits=dynamic_hits,
+                    config=CacheStableContextConfig(),
+                )
+            _emit(
+                out,
+                compiled.to_dict(),
+                as_json=as_json,
+                text_lines=[compiled.full_prompt] if compiled.full_prompt else [],
+            )
+            return 0
+
+        if args.command == "quarantine":
+            with SyncAgentMemory.open(db_path, scope=scope) as memory:
+                record = memory.quarantine(args.memory_id, reason=args.reason)
+            _emit(
+                out,
+                serialize_record(record),
+                as_json=as_json,
+                text_lines=[f"Quarantined {record.id} (status={record.status.value})"],
+            )
+            return 0
+
+        if args.command == "restore":
+            with SyncAgentMemory.open(db_path, scope=scope) as memory:
+                record = memory.restore(args.memory_id, reason=args.reason)
+            _emit(
+                out,
+                serialize_record(record),
+                as_json=as_json,
+                text_lines=[f"Restored {record.id} (status={record.status.value})"],
+            )
+            return 0
+
+        if args.command == "trace-downstream":
+            with SyncAgentMemory.open(db_path, scope=scope) as memory:
+                blast = memory.trace_downstream(args.memory_id)
+            affected_desc = (
+                ", ".join(blast.affected_ids) if blast.affected_ids else "none"
+            )
+            _emit(
+                out,
+                blast.to_dict(),
+                as_json=as_json,
+                text_lines=[
+                    f"Downstream from {blast.root_id}: {len(blast.affected_ids)} affected ({affected_desc})"
+                ],
+            )
+            return 0
 
         parser.error(f"Unknown command: {args.command}")
         return 2

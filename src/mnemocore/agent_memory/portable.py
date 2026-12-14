@@ -43,6 +43,7 @@ _EXCLUDED_EXPORT_STATUSES = (
     MemoryStatus.FORGOTTEN.value,
     MemoryStatus.SUPERSEDED.value,
     MemoryStatus.CONTRADICTED.value,
+    MemoryStatus.QUARANTINED.value,
 )
 _HEX_CHARS = frozenset("0123456789abcdef")
 
@@ -164,6 +165,14 @@ def _check_secret_string(text: str, location: str) -> None:
         )
 
 
+def _is_hex_32_id(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 32
+        and all(ch in _HEX_CHARS for ch in value)
+    )
+
+
 def _scan_secrets_recursive(value: Any, location: str) -> None:
     if isinstance(value, str):
         if value:
@@ -178,7 +187,10 @@ def _scan_secrets_recursive(value: Any, location: str) -> None:
             _scan_secrets_recursive(item, f"{location}.{key}")
         return
     if isinstance(value, (list, tuple)):
+        skip_hex_ids = location.endswith(".provenance.derived_from")
         for idx, item in enumerate(value):
+            if skip_hex_ids and _is_hex_32_id(item):
+                continue
             _scan_secrets_recursive(item, f"{location}[{idx}]")
 
 

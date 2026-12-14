@@ -10,6 +10,7 @@ from __future__ import annotations
 import html
 import re
 import sqlite3
+import unicodedata
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -18,7 +19,7 @@ from typing import Any
 from uuid import uuid4
 
 from .errors import MemoryConflictError, MemoryNotFoundError, ValidationError
-from .models import MemoryScope, utc_now
+from .models import MAX_IDENTIFIER_LENGTH, MemoryScope, utc_now
 from .sqlite_codecs import _timestamp_from_storage, _timestamp_to_storage
 
 _LABEL_RE = re.compile(r"^[A-Za-z0-9_.:-]+$")
@@ -40,6 +41,16 @@ CREATE TABLE IF NOT EXISTS memory_blocks (
 );
 CREATE INDEX IF NOT EXISTS ix_memory_blocks_scope_updated
     ON memory_blocks(scope_key, updated_at);
+"""
+
+_BLOCK_OWNERS_DDL = """
+CREATE TABLE IF NOT EXISTS memory_block_owners (
+    scope_key TEXT NOT NULL,
+    label TEXT NOT NULL,
+    owner_agent_id TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(scope_key, label)
+);
 """
 
 
@@ -92,6 +103,23 @@ def _validate_expected_version(expected_version: int | None) -> int | None:
     return expected_version
 
 
+def _validate_agent_id(value: str | None, name: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValidationError(f"{name} must be a string or None")
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValidationError(f"{name} must not be blank")
+    if len(cleaned) > MAX_IDENTIFIER_LENGTH:
+        raise ValidationError(
+            f"{name} must be at most {MAX_IDENTIFIER_LENGTH} characters"
+        )
+    if any(unicodedata.category(ch) == "Cc" for ch in cleaned):
+        raise ValidationError(f"{name} must not contain control characters")
+    return cleaned
+
+
 def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
     row = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
@@ -103,6 +131,46 @@ def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
 def _ensure_blocks_table(conn: sqlite3.Connection) -> None:
     if not _table_exists(conn, "memory_blocks"):
         conn.executescript(_BLOCKS_DDL)
+
+
+def _ensure_block_owners_table(conn: sqlite3.Connection) -> None:
+    if not _table_exists(conn, "memory_block_owners"):
+        conn.execute(_BLOCK_OWNERS_DDL)
+
+
+def _get_block_owner(
+    conn: sqlite3.Connection, scope_key: str, label: str
+) -> str | None:
+    if not _table_exists(conn, "memory_block_owners"):
+        return None
+    row = conn.execute(
+        "SELECT owner_agent_id FROM memory_block_owners "
+        "WHERE scope_key = ? AND label = ?",
+        (scope_key, label),
+    ).fetchone()
+    return None if row is None else str(row[0])
+
+
+def _get_scope_block_owners(conn: sqlite3.Connection, scope_key: str) -> dict[str, str]:
+    if not _table_exists(conn, "memory_block_owners"):
+        return {}
+    rows = conn.execute(
+        "SELECT label, owner_agent_id FROM memory_block_owners WHERE scope_key = ?",
+        (scope_key,),
+    ).fetchall()
+    return {str(row[0]): str(row[1]) for row in rows}
+
+
+def _check_single_writer(
+    existing_owner: str | None,
+    caller_agent_id: str | None,
+    label: str,
+) -> None:
+    if existing_owner is not None and caller_agent_id != existing_owner:
+        raise MemoryConflictError(
+            f"Memory block {label!r} is owned by agent {existing_owner!r}; "
+            f"caller {caller_agent_id!r} cannot mutate it"
+        )
 
 
 @contextmanager
@@ -140,6 +208,7 @@ class MemoryBlock:
     read_only: bool
     version: int
     updated_at: datetime
+    owner_agent_id: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.scope_key, str) or not self.scope_key.strip():
@@ -166,9 +235,32 @@ class MemoryBlock:
         ):
             raise ValidationError("updated_at must be a timezone-aware datetime")
         object.__setattr__(self, "updated_at", self.updated_at.astimezone(timezone.utc))
+        object.__setattr__(
+            self,
+            "owner_agent_id",
+            _validate_agent_id(self.owner_agent_id, "owner_agent_id"),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize this block into a JSON-compatible dictionary."""
+        return {
+            "scope_key": self.scope_key,
+            "label": self.label,
+            "value": self.value,
+            "description": self.description,
+            "char_limit": self.char_limit,
+            "read_only": self.read_only,
+            "version": self.version,
+            "updated_at": self.updated_at.isoformat(),
+            "owner_agent_id": self.owner_agent_id,
+        }
 
 
-def _row_to_block(row: sqlite3.Row | tuple[Any, ...]) -> MemoryBlock:
+def _row_to_block(
+    row: sqlite3.Row | tuple[Any, ...],
+    *,
+    owner_agent_id: str | None = None,
+) -> MemoryBlock:
     if isinstance(row, sqlite3.Row):
         return MemoryBlock(
             scope_key=str(row["scope_key"]),
@@ -179,6 +271,7 @@ def _row_to_block(row: sqlite3.Row | tuple[Any, ...]) -> MemoryBlock:
             read_only=bool(row["read_only"]),
             version=int(row["version"]),
             updated_at=_timestamp_from_storage(str(row["updated_at"]), "updated_at"),
+            owner_agent_id=owner_agent_id,
         )
     return MemoryBlock(
         scope_key=str(row[0]),
@@ -189,6 +282,7 @@ def _row_to_block(row: sqlite3.Row | tuple[Any, ...]) -> MemoryBlock:
         read_only=bool(row[5]),
         version=int(row[6]),
         updated_at=_timestamp_from_storage(str(row[7]), "updated_at"),
+        owner_agent_id=owner_agent_id,
     )
 
 
@@ -208,11 +302,15 @@ def upsert_block(
     description: str = "",
     char_limit: int = 4000,
     read_only: bool = False,
+    owner_agent_id: str | None = None,
+    caller_agent_id: str | None = None,
 ) -> MemoryBlock:
     """Create or replace a pinned memory block in *scope*.
 
     If an existing block with the same label is marked ``read_only=True``,
     raises :class:`ValidationError` to preserve immutable directives.
+    If an existing block has an ``owner_agent_id``, raises
+    :class:`MemoryConflictError` unless ``caller_agent_id`` matches that owner.
     """
     scope = _validate_scope(scope)
     norm_label = _normalize_label(label)
@@ -222,6 +320,8 @@ def upsert_block(
     norm_limit = _validate_char_limit(char_limit)
     if not isinstance(read_only, bool):
         raise ValidationError("read_only must be a bool")
+    norm_owner = _validate_agent_id(owner_agent_id, "owner_agent_id")
+    norm_caller = _validate_agent_id(caller_agent_id, "caller_agent_id")
     if len(value) > norm_limit:
         raise ValidationError(
             f"value length ({len(value)}) exceeds char_limit ({norm_limit})"
@@ -236,12 +336,15 @@ def upsert_block(
         existing_row = conn.execute(
             _SELECT_BLOCK_SQL, (scope_key, norm_label)
         ).fetchone()
+        existing_owner = _get_block_owner(conn, scope_key, norm_label)
         if existing_row is not None:
-            existing = _row_to_block(existing_row)
+            existing = _row_to_block(existing_row, owner_agent_id=existing_owner)
             if existing.read_only:
                 raise ValidationError(
                     f"Memory block {norm_label!r} is read_only and cannot be modified"
                 )
+            _check_single_writer(existing_owner, norm_caller, norm_label)
+            effective_owner = norm_owner if norm_owner is not None else existing_owner
             new_version = existing.version + 1
             cur = conn.execute(
                 """
@@ -267,6 +370,7 @@ def upsert_block(
                     f"Concurrent modification detected for block {norm_label!r}"
                 )
         else:
+            effective_owner = norm_owner
             new_version = 1
             conn.execute(
                 """
@@ -288,6 +392,21 @@ def upsert_block(
                 ),
             )
 
+        if effective_owner is not None:
+            _ensure_block_owners_table(conn)
+            conn.execute(
+                """
+                INSERT INTO memory_block_owners (
+                    scope_key, label, owner_agent_id, updated_at
+                )
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(scope_key, label) DO UPDATE SET
+                    owner_agent_id = excluded.owner_agent_id,
+                    updated_at = excluded.updated_at
+                """,
+                (scope_key, norm_label, effective_owner, now_str),
+            )
+
     return MemoryBlock(
         scope_key=scope_key,
         label=norm_label,
@@ -297,7 +416,11 @@ def upsert_block(
         read_only=read_only,
         version=new_version,
         updated_at=now,
+        owner_agent_id=effective_owner,
     )
+
+
+set_block = upsert_block
 
 
 def get_block(
@@ -313,7 +436,8 @@ def get_block(
     row = conn.execute(_SELECT_BLOCK_SQL, (scope.scope_key, norm_label)).fetchone()
     if row is None:
         return None
-    return _row_to_block(row)
+    owner = _get_block_owner(conn, scope.scope_key, norm_label)
+    return _row_to_block(row, owner_agent_id=owner)
 
 
 def list_blocks(conn: sqlite3.Connection, scope: MemoryScope) -> list[MemoryBlock]:
@@ -330,7 +454,16 @@ def list_blocks(conn: sqlite3.Connection, scope: MemoryScope) -> list[MemoryBloc
         """,
         (scope.scope_key,),
     ).fetchall()
-    return [_row_to_block(row) for row in rows]
+    owners = _get_scope_block_owners(conn, scope.scope_key)
+    return [
+        _row_to_block(
+            row,
+            owner_agent_id=owners.get(
+                str(row["label"] if isinstance(row, sqlite3.Row) else row[1])
+            ),
+        )
+        for row in rows
+    ]
 
 
 def append_block(
@@ -341,8 +474,9 @@ def append_block(
     *,
     separator: str = "\n",
     expected_version: int | None = None,
+    caller_agent_id: str | None = None,
 ) -> MemoryBlock:
-    """Append *text* to an existing mutable block with optional CAS version check."""
+    """Append *text* to an existing mutable block with optional CAS and owner checks."""
     scope = _validate_scope(scope)
     norm_label = _normalize_label(label)
     if not isinstance(text, str) or not text:
@@ -350,6 +484,7 @@ def append_block(
     if not isinstance(separator, str):
         raise ValidationError("separator must be a string")
     expected = _validate_expected_version(expected_version)
+    norm_caller = _validate_agent_id(caller_agent_id, "caller_agent_id")
 
     _ensure_blocks_table(conn)
     now = utc_now()
@@ -360,11 +495,13 @@ def append_block(
         row = conn.execute(_SELECT_BLOCK_SQL, (scope_key, norm_label)).fetchone()
         if row is None:
             raise MemoryNotFoundError(f"Memory block {norm_label!r} does not exist")
-        existing = _row_to_block(row)
+        existing_owner = _get_block_owner(conn, scope_key, norm_label)
+        existing = _row_to_block(row, owner_agent_id=existing_owner)
         if existing.read_only:
             raise ValidationError(
                 f"Memory block {norm_label!r} is read_only and cannot be modified"
             )
+        _check_single_writer(existing_owner, norm_caller, norm_label)
         if expected is not None and existing.version != expected:
             raise MemoryConflictError(
                 f"Memory block {norm_label!r} version mismatch: "
@@ -408,6 +545,7 @@ def append_block(
         read_only=existing.read_only,
         version=new_version,
         updated_at=now,
+        owner_agent_id=existing_owner,
     )
 
 
@@ -419,8 +557,9 @@ def replace_block(
     new_text: str,
     *,
     expected_version: int | None = None,
+    caller_agent_id: str | None = None,
 ) -> MemoryBlock:
-    """Replace *old_text* with *new_text* in an existing block with optimistic CAS."""
+    """Replace *old_text* with *new_text* in an existing block with CAS and owner checks."""
     scope = _validate_scope(scope)
     norm_label = _normalize_label(label)
     if not isinstance(old_text, str) or not old_text:
@@ -428,6 +567,7 @@ def replace_block(
     if not isinstance(new_text, str):
         raise ValidationError("new_text must be a string")
     expected = _validate_expected_version(expected_version)
+    norm_caller = _validate_agent_id(caller_agent_id, "caller_agent_id")
 
     _ensure_blocks_table(conn)
     now = utc_now()
@@ -438,11 +578,13 @@ def replace_block(
         row = conn.execute(_SELECT_BLOCK_SQL, (scope_key, norm_label)).fetchone()
         if row is None:
             raise MemoryNotFoundError(f"Memory block {norm_label!r} does not exist")
-        existing = _row_to_block(row)
+        existing_owner = _get_block_owner(conn, scope_key, norm_label)
+        existing = _row_to_block(row, owner_agent_id=existing_owner)
         if existing.read_only:
             raise ValidationError(
                 f"Memory block {norm_label!r} is read_only and cannot be modified"
             )
+        _check_single_writer(existing_owner, norm_caller, norm_label)
         if expected is not None and existing.version != expected:
             raise MemoryConflictError(
                 f"Memory block {norm_label!r} version mismatch: "
@@ -488,6 +630,7 @@ def replace_block(
         read_only=existing.read_only,
         version=new_version,
         updated_at=now,
+        owner_agent_id=existing_owner,
     )
 
 
@@ -495,10 +638,13 @@ def delete_block(
     conn: sqlite3.Connection,
     scope: MemoryScope,
     label: str,
+    *,
+    caller_agent_id: str | None = None,
 ) -> bool:
-    """Delete a mutable memory block in *scope*; raises if ``read_only``."""
+    """Delete a mutable memory block in *scope*; enforces ``read_only`` and ownership."""
     scope = _validate_scope(scope)
     norm_label = _normalize_label(label)
+    norm_caller = _validate_agent_id(caller_agent_id, "caller_agent_id")
     if not _table_exists(conn, "memory_blocks"):
         return False
     scope_key = scope.scope_key
@@ -507,15 +653,22 @@ def delete_block(
         row = conn.execute(_SELECT_BLOCK_SQL, (scope_key, norm_label)).fetchone()
         if row is None:
             return False
-        existing = _row_to_block(row)
+        existing_owner = _get_block_owner(conn, scope_key, norm_label)
+        existing = _row_to_block(row, owner_agent_id=existing_owner)
         if existing.read_only:
             raise ValidationError(
                 f"Memory block {norm_label!r} is read_only and cannot be deleted"
             )
+        _check_single_writer(existing_owner, norm_caller, norm_label)
         cur = conn.execute(
             "DELETE FROM memory_blocks WHERE scope_key = ? AND label = ?",
             (scope_key, norm_label),
         )
+        if _table_exists(conn, "memory_block_owners"):
+            conn.execute(
+                "DELETE FROM memory_block_owners WHERE scope_key = ? AND label = ?",
+                (scope_key, norm_label),
+            )
         return cur.rowcount == 1
 
 
@@ -569,5 +722,6 @@ __all__ = [
     "list_blocks",
     "render_blocks_prompt",
     "replace_block",
+    "set_block",
     "upsert_block",
 ]

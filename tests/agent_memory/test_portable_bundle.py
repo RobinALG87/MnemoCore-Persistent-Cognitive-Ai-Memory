@@ -11,6 +11,7 @@ import pytest
 from mnemocore.agent_memory.admission import AdmissionConfig, AdmissionFilter
 from mnemocore.agent_memory.blocks import list_blocks, upsert_block
 from mnemocore.agent_memory.client import SyncAgentMemory
+from mnemocore.agent_memory.errors import MemoryConflictError
 from mnemocore.agent_memory.hashchain import canonical_sha256, verify_chain
 from mnemocore.agent_memory.models import MemoryKind, MemoryScope
 from mnemocore.agent_memory.portable import (
@@ -21,6 +22,7 @@ from mnemocore.agent_memory.portable import (
     import_bundle,
     verify_bundle,
 )
+from mnemocore.agent_memory.provenance import SourceTrust
 from mnemocore.agent_memory.utility import OutcomeSource
 
 
@@ -540,3 +542,71 @@ def test_per_model_hiding_survives_trusted_bundle_roundtrip_and_legacy_fallback(
         assert mem_a.id in legacy_dst.hidden_for("modelB", [mem_a.id, mem_b.id])
         assert mem_b.id not in legacy_dst.hidden_for("modelB", [mem_a.id, mem_b.id])
         assert legacy_dst.hidden_for("modelA", [mem_a.id, mem_b.id]) == set()
+
+
+def test_quarantined_excluded_provenance_derived_roundtrip_and_block_owner_forwarding(
+    tmp_path: Path,
+) -> None:
+    src_path = tmp_path / "prov_src.db"
+    dst_path = tmp_path / "prov_dst.db"
+    scope = _scope("owner", "writer")
+
+    with SyncAgentMemory.open(src_path, scope=scope) as src:
+        base_a = src.remember(
+            "Database pool max size is 20 connections.", kind=MemoryKind.FACT
+        )
+        base_b = src.remember(
+            "Connection idle timeout is 30 seconds.", kind=MemoryKind.FACT
+        )
+        tainted = src.remember(
+            "Quarantined untrusted claim that must stay out of bundles.",
+            kind=MemoryKind.OBSERVATION,
+        )
+        src.quarantine(tainted.id, reason="unverified external input")
+
+        derived = src.remember_derived(
+            "Pool uses 20 max connections with 30s idle timeout.",
+            source_memory_ids=[base_a.id, base_b.id],
+            requested_trust=SourceTrust.DERIVED_SUMMARY,
+            origin="summary-job",
+            caveats=["synthetic test note"],
+        )
+
+        # Verify single-writer block owner forwarding via SyncAgentMemory facade.
+        blk = src.upsert_block(
+            "status",
+            "healthy",
+            owner_agent_id="agent-alpha",
+            caller_agent_id="agent-alpha",
+        )
+        assert blk.owner_agent_id == "agent-alpha"
+        with pytest.raises(MemoryConflictError):
+            src.append_block("status", "tamper", caller_agent_id="agent-beta")
+
+        bundle = src.export_bundle()
+
+    exported_ids = {m["id"] for m in bundle["body"]["memories"]}
+    assert base_a.id in exported_ids
+    assert base_b.id in exported_ids
+    assert derived.id in exported_ids
+    assert tainted.id not in exported_ids
+
+    with SyncAgentMemory.open(dst_path, scope=scope) as dst:
+        rep = dst.import_bundle(bundle)
+        assert rep.imported == 3
+        imported_derived = dst.get(derived.id)
+        assert imported_derived.metadata["provenance"]["derived_from"] == (
+            base_a.id,
+            base_b.id,
+        )
+        assert imported_derived.metadata["provenance"]["origin"] == "summary-job"
+
+    # Injecting an actual secret into provenance.derived_from is still rejected.
+    poisoned = copy.deepcopy(bundle)
+    poisoned["body"]["memories"][-1]["metadata"]["provenance"]["derived_from"] = [
+        _synthetic_openai_token()
+    ]
+    poisoned["body_sha256"] = canonical_sha256(poisoned["body"])
+    with SyncAgentMemory.open(tmp_path / "prov_poison.db", scope=scope) as p_dst:
+        with pytest.raises(BundleError, match="secret|rejected"):
+            p_dst.import_bundle(poisoned)
