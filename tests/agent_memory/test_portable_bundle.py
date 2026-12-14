@@ -610,3 +610,90 @@ def test_quarantined_excluded_provenance_derived_roundtrip_and_block_owner_forwa
     with SyncAgentMemory.open(tmp_path / "prov_poison.db", scope=scope) as p_dst:
         with pytest.raises(BundleError, match="secret|rejected"):
             p_dst.import_bundle(poisoned)
+
+
+def test_bundle_large_content_depth_overflow_stability_and_self_import(
+    tmp_path: Path,
+) -> None:
+    src_path = tmp_path / "hard_src.db"
+    dst_path = tmp_path / "hard_dst.db"
+    scope = _scope("hardening", "worker")
+
+    # 1. Valid >8,000 char (12,000 chars) memory exports & imports cleanly.
+    long_content = "Architecture specification section. " * 334  # >12,000 chars
+    assert 8_000 < len(long_content) <= 100_000
+
+    with SyncAgentMemory.open(src_path, scope=scope) as src:
+        rec = src.remember(long_content, kind=MemoryKind.FACT)
+        src.record_outcome(
+            rec.id,
+            "stable-task-1",
+            1.0,
+            source=OutcomeSource.COUNTERFACTUAL,
+            model_id="modelA",
+        )
+        # Force non-canonical +00:00 timestamp in memory_utility to verify export normalization.
+        with sqlite3.connect(src_path) as raw_conn:
+            raw_conn.execute(
+                "UPDATE memory_utility SET last_outcome_at = ?, updated_at = ? "
+                "WHERE memory_id = ?",
+                (
+                    "2026-06-01T12:00:00+00:00",
+                    "2026-06-01T12:00:00+00:00",
+                    rec.id,
+                ),
+            )
+            raw_conn.commit()
+            bundle1 = export_bundle(raw_conn, scope)
+
+        # Idempotent self-import back into source DB.
+        with sqlite3.connect(src_path) as raw_conn:
+            self_rep = import_bundle(raw_conn, scope, bundle1, trust_ledger=True)
+            assert self_rep.imported == 0
+            assert self_rep.skipped_existing == 1
+
+    # Import into fresh DB and re-export -> body (excluding exported_at) is identical.
+    with SyncAgentMemory.open(dst_path, scope=scope) as dst:
+        rep = dst.import_bundle(bundle1, trust_ledger=True)
+        assert rep.imported == 1
+        assert dst.get(rec.id).content == long_content
+        bundle2 = dst.export_bundle()
+
+    body1 = copy.deepcopy(bundle1["body"])
+    body2 = copy.deepcopy(bundle2["body"])
+    body1.pop("exported_at")
+    body2.pop("exported_at")
+    assert body1 == body2
+
+    # 2. allow_secrets=True opt-out works symmetrically on import_bundle.
+    secret_bundle = copy.deepcopy(bundle1)
+    secret_bundle["body"]["memories"][0][
+        "content"
+    ] = f"Legacy secret {_synthetic_openai_token()}"
+    secret_bundle["body_sha256"] = canonical_sha256(secret_bundle["body"])
+    with sqlite3.connect(tmp_path / "optout_dst.db") as opt_conn:
+        with SyncAgentMemory.open(tmp_path / "optout_dst.db", scope=scope):
+            pass
+        with pytest.raises(BundleError, match="secret|rejected"):
+            import_bundle(opt_conn, scope, secret_bundle)
+        opt_rep = import_bundle(opt_conn, scope, secret_bundle, allow_secrets=True)
+        assert opt_rep.imported == 1
+
+    # 3. Deep nesting (> MAX_BUNDLE_DEPTH=32) raises BundleError instead of RecursionError.
+    deep_meta: dict[str, Any] = {"leaf": "ok"}
+    for _ in range(40):
+        deep_meta = {"nested": deep_meta}
+    deep_bundle = copy.deepcopy(bundle1)
+    deep_bundle["body"]["memories"][0]["metadata"] = deep_meta
+    with pytest.raises(BundleError, match="nesting depth"):
+        verify_bundle(deep_bundle)
+
+    # 4. Huge integer confidence_milli = 10**400 raises BundleError instead of OverflowError.
+    overflow_bundle = copy.deepcopy(bundle1)
+    overflow_bundle["body"]["memories"][0]["confidence_milli"] = 10**400
+    overflow_bundle["body_sha256"] = canonical_sha256(overflow_bundle["body"])
+    with SyncAgentMemory.open(tmp_path / "ovf_dst.db", scope=scope):
+        pass
+    with sqlite3.connect(tmp_path / "ovf_dst.db") as ovf_conn:
+        with pytest.raises(BundleError, match="float numeric bounds"):
+            import_bundle(ovf_conn, scope, overflow_bundle)

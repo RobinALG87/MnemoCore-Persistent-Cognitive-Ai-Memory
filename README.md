@@ -238,10 +238,10 @@ Measured deterministically on Windows (Python 3.12.10) across the 66-record synt
 
 | Mode | Recall@1 | Recall@5 | MRR | Scope Isolation | Abstention Acc | Cold Build (ms) | Warm p50 (ms) | Warm p95 (ms) | Cache Hit | Peak RAM (MB) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `lexical` | 93.8% | 100.0% | 0.969 | 100.0% | 100.0% | - | 0.77 | 1.33 | - | 0.004 |
-| `hdv` | 93.8% | 96.9% | 0.969 | 100.0% | 75.0% | 371.10 | 3.82 | 5.95 | 100.0% | 0.007 |
-| `hybrid` | 100.0% | 100.0% | 1.000 | 100.0% | 75.0% | - | 259.62 | 290.63 | - | 0.113 |
-| `hybrid_fts5` | 100.0% | 100.0% | 1.000 | 100.0% | 100.0% | 373.11 | 5.18 | 8.01 | 100.0% | 0.014 |
+| `lexical` | 93.8% | 100.0% | 0.969 | 100.0% | 100.0% | - | 0.68 | 0.91 | - | 0.004 |
+| `hdv` | 93.8% | 96.9% | 0.969 | 100.0% | 75.0% | 276.88 | 2.82 | 3.86 | 100.0% | 0.007 |
+| `hybrid` | 100.0% | 100.0% | 1.000 | 100.0% | 75.0% | - | 12.66 | 14.14 | - | 0.114 |
+| `hybrid_fts5` | 100.0% | 100.0% | 1.000 | 100.0% | 100.0% | 233.20 | 3.96 | 5.48 | 100.0% | 0.014 |
 
 Packing retention (`hybrid_fts5` + `pack_context` with IDF term weights at 256 and 512 token budgets): **100.0%** pre-pack and post-pack all-evidence recall (**100.0%** conditional retention across 16 positive queries; avg 192.9 tokens / 9.3 items at budget 256, and 210.4 tokens / 10.1 items at budget 512).
 

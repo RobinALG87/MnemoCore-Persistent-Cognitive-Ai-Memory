@@ -17,6 +17,7 @@ from mnemocore.agent_memory import MemoryKind, MemoryRecord
 from mnemocore.agent_memory.models import utc_now
 
 from .contracts import ExactScopeError, HybridRecallResult, RetrievalRequest
+from .eligibility import is_retrievable
 from .fts_index import DEFAULT_STOPWORDS, ScopedFTSIndex, _tokenize
 from .vector_cache import ScopedHDVCache
 
@@ -141,7 +142,7 @@ class DeterministicHybridRetriever:
         query_hdv = BinaryHDV.encode(request.query)
         candidates: dict[str, HybridRecallResult] = {}
         for memory in records:
-            if memory.scope != request.scope:
+            if memory.scope != request.scope or not is_retrievable(memory):
                 continue
             lexical_score = lexical_similarity(request.query, memory.content)
             record_hdv = (
@@ -643,16 +644,13 @@ class HybridRetriever:
         decay_active = decay is not None and decay.enabled
         ref_time = _normalize_reference_time(reference_time) if decay_active else None
 
-        if hidden_memory_ids:
-            scoped_records = [
-                memory
-                for memory in records
-                if memory.scope == request.scope and memory.id not in hidden_memory_ids
-            ]
-        else:
-            scoped_records = [
-                memory for memory in records if memory.scope == request.scope
-            ]
+        scoped_records = [
+            memory
+            for memory in records
+            if memory.scope == request.scope
+            and is_retrievable(memory)
+            and (not hidden_memory_ids or memory.id not in hidden_memory_ids)
+        ]
         if not scoped_records:
             decision = evaluate_abstention((), self._abstention)
             backend_name = (

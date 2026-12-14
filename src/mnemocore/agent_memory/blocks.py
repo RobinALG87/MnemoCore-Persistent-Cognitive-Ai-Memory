@@ -27,7 +27,7 @@ _MAX_LABEL_LENGTH = 128
 _MAX_DESCRIPTION_LENGTH = 1000
 _MAX_CHAR_LIMIT = 100_000
 
-_BLOCKS_DDL = """
+_BLOCKS_TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS memory_blocks (
     scope_key TEXT NOT NULL,
     label TEXT NOT NULL,
@@ -38,9 +38,12 @@ CREATE TABLE IF NOT EXISTS memory_blocks (
     version INTEGER NOT NULL DEFAULT 1,
     updated_at TEXT NOT NULL,
     PRIMARY KEY(scope_key, label)
-);
+)
+"""
+
+_BLOCKS_INDEX_DDL = """
 CREATE INDEX IF NOT EXISTS ix_memory_blocks_scope_updated
-    ON memory_blocks(scope_key, updated_at);
+    ON memory_blocks(scope_key, updated_at)
 """
 
 _BLOCK_OWNERS_DDL = """
@@ -130,7 +133,8 @@ def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
 
 def _ensure_blocks_table(conn: sqlite3.Connection) -> None:
     if not _table_exists(conn, "memory_blocks"):
-        conn.executescript(_BLOCKS_DDL)
+        conn.execute(_BLOCKS_TABLE_DDL)
+        conn.execute(_BLOCKS_INDEX_DDL)
 
 
 def _ensure_block_owners_table(conn: sqlite3.Connection) -> None:
@@ -672,8 +676,13 @@ def delete_block(
         return cur.rowcount == 1
 
 
+_CLOSING_BLOCK_TAG_RE = re.compile(r"<\s*/\s*memory_block(\s*>)", re.IGNORECASE)
+
+
 def _escape_block_content(text: str) -> str:
-    return text.replace("</memory_block>", "<\\/memory_block>")
+    normalized = unicodedata.normalize("NFKC", text)
+    cleaned = "".join(ch for ch in normalized if unicodedata.category(ch) != "Cf")
+    return _CLOSING_BLOCK_TAG_RE.sub(r"<\\/memory_block\1", cleaned)
 
 
 def _escape_block_description(text: str) -> str:

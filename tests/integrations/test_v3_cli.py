@@ -697,3 +697,83 @@ def test_cli_compile_context_quarantine_restore_and_trace_downstream(
         == 0
     )
     assert json.loads(out_r.getvalue())["status"] == "active"
+
+
+def test_cli_version_recall_kind_pre_truncation_and_error_exit_codes(
+    tmp_path: Path,
+) -> None:
+    import subprocess
+    import sys
+
+    import pytest
+
+    from mnemocore._version import __version__
+    from mnemocore.agent_memory import MemoryKind, MemoryScope, SyncAgentMemory
+
+    # 1. --version exits cleanly with 0 and prints current version.
+    with pytest.raises(SystemExit) as exc:
+        main(["--version"])
+    assert exc.value.code == 0
+
+    proc = subprocess.run(
+        [sys.executable, "-m", "mnemocore.cli.v3_cli", "--version"],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[2] / "src")},
+        check=False,
+    )
+    assert proc.returncode == 0
+    assert __version__ in proc.stdout
+
+    # 2. recall --kind filters BEFORE truncation even when >5 distracting other-kind hits exist.
+    db_path = tmp_path / "cli_kind.db"
+    scope = MemoryScope(
+        tenant_id="local", user_id="default", agent_id="default", project_id="kind-proj"
+    )
+    with SyncAgentMemory.open(db_path, scope=scope) as mem:
+        for idx in range(8):
+            mem.remember(
+                f"Deploy target pipeline run log entry #{idx}.",
+                kind=MemoryKind.OBSERVATION,
+            )
+        target_fact = mem.remember(
+            "Deploy target uses canary rollout in production.",
+            kind=MemoryKind.FACT,
+        )
+
+    out_kind = io.StringIO()
+    assert (
+        main(
+            [
+                "--db",
+                str(db_path),
+                "--workspace",
+                "kind-proj",
+                "--json",
+                "recall",
+                "Deploy target",
+                "--limit",
+                "1",
+                "--kind",
+                "fact",
+            ],
+            stdout=out_kind,
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    kind_payload = json.loads(out_kind.getvalue())
+    assert kind_payload["count"] == 1
+    assert kind_payload["results"][0]["id"] == target_fact.id
+    assert kind_payload["results"][0]["kind"] == "fact"
+
+    # 3. Handled errors (missing ID / missing bundle file / BundleError) print to stderr and return 1.
+    for argv in (
+        ["quarantine", "missing-id", "--reason", "test", "--db", str(db_path)],
+        ["restore", "missing-id", "--db", str(db_path)],
+        ["import", str(tmp_path / "does_not_exist.json"), "--db", str(db_path)],
+    ):
+        err_buf = io.StringIO()
+        rc = main(argv, stdout=io.StringIO(), stderr=err_buf)
+        assert rc == 1
+        assert "Error:" in err_buf.getvalue()

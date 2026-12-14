@@ -12,8 +12,10 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, BinaryIO, TextIO
 
+from mnemocore._version import __version__
 from mnemocore.agent_memory import (
     AgentMemoryError,
+    BundleError,
     CacheStableContextConfig,
     MemoryKind,
     MemoryScope,
@@ -69,6 +71,11 @@ def build_parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(
         prog="mnemocore-v3",
         description="Lightweight local-first CLI for MnemoCore v3 bitemporal AgentMemory.",
+    )
+    root.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
     )
     _add_common_options(root)
 
@@ -466,16 +473,10 @@ def main(
             if args.limit < 1:
                 raise ValueError("--limit must be >= 1")
             with SyncHybridMemoryRuntime.open(db_path, scope=scope) as runtime:
-                fetch_limit = (
-                    max(args.limit * 5, 50) if args.kind is not None else args.limit
+                kind_filter = MemoryKind(args.kind) if args.kind is not None else None
+                hits = runtime.recall(
+                    scope, args.query, limit=args.limit, kind=kind_filter
                 )
-                hits = runtime.recall(scope, args.query, limit=fetch_limit)
-                if args.kind is not None:
-                    hits = tuple(h for h in hits if h.memory.kind.value == args.kind)[
-                        : args.limit
-                    ]
-                else:
-                    hits = hits[: args.limit]
             payload = {
                 "scope": serialize_scope(scope),
                 "count": len(hits),
@@ -735,7 +736,14 @@ def main(
 
         parser.error(f"Unknown command: {args.command}")
         return 2
-    except (AgentMemoryError, OSError, ValueError, json.JSONDecodeError) as exc:
+    except (
+        AgentMemoryError,
+        BundleError,
+        FileNotFoundError,
+        OSError,
+        ValueError,
+        json.JSONDecodeError,
+    ) as exc:
         err.write(f"Error: {exc}\n")
         err.flush()
         return 1

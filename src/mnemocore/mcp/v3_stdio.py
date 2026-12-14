@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import sqlite3
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
@@ -213,6 +214,16 @@ def _drain_bytes(stream: BinaryIO, count: int, chunk_size: int = 8192) -> None:
         remaining -= len(chunk)
 
 
+def _drain_headers(stream: BinaryIO, start_bytes: int) -> None:
+    """Drain remaining header lines up to the terminating blank line on parse error."""
+    total = start_bytes
+    while total < MAX_HEADER_BYTES:
+        extra = stream.readline(MAX_HEADER_BYTES + 1)
+        if not extra or extra in (b"\r\n", b"\n"):
+            return
+        total += len(extra)
+
+
 def _read_exact_bytes(stream: BinaryIO, count: int) -> bytes:
     chunks: list[bytes] = []
     remaining = count
@@ -253,6 +264,8 @@ def read_framed_message(
                 break
             decoded = line.decode("ascii", errors="replace").strip()
             if ":" not in decoded:
+                if line not in (b"\r\n", b"\n"):
+                    _drain_headers(stream, header_bytes)
                 raise ProtocolParseError(f"Malformed header line: {decoded!r}")
             key, val = decoded.split(":", 1)
             headers[key.strip().lower()] = val.strip()
@@ -809,6 +822,15 @@ _TOOL_ALLOWED_ARGS: dict[str, frozenset[str]] = {
 }
 
 
+def _parse_bool_arg(arguments: Mapping[str, Any], key: str, default: bool) -> bool:
+    if key not in arguments:
+        return default
+    value = arguments[key]
+    if not isinstance(value, bool):
+        raise ValueError(f"{key!r} must be a boolean")
+    return value
+
+
 class V3StdioMCPServer:
     """Zero-daemon JSON-RPC 2.0 stdio MCP server for MnemoCore v3."""
 
@@ -975,6 +997,13 @@ class V3StdioMCPServer:
     async def call_tool(
         self, name: str, arguments: Mapping[str, Any]
     ) -> dict[str, Any]:
+        allowed_keys = _TOOL_ALLOWED_ARGS.get(name)
+        if allowed_keys is not None:
+            unknown = sorted(set(arguments.keys()) - allowed_keys)
+            if unknown:
+                raise ValueError(
+                    f"Unknown argument(s) for {name}: {', '.join(unknown)}"
+                )
         if name == "memory_search":
             query = arguments.get("query")
             if not isinstance(query, str) or not query.strip():
@@ -1010,7 +1039,7 @@ class V3StdioMCPServer:
             memory_id = arguments.get("memory_id")
             if not isinstance(memory_id, str) or not memory_id.strip():
                 raise ValueError("'memory_id' must be a non-empty string")
-            include_forgotten = bool(arguments.get("include_forgotten", False))
+            include_forgotten = _parse_bool_arg(arguments, "include_forgotten", False)
             record = await self._memory.get(
                 memory_id, include_forgotten=include_forgotten
             )
@@ -1092,16 +1121,25 @@ class V3StdioMCPServer:
                     break
                 offset += len(page)
             blocks = await self._memory.list_blocks()
+            # Use the same model visibility for the stable prefix and query tail.
+            compile_hidden_ids = (
+                await self._memory.hidden_for(self._model_id)
+                if self._model_id
+                else None
+            )
+            if compile_hidden_ids:
+                active_records = [
+                    record
+                    for record in active_records
+                    if record.id not in compile_hidden_ids
+                ]
             dynamic_hits: Sequence[HybridRecallResult] = ()
             if query is not None:
-                tail_hidden_ids: set[str] | None = None
-                if self._model_id:
-                    tail_hidden_ids = await self._memory.hidden_for(self._model_id)
                 dynamic_hits = await self._runtime.recall(
                     self._scope,
                     query,
                     limit=limit,
-                    hidden_memory_ids=tail_hidden_ids,
+                    hidden_memory_ids=compile_hidden_ids,
                 )
             compiled = compile_cache_stable_context(
                 active_records,
@@ -1127,8 +1165,8 @@ class V3StdioMCPServer:
             }
 
         if name == "memory_export":
-            include_blocks = bool(arguments.get("include_blocks", True))
-            include_utility = bool(arguments.get("include_utility", True))
+            include_blocks = _parse_bool_arg(arguments, "include_blocks", True)
+            include_utility = _parse_bool_arg(arguments, "include_utility", True)
             bundle = await self._memory.export_bundle(
                 include_blocks=include_blocks,
                 include_utility=include_utility,
@@ -1352,14 +1390,14 @@ class V3StdioMCPServer:
                 payload.get("id"), -32600, "Invalid Request: missing method"
             )
 
-        has_id = "id" in payload and payload["id"] is not None
+        is_notification = ("id" not in payload) or method.startswith("notifications/")
         req_id = payload.get("id")
         params = payload.get("params")
         if params is None:
             params = {}
 
-        # Notifications carry no id and receive no response
-        if not has_id or method in ("notifications/initialized", "notifications/exit"):
+        # Notifications carry no id (or use notifications/*) and receive no response
+        if is_notification:
             return None
 
         if method == "ping":
@@ -1455,11 +1493,24 @@ class V3StdioMCPServer:
                     )
 
             allowed_keys = _TOOL_ALLOWED_ARGS.get(tool_name)
-            filtered_arguments = (
-                {k: v for k, v in arguments.items() if k in allowed_keys}
-                if allowed_keys is not None
-                else arguments
-            )
+            if allowed_keys is not None:
+                unknown = sorted(set(arguments.keys()) - allowed_keys)
+                if unknown:
+                    return _jsonrpc_result(
+                        req_id,
+                        {
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": (
+                                        f"Unknown argument(s) for {tool_name}: "
+                                        f"{', '.join(unknown)}"
+                                    ),
+                                }
+                            ],
+                            "isError": True,
+                        },
+                    )
             if tool_name == "memory_record_outcome" and "source" in arguments:
                 raw_source = arguments.get("source")
                 if raw_source != OutcomeSource.ONLINE.value:
@@ -1479,8 +1530,8 @@ class V3StdioMCPServer:
                         },
                     )
             try:
-                result_payload = await self.call_tool(tool_name, filtered_arguments)
-            except (AgentMemoryError, ValueError, TypeError) as exc:
+                result_payload = await self.call_tool(tool_name, arguments)
+            except (AgentMemoryError, ValueError, TypeError, sqlite3.Error) as exc:
                 return _jsonrpc_result(
                     req_id,
                     {
@@ -1527,7 +1578,7 @@ class V3StdioMCPServer:
                     _jsonrpc_error(None, -32700, str(exc)),
                     framing=last_framing,
                 )
-                break
+                continue
 
             if framed is None:
                 break
