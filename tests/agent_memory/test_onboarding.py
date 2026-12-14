@@ -390,14 +390,18 @@ def test_onboarding_apply_revalidates_tampered_plans_and_freezes_payload() -> No
         warnings=(),
     )
     with pytest.raises(OnboardingError, match="disallowed onboarding block target"):
-        apply_onboarding(bad_target_plan, upsert_block=lambda *a, **k: None, remember=lambda *a: None)
+        apply_onboarding(
+            bad_target_plan, upsert_block=lambda *a, **k: None, remember=lambda *a: None
+        )
 
     secret_plan = OnboardingPlan(
         steps=(
             OnboardingStep(
                 action="remember",
                 target="seed_facts[0]",
-                payload={"content": "Use token ghp_0123456789abcdefghijklmnopqrstuvwxyz for CI"},
+                payload={
+                    "content": "Use token ghp_0123456789abcdefghijklmnopqrstuvwxyz for CI"
+                },
                 reason="forged",
             ),
         ),
@@ -405,7 +409,9 @@ def test_onboarding_apply_revalidates_tampered_plans_and_freezes_payload() -> No
         warnings=(),
     )
     with pytest.raises(OnboardingError, match="secret scanner"):
-        apply_onboarding(secret_plan, upsert_block=lambda *a, **k: None, remember=lambda *a: None)
+        apply_onboarding(
+            secret_plan, upsert_block=lambda *a, **k: None, remember=lambda *a: None
+        )
 
 
 def test_cli_onboard_skips_quarantined_facts_and_bounds_answers(tmp_path: Path) -> None:

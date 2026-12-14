@@ -681,9 +681,7 @@ class OpenAICompatibleDreamer:
                 )
                 choices = response.get("choices")
                 if not isinstance(choices, list) or not choices:
-                    raise DreamProviderError(
-                        "response has no choices", retryable=False
-                    )
+                    raise DreamProviderError("response has no choices", retryable=False)
                 message = (
                     choices[0].get("message") if isinstance(choices[0], dict) else None
                 )

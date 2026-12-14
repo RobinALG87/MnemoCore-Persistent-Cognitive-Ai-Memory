@@ -996,20 +996,14 @@ class ScopedGraphIndex:
 
             if len(src_edges) >= self._max_edges_per_node:
                 weakest_src = self._weakest_incident_unlocked(edge.source_id)
-                if (
-                    weakest_src is None
-                    or edge.confidence <= weakest_src[1].confidence
-                ):
+                if weakest_src is None or edge.confidence <= weakest_src[1].confidence:
                     can_insert = False
                 else:
                     evict_keys.append(weakest_src[0])
 
             if can_insert and len(dst_edges) >= self._max_edges_per_node:
                 weakest_dst = self._weakest_incident_unlocked(edge.target_id)
-                if (
-                    weakest_dst is None
-                    or edge.confidence <= weakest_dst[1].confidence
-                ):
+                if weakest_dst is None or edge.confidence <= weakest_dst[1].confidence:
                     can_insert = False
                 elif weakest_dst[0] not in evict_keys:
                     evict_keys.append(weakest_dst[0])

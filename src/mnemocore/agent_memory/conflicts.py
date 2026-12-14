@@ -520,16 +520,10 @@ def _score_pair(
             slot_excluded = {old_val, new_val}
             slot_new_entities = new_entities - slot_excluded
             slot_cand_entities = cand_entities - slot_excluded
-            slot_shared_entities = tuple(
-                sorted(slot_new_entities & slot_cand_entities)
-            )
+            slot_shared_entities = tuple(sorted(slot_new_entities & slot_cand_entities))
             slot_shared_non_entity = shared_non_entity - slot_excluded
             # Guard against multi-entity collisions where subjects differ entirely.
-            if (
-                slot_new_entities
-                and slot_cand_entities
-                and not slot_shared_entities
-            ):
+            if slot_new_entities and slot_cand_entities and not slot_shared_entities:
                 continue
             if not slot_shared_entities and len(slot_shared_non_entity) < 2:
                 continue

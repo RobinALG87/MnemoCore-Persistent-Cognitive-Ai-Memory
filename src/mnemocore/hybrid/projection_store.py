@@ -565,8 +565,12 @@ class ScopedProjectionStore:
                     entities_json,
                     hdv_hex,
                 ) in node_rows:
-                    obs_dt = _iso_to_dt(str(observed_at) if observed_at is not None else None)
-                    cre_dt = _iso_to_dt(str(created_at) if created_at is not None else None)
+                    obs_dt = _iso_to_dt(
+                        str(observed_at) if observed_at is not None else None
+                    )
+                    cre_dt = _iso_to_dt(
+                        str(created_at) if created_at is not None else None
+                    )
                     if obs_dt is None or cre_dt is None:
                         raise ValueError("corrupt node timestamps in graph_nodes")
                     raw_entities = json.loads(str(entities_json))

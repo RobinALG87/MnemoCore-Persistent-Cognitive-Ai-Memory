@@ -1665,9 +1665,7 @@ def import_bundle(
             ).fetchone()
             if existing_block is None:
                 if not bundle_attested and read_only:
-                    raise BundleError(
-                        "unsigned bundles cannot create read_only blocks"
-                    )
+                    raise BundleError("unsigned bundles cannot create read_only blocks")
                 conn.execute(
                     """
                     INSERT INTO memory_blocks (

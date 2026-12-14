@@ -80,9 +80,7 @@ def test_unsigned_bundle_rejects_new_read_only_block_and_signed_allows(
         assert list_blocks(dst_conn, scope) == []
 
         # Signed bundle with matching key is allowed to create read_only blocks.
-        report = import_bundle(
-            dst_conn, scope, signed_bundle, signing_key=signing_key
-        )
+        report = import_bundle(dst_conn, scope, signed_bundle, signing_key=signing_key)
         assert report.imported == 1
         assert report.blocks_imported == 1
         blocks = list_blocks(dst_conn, scope)
@@ -97,7 +95,9 @@ def test_erase_cascade_includes_metadata_only_derived_from(tmp_path: Path) -> No
 
     with SyncAgentMemory.open(db_path, scope=scope) as mem:
         parent = mem.remember("Sensitive parent source fact.", kind=MemoryKind.FACT)
-        child = mem.remember("Derived summary without relation row.", kind=MemoryKind.SUMMARY)
+        child = mem.remember(
+            "Derived summary without relation row.", kind=MemoryKind.SUMMARY
+        )
         grandchild = mem.remember(
             "Second-hop summary without relation row.", kind=MemoryKind.SUMMARY
         )
@@ -106,7 +106,12 @@ def test_erase_cascade_includes_metadata_only_derived_from(tmp_path: Path) -> No
     # or legacy metadata writes without explicit memory_relations rows).
     with closing(sqlite3.connect(db_path)) as conn:
         for rec_id, src_id in ((child.id, parent.id), (grandchild.id, child.id)):
-            meta = {"provenance": {"source_trust": "derived_summary", "derived_from": [src_id]}}
+            meta = {
+                "provenance": {
+                    "source_trust": "derived_summary",
+                    "derived_from": [src_id],
+                }
+            }
             conn.execute(
                 "UPDATE memories SET metadata_json = ? WHERE id = ?",
                 (json.dumps(meta, sort_keys=True), rec_id),

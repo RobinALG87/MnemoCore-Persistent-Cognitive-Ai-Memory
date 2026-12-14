@@ -385,6 +385,7 @@ def test_symlinked_wal_and_shm_rejected(
     real_is_symlink = Path.is_symlink
 
     for suffix in ("-wal", "-shm"):
+
         def fake_is_symlink(self: Path, target_suffix: str = suffix) -> bool:
             if self.name.endswith(f".hybrid.db{target_suffix}"):
                 return True
@@ -417,9 +418,7 @@ def test_kind_filter_query_does_not_corrupt_graph_index_or_sidecar(
         obs1 = rt.remember(
             "ObsBeacon1 connects to ObsRelay99.", kind=MemoryKind.OBSERVATION
         )
-        obs2 = rt.remember(
-            "ObsRelay99 flushed ObsSink88.", kind=MemoryKind.OBSERVATION
-        )
+        obs2 = rt.remember("ObsRelay99 flushed ObsSink88.", kind=MemoryKind.OBSERVATION)
 
         # Trigger PPR with kind_filter=OBSERVATION while len(cached_active) == candidate_budget (4)
         resp_obs = rt.recall_with_plan(
@@ -483,7 +482,9 @@ def test_forget_invalidates_graph_index_and_sidecar_immediately(
         try:
             nodes_disk, edges_disk, wm_disk = ps_check.load_graph_state()
             assert r2.id not in nodes_disk
-            assert all(e.source_id != r2.id and e.target_id != r2.id for e in edges_disk)
+            assert all(
+                e.source_id != r2.id and e.target_id != r2.id for e in edges_disk
+            )
             assert wm_disk is None
         finally:
             ps_check.close()
@@ -494,9 +495,7 @@ def test_forget_invalidates_graph_index_and_sidecar_immediately(
             hdv_cache=rt.vector_cache,
             watermark=rt._cached_watermark,
         )
-        assert any(
-            {e.source_id, e.target_id} == {r1.id, r3.id} for e in edges_after
-        )
+        assert any({e.source_id, e.target_id} == {r1.id, r3.id} for e in edges_after)
 
 
 def test_small_delta_evicts_weakest_edge_when_stronger_edge_arrives(
@@ -580,8 +579,7 @@ def test_small_delta_evicts_weakest_edge_when_stronger_edge_arrives(
         ]
         assert len(hub_edges_disk) == 2
         assert any(
-            {e.source_id, e.target_id} == {"hub", "strong-peer"}
-            for e in hub_edges_disk
+            {e.source_id, e.target_id} == {"hub", "strong-peer"} for e in hub_edges_disk
         )
     finally:
         ps.close()
@@ -623,9 +621,7 @@ def test_intermediate_session_record_removes_obsolete_follows_edge(
 
         edges_v1 = gi.sync_records([*bg, rec_a, rec_c], watermark=(1, 68, "w1"))
         follows_v1 = {
-            (e.source_id, e.target_id)
-            for e in edges_v1
-            if e.relation_type == "follows"
+            (e.source_id, e.target_id) for e in edges_v1 if e.relation_type == "follows"
         }
         assert ("sess-a", "sess-c") in follows_v1
 
@@ -633,9 +629,7 @@ def test_intermediate_session_record_removes_obsolete_follows_edge(
         rec_b = _session_rec("sess-b", "Step beta processed.", t2)
         edges_v2 = gi.sync_records([*bg, rec_a, rec_b, rec_c], watermark=(2, 69, "w2"))
         follows_v2 = {
-            (e.source_id, e.target_id)
-            for e in edges_v2
-            if e.relation_type == "follows"
+            (e.source_id, e.target_id) for e in edges_v2 if e.relation_type == "follows"
         }
         assert ("sess-a", "sess-c") not in follows_v2
         assert ("sess-a", "sess-b") in follows_v2
@@ -773,7 +767,8 @@ def test_save_graph_snapshot_with_none_created_at_reloads_cleanly(
 def test_embedding_cache_multi_embedder_no_collision_and_no_hydration_resurrection(
     tmp_path: Path,
 ) -> None:
-    """H9 + M9: distinct embedders coexist by (record_id, embedder_id) and concurrent invalidate prevents resurrection."""
+    """H9 + M9: distinct embedders coexist by (record_id, embedder_id) and
+    concurrent invalidate prevents hydration resurrection."""
     scope = _scope("h9")
     db_path = tmp_path / "h9_multi.db"
     ps = ScopedProjectionStore.for_main_db(db_path, scope=scope)
@@ -871,7 +866,9 @@ def test_degenerate_all_equal_binary_quantization_falls_back_cleanly() -> None:
     embedder = CallableEmbedder(relu_embed, model_name="relu-4d")
     # Put target at ID "a-000" (lexicographically smallest so ID tie-breaking would drop it!)
     records = [
-        _record("a-000-target", "Completely unrelated words for needle-match.", scope=scope)
+        _record(
+            "a-000-target", "Completely unrelated words for needle-match.", scope=scope
+        )
     ] + [
         _record(f"z-{i:04d}", f"Generic positive distractor number {i}", scope=scope)
         for i in range(250)

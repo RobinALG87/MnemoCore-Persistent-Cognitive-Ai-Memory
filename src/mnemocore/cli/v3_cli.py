@@ -946,9 +946,7 @@ def main(
                         "head_hash": verification.head_hash,
                     }
                 ),
-                "commitments": (
-                    None if commitments is None else asdict(commitments)
-                ),
+                "commitments": (None if commitments is None else asdict(commitments)),
             }
             lines = [
                 f"Scope: tenant={scope.tenant_id} user={scope.user_id} "

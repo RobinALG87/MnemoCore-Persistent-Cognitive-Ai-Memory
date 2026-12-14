@@ -117,9 +117,7 @@ def _secret_filter() -> AdmissionFilter:
     )
 
 
-def _scan_text_for_secrets(
-    scanner: AdmissionFilter, *, path: str, text: str
-) -> None:
+def _scan_text_for_secrets(scanner: AdmissionFilter, *, path: str, text: str) -> None:
     decision = scanner.evaluate_content(text)
     if not decision.admitted:
         raise OnboardingError(
@@ -452,7 +450,9 @@ def plan_onboarding(
                 )
                 continue
 
-            if same_content and not (answers.read_only_blocks and not existing.read_only):
+            if same_content and not (
+                answers.read_only_blocks and not existing.read_only
+            ):
                 skipped.append((label, "unchanged"))
                 continue
 
@@ -578,9 +578,7 @@ def apply_onboarding(
                 raise OnboardingError(
                     f"set_block {step.target!r} description must be a string"
                 )
-            _scan_text_for_secrets(
-                scanner, path=f"block:{step.target}", text=raw_val
-            )
+            _scan_text_for_secrets(scanner, path=f"block:{step.target}", text=raw_val)
             validated_steps.append(
                 (
                     "set_block",

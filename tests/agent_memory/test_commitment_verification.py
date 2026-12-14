@@ -6,13 +6,12 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from tests.agent_memory.test_schema_v2 import _create_v2_database
-
 from mnemocore.agent_memory import MemoryKind, MemoryScope
 from mnemocore.agent_memory.client import AgentMemory, SyncAgentMemory
 from mnemocore.agent_memory.hashchain import salted_commitment, verify_commitments
 from mnemocore.agent_memory.portable import export_bundle, import_bundle
 from mnemocore.cli import v3_cli
+from tests.agent_memory.test_schema_v2 import _create_v2_database
 
 SCOPE = MemoryScope(tenant_id="acme", user_id="alice", agent_id="assistant")
 
