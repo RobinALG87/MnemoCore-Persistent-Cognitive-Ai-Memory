@@ -1141,26 +1141,22 @@ def _validate_supersede_idempotency_key(value: Any) -> Optional[str]:
 
 
 def _derive_supersede_provenance(source: MemoryRecord) -> "Provenance":
-    """Mint replacement provenance from the superseded source record.
+    """Mint replacement provenance for a superseding memory.
 
-    The replacement inherits the source's trust level as the ceiling
-    (monotonic, never raised), records ``derived_from=(source.id,)``, carries
-    the source caveats, and propagates ``attested`` only when the source
-    provenance was itself attested. Caller-asserted provenance never reaches
-    this path: ``_reject_caller_provenance`` runs first in ``_supersede``.
+    A replacement is new, caller-supplied content, so it never inherits the
+    source's trust or attestation: it is always ``EXTERNAL_UNTRUSTED`` (the
+    same as a plain ``remember``) and ``attested=False``. It still records
+    ``derived_from=(source.id,)`` and carries the source caveats so the
+    lineage stays traceable. Caller-asserted provenance never reaches this
+    path: ``_reject_caller_provenance`` runs first in ``_supersede``.
     """
     # Lazy import: the provenance module imports this module at load time.
-    from .provenance import SourceTrust, derive_provenance, extract_provenance
+    from .provenance import SourceTrust, derive_provenance
 
-    source_prov = extract_provenance(source)
-    requested = (
-        source_prov.source_trust
-        if source_prov is not None
-        else SourceTrust.EXTERNAL_UNTRUSTED
+    provenance = derive_provenance(
+        [source], requested_trust=SourceTrust.EXTERNAL_UNTRUSTED
     )
-    provenance = derive_provenance([source], requested_trust=requested)
-    attested = bool(source_prov.attested) if source_prov is not None else False
-    return replace(provenance, attested=attested)
+    return replace(provenance, attested=False)
 
 
 def _supersede(

@@ -794,8 +794,8 @@ async def test_supersede_inherits_min_trust_and_traces_supersedes_edges(
         )
         rep_prov = extract_provenance(replacement)
         assert rep_prov is not None
-        # Monotonic: inherits the source's (capped) trust, never raises it.
-        assert rep_prov.source_trust is SourceTrust.DERIVED_SUMMARY
+        # F1.2: replacement is new caller content, so it never inherits trust.
+        assert rep_prov.source_trust is SourceTrust.EXTERNAL_UNTRUSTED
         assert rep_prov.derived_from == (src.id,)
         assert "self-asserted" in rep_prov.caveats
         assert rep_prov.attested is False
@@ -804,6 +804,53 @@ async def test_supersede_inherits_min_trust_and_traces_supersedes_edges(
         # The supersedes edge is traced downstream of the superseded source.
         blast = await mem.trace_downstream(src.id)
         assert replacement.id in blast.affected_ids
+
+
+@pytest.mark.asyncio
+async def test_supersede_never_inherits_source_trust_or_attestation(
+    tmp_path: Path,
+) -> None:
+    """F1.2: a replacement is new caller content, so it is EXTERNAL_UNTRUSTED."""
+    key = "bundle-signing-secret"
+    scope = _scope()
+    async with await AgentMemory.open(
+        tmp_path / "supersede-launder.db", scope=scope
+    ) as mem:
+        envelope = _bundle_envelope(
+            scope,
+            [
+                _memory_entry(
+                    "launder-src",
+                    "Service listens on port 8000.",
+                    kind="fact",
+                    provenance=Provenance(
+                        source_trust=SourceTrust.USER_DIRECT,
+                        origin="trusted-feed",
+                        caveats=("verified upstream",),
+                    ).to_dict(),
+                )
+            ],
+            signing_key=key,
+        )
+        report = await mem.import_bundle(envelope, signing_key=key)
+        assert report.imported == 1
+        src = await mem.get("launder-src")
+        src_prov = extract_provenance(src)
+        assert src_prov is not None
+        assert src_prov.source_trust is SourceTrust.USER_DIRECT
+        assert src_prov.attested is True
+
+        replacement = await mem.supersede(
+            src.id,
+            "Service listens on port 9000.",
+            effective_at="2026-05-01T00:00:00Z",
+        )
+        rep_prov = extract_provenance(replacement)
+        assert rep_prov is not None
+        assert rep_prov.source_trust is SourceTrust.EXTERNAL_UNTRUSTED
+        assert rep_prov.attested is False
+        assert rep_prov.derived_from == (src.id,)
+        assert set(src_prov.caveats) <= set(rep_prov.caveats)
 
 
 @pytest.mark.asyncio
