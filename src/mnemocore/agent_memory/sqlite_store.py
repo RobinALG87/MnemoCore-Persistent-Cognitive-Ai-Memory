@@ -56,6 +56,7 @@ from .sqlite_writes import (
     _get,
     _history,
     _initialize_schema,
+    _invalidate_connection_caches,
     _list,
     _remember,
     _remember_many,
@@ -129,6 +130,7 @@ class SQLiteMemoryStore:
                 "be sidecar-locked or reopened)"
             )
         resolved_path = Path(path).expanduser().resolve()
+        _invalidate_connection_caches(resolved_path)
         await asyncio.to_thread(_initialize_schema, resolved_path)
         return cls(resolved_path)
 
@@ -371,8 +373,27 @@ class SQLiteMemoryStore:
         *,
         cascade: bool = False,
     ) -> ErasureReceipt:
+        def _erase_and_invalidate(
+            path: Path,
+            scope_key: str,
+            ids: Sequence[str],
+            *,
+            cascade: bool,
+        ) -> ErasureReceipt:
+            try:
+                return physically_erase(
+                    path,
+                    scope_key,
+                    ids,
+                    cascade=cascade,
+                )
+            finally:
+                # Always invalidate WAL/permission caches after atomic file swap
+                # because physically_erase sets DELETE mode before os.replace().
+                _invalidate_connection_caches(path)
+
         return await self._run(
-            physically_erase,
+            _erase_and_invalidate,
             scope.scope_key,
             memory_ids,
             cascade=cascade,

@@ -87,6 +87,17 @@ class ImportReport:
     blocks_imported: int
     body_sha256: str
     journal_head: str | None
+    utility_skipped_count: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "imported": self.imported,
+            "skipped_existing": self.skipped_existing,
+            "blocks_imported": self.blocks_imported,
+            "body_sha256": self.body_sha256,
+            "journal_head": self.journal_head,
+            "utility_skipped_count": self.utility_skipped_count,
+        }
 
 
 def _float_to_milli(value: float, field_name: str) -> int:
@@ -653,13 +664,13 @@ def export_bundle(
         "utility_context": utility_context,
         "model_decisions": model_decisions,
     }
-    _assert_no_floats(body)
     try:
+        _assert_no_floats(body)
         digest = canonical_sha256(body)
         signature = (
             _compute_bundle_hmac(body, signing_key) if signing_key is not None else None
         )
-    except ValidationError as error:
+    except (ValidationError, RecursionError) as error:
         raise BundleError(f"failed to hash bundle body: {error}") from error
     envelope: dict[str, Any] = {
         "format": BUNDLE_FORMAT,
@@ -700,7 +711,10 @@ def verify_bundle(
     if not isinstance(body, Mapping):
         raise BundleError("bundle body must be a mapping")
 
-    _assert_no_floats(body)
+    try:
+        _assert_no_floats(body)
+    except RecursionError as error:
+        raise BundleError(f"bundle nesting depth exceeded: {error}") from error
     for required_list_key in ("memories", "relations", "blocks"):
         if not isinstance(body.get(required_list_key), list):
             raise BundleError(f"bundle body.{required_list_key} must be a list")
@@ -712,7 +726,7 @@ def verify_bundle(
 
     try:
         recomputed = canonical_sha256(body)
-    except ValidationError as error:
+    except (ValidationError, RecursionError) as error:
         raise BundleError(
             f"bundle body is not valid canonical JSON: {error}"
         ) from error
@@ -1262,8 +1276,14 @@ def import_bundle(
             verified_body.get("model_decisions", []),
             allow_secrets=allow_secrets,
         )
+        utility_skipped_count = 0
     else:
         prepared_utility, prepared_context, prepared_decisions = [], [], []
+        utility_skipped_count = (
+            len(verified_body.get("utility", []))
+            + len(verified_body.get("utility_context", []))
+            + len(verified_body.get("model_decisions", []))
+        )
 
     # Pre-check cross-scope ID conflicts and target references before mutating DB.
     bundle_memory_ids = {rec.id for rec, *_ in prepared_memories}
@@ -1703,6 +1723,7 @@ def import_bundle(
         blocks_imported=blocks_imported,
         body_sha256=verified_sha256,
         journal_head=journal_head_hash,
+        utility_skipped_count=utility_skipped_count,
     )
 
 

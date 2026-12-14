@@ -1,6 +1,8 @@
 import asyncio
 import json
+import os
 import sqlite3
+import stat
 from contextlib import closing
 from datetime import timezone
 from types import MappingProxyType
@@ -1541,3 +1543,85 @@ def test_memory_write_coerces_raw_string_kind():
 
     assert write.kind is MemoryKind.FACT
     assert write.kind.value == "fact"
+
+
+@pytest.mark.asyncio
+async def test_wal_mode_and_permission_caching_survive_writes_and_erase_swap(
+    tmp_path, scope
+):
+    from mnemocore.agent_memory import sqlite_writes
+
+    db_path = tmp_path / "wal-cache.db"
+    store = await SQLiteMemoryStore.open(db_path)
+    rec1 = await store.remember(scope, "First cached WAL entry")
+    rec2 = await store.remember(scope, "Second cached WAL entry")
+    resolved_key = sqlite_writes._canonical_path_key(db_path.resolve())
+    assert resolved_key in sqlite_writes._WAL_VERIFIED_FILES
+
+    with closing(sqlite3.connect(db_path)) as conn:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+
+    if os.name != "nt":
+        assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
+
+    # Physical erasure deletes WAL mode during temporary rewrite and swaps inode.
+    await store.erase(scope, [rec1.id])
+    assert resolved_key not in sqlite_writes._WAL_VERIFIED_FILES
+
+    # Subsequent write re-establishes WAL mode and 0o600 permissions automatically.
+    rec3 = await store.remember(scope, "Post-erase WAL entry")
+    assert (await store.get(scope, rec2.id)).content == "Second cached WAL entry"
+    assert (await store.get(scope, rec3.id)).content == "Post-erase WAL entry"
+    with closing(sqlite3.connect(db_path)) as conn:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+    if os.name != "nt":
+        assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
+    await store.close()
+
+
+def test_restrict_database_files_caches_by_inode_and_mode(tmp_path, monkeypatch):
+    from mnemocore.agent_memory import sqlite_writes
+
+    db_path = tmp_path / "perm-cache.db"
+    db_path.write_bytes(b"")
+    sqlite_writes._invalidate_connection_caches(db_path)
+
+    fake_state = {"ino": 1001, "mode": 0o100644}
+    chmod_calls: list[str] = []
+
+    class _FakeStat:
+        def __init__(self, st_dev: int, st_ino: int, st_mode: int) -> None:
+            self.st_dev = st_dev
+            self.st_ino = st_ino
+            self.st_mode = st_mode
+
+    def fake_stat(target):
+        if os.fspath(target) == os.fspath(db_path):
+            return _FakeStat(1, fake_state["ino"], fake_state["mode"])
+        raise FileNotFoundError(target)
+
+    def fake_restrict(target):
+        chmod_calls.append(os.fspath(target))
+        fake_state["mode"] = 0o100600
+
+    monkeypatch.setattr(sqlite_writes.os, "name", "posix")
+    monkeypatch.setattr(sqlite_writes.os, "stat", fake_stat)
+    monkeypatch.setattr(sqlite_writes, "_restrict_file_permissions", fake_restrict)
+
+    # First call sees 0o644 -> enforces 0o600 and caches (dev=1, ino=1001, 0o600).
+    sqlite_writes._restrict_database_files(db_path)
+    assert len(chmod_calls) == 1
+
+    # Repeated calls on identical inode + 0o600 hit cache and skip chmod.
+    sqlite_writes._restrict_database_files(db_path)
+    sqlite_writes._restrict_database_files(db_path)
+    assert len(chmod_calls) == 1
+
+    # Mode drift or inode replacement immediately invalidates cache and re-applies 0o600.
+    fake_state["mode"] = 0o100644
+    sqlite_writes._restrict_database_files(db_path)
+    assert len(chmod_calls) == 2
+
+    fake_state["ino"] = 1002
+    sqlite_writes._restrict_database_files(db_path)
+    assert len(chmod_calls) == 3

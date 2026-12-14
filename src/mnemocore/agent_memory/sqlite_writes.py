@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import builtins
 import json
+import os
 import sqlite3
+import stat
+import threading
 from collections.abc import Mapping, Sequence
 from contextlib import closing
 from dataclasses import replace
@@ -45,18 +48,107 @@ from .sqlite_codecs import (
 from .store import MemoryWrite
 from .timeline import build_superseded_payload, parse_superseded_payload
 
+# Process-wide caches keyed by file identity (st_dev, st_ino[, st_mode]) to avoid
+# redundant `PRAGMA journal_mode=WAL` header checks and `chmod 0o600` syscalls on
+# every short-lived connection. Safe across `erase()` because `physically_erase()`
+# atomically replaces the DB file via `os.replace()` (changing `st_ino`) and
+# `SQLiteMemoryStore.erase()` / `open()` also explicitly invalidate this cache.
+_CACHE_LOCK = threading.Lock()
+_MAX_PATH_CACHE_ENTRIES = 4096
+_WAL_VERIFIED_FILES: dict[str, tuple[int, int]] = {}
+_RESTRICTED_FILE_CACHE: dict[str, tuple[int, int, int]] = {}
 
-def _restrict_database_files(path: Path) -> None:
+
+def _canonical_path_key(path: Path) -> str:
+    return os.path.abspath(os.fspath(path))
+
+
+def _stat_identity(path: Path) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    if st.st_ino == 0:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def _invalidate_connection_caches(path: Path) -> None:
+    """Drop cached WAL and permission state for *path* and its WAL/SHM sidecars."""
     if str(path) == ":memory:":
         return
+    keys = (
+        _canonical_path_key(path),
+        _canonical_path_key(Path(f"{path}-wal")),
+        _canonical_path_key(Path(f"{path}-shm")),
+    )
+    with _CACHE_LOCK:
+        _WAL_VERIFIED_FILES.pop(keys[0], None)
+        for key in keys:
+            _RESTRICTED_FILE_CACHE.pop(key, None)
+
+
+def _restrict_database_files(path: Path) -> None:
+    """Apply owner-only 0o600 on POSIX, caching verified `(st_dev, st_ino, 0o600)`."""
+    if str(path) == ":memory:" or os.name == "nt":
+        return
     for candidate in (path, Path(f"{path}-wal"), Path(f"{path}-shm")):
+        try:
+            st = os.stat(candidate)
+        except OSError:
+            continue
+        mode = stat.S_IMODE(st.st_mode)
+        cache_key = _canonical_path_key(candidate)
+        identity = (st.st_dev, st.st_ino, mode) if st.st_ino != 0 else None
+        if identity is not None and mode == 0o600:
+            with _CACHE_LOCK:
+                if _RESTRICTED_FILE_CACHE.get(cache_key) == identity:
+                    continue
         _restrict_file_permissions(candidate)
+        try:
+            after = os.stat(candidate)
+        except OSError:
+            continue
+        after_mode = stat.S_IMODE(after.st_mode)
+        if after.st_ino != 0 and after_mode == 0o600:
+            with _CACHE_LOCK:
+                if len(_RESTRICTED_FILE_CACHE) >= _MAX_PATH_CACHE_ENTRIES:
+                    _RESTRICTED_FILE_CACHE.clear()
+                _RESTRICTED_FILE_CACHE[cache_key] = (
+                    after.st_dev,
+                    after.st_ino,
+                    after_mode,
+                )
 
 
 def _connect(path: Path) -> sqlite3.Connection:
+    is_memory = str(path) == ":memory:"
+    path_key: str | None = None
+    needs_wal = True
+    if not is_memory:
+        path_key = _canonical_path_key(path)
+        identity = _stat_identity(path)
+        if identity is not None:
+            with _CACHE_LOCK:
+                if _WAL_VERIFIED_FILES.get(path_key) == identity:
+                    needs_wal = False
+
     connection = sqlite3.connect(path, timeout=10)
     try:
-        connection.execute("PRAGMA journal_mode=WAL")
+        if needs_wal:
+            row = connection.execute("PRAGMA journal_mode=WAL").fetchone()
+            if (
+                not is_memory
+                and path_key is not None
+                and row is not None
+                and str(row[0]).lower() == "wal"
+            ):
+                post_identity = _stat_identity(path)
+                if post_identity is not None:
+                    with _CACHE_LOCK:
+                        if len(_WAL_VERIFIED_FILES) >= _MAX_PATH_CACHE_ENTRIES:
+                            _WAL_VERIFIED_FILES.clear()
+                        _WAL_VERIFIED_FILES[path_key] = post_identity
         connection.execute("PRAGMA foreign_keys=ON")
         connection.execute("PRAGMA busy_timeout=10000")
     except sqlite3.Error:
