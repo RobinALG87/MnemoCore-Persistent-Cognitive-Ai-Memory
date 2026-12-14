@@ -22,6 +22,7 @@ import json
 import os
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -33,6 +34,11 @@ DEFAULT_TIMEOUT_SECONDS = 30.0
 DEFAULT_MAX_RETRIES = 2
 RETRY_BACKOFF_SECONDS = 0.5
 MAX_ERROR_BODY_CHARS = 300
+MAX_RESPONSE_BYTES = 1_048_576
+ALLOWED_URL_SCHEMES = frozenset({"http", "https"})
+# 408/429 and 5xx are transient; any other HTTP status (401 bad key, 400 bad
+# request, 3xx redirect) fails fast instead of re-sending a possibly billed call.
+_RETRYABLE_HTTP_STATUS = frozenset({408, 429})
 
 MODEL_CATALOG: Mapping[str, ModelProfile] = {
     # Hosted, cheap tiers (approximate list prices; verify before budgeting).
@@ -49,7 +55,40 @@ MODEL_CATALOG: Mapping[str, ModelProfile] = {
 
 
 class DreamProviderError(RuntimeError):
-    """Raised when a dream transport cannot produce a response."""
+    """Raised when a dream transport cannot produce a response.
+
+    ``retryable`` is False for errors a retry cannot fix (client errors,
+    refused redirects, disallowed URLs, oversized responses).
+    """
+
+    def __init__(self, message: str, *, retryable: bool = True) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+
+
+class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    """Never follow redirects.
+
+    urllib re-sends caller headers (including ``Authorization``) to whatever
+    host a 301/302/303 points at, which would leak the API key off-origin.
+    Returning ``None`` makes urllib raise the 3xx as an ``HTTPError``.
+    """
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+_OPENER = urllib.request.build_opener(_RefuseRedirects)
+
+
+def _validate_url(url: str) -> None:
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() not in ALLOWED_URL_SCHEMES or not parsed.netloc:
+        raise DreamProviderError(
+            f"dream provider URL must be http(s)://host, got scheme "
+            f"{parsed.scheme or '(none)'!r}",
+            retryable=False,
+        )
 
 
 def resolve_model(
@@ -85,19 +124,30 @@ def _post_json(
     headers: Mapping[str, str] | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
+    _validate_url(url)
     body = json.dumps(dict(payload), ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(url, data=body, method="POST")
     request.add_header("Content-Type", "application/json")
     for key, value in (headers or {}).items():
         request.add_header(key, value)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
-            raw = response.read().decode("utf-8", errors="replace")
+        # Scheme is restricted to http(s) by _validate_url above.
+        with _OPENER.open(request, timeout=timeout) as response:  # nosec B310
+            data = response.read(MAX_RESPONSE_BYTES + 1)
     except urllib.error.HTTPError as error:
-        detail = error.read().decode("utf-8", errors="replace")[:MAX_ERROR_BODY_CHARS]
-        raise DreamProviderError(f"HTTP {error.code} from {url}: {detail}") from error
+        detail = error.read(MAX_ERROR_BODY_CHARS).decode("utf-8", errors="replace")
+        retryable = error.code in _RETRYABLE_HTTP_STATUS or error.code >= 500
+        raise DreamProviderError(
+            f"HTTP {error.code} from {url}: {detail}", retryable=retryable
+        ) from error
     except (urllib.error.URLError, TimeoutError, OSError) as error:
         raise DreamProviderError(f"request to {url} failed: {error}") from error
+    if len(data) > MAX_RESPONSE_BYTES:
+        raise DreamProviderError(
+            f"response from {url} exceeds {MAX_RESPONSE_BYTES} bytes",
+            retryable=False,
+        )
+    raw = data.decode("utf-8", errors="replace")
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError as error:
@@ -165,6 +215,8 @@ class OpenAICompatibleDreamer:
                 return content
             except DreamProviderError as error:
                 last_error = error
+                if not error.retryable:
+                    break
                 if attempt < self.max_retries:
                     time.sleep(RETRY_BACKOFF_SECONDS * (attempt + 1))
         raise last_error or DreamProviderError("request failed")
@@ -201,6 +253,8 @@ class OllamaDreamer:
                 return content
             except DreamProviderError as error:
                 last_error = error
+                if not error.retryable:
+                    break
                 if attempt < self.max_retries:
                     time.sleep(RETRY_BACKOFF_SECONDS * (attempt + 1))
         raise last_error or DreamProviderError("request failed")
@@ -210,6 +264,7 @@ __all__ = [
     "DEFAULT_MAX_RETRIES",
     "DEFAULT_TIMEOUT_SECONDS",
     "DreamProviderError",
+    "MAX_RESPONSE_BYTES",
     "MODEL_CATALOG",
     "OllamaDreamer",
     "OpenAICompatibleDreamer",

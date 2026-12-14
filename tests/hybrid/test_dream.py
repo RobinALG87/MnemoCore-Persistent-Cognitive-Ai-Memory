@@ -690,3 +690,116 @@ def test_run_dream_gate_matches_equal_rebuilt_proposals() -> None:
 
     assert [p.text for p in report.proposals] == ["n"]
     assert report.rejected == ()
+
+
+class _StubHandler:
+    """Factory for a loopback HTTP stub recording every request it receives."""
+
+    @staticmethod
+    def serve(routes: dict[str, tuple[int, dict[str, str], bytes]]) -> Any:
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        hits: list[tuple[str, str | None]] = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def _reply(self) -> None:
+                length = int(self.headers.get("Content-Length") or 0)
+                if length:
+                    self.rfile.read(length)
+                hits.append((self.path, self.headers.get("Authorization")))
+                status, headers, body = routes.get(self.path, (404, {}, b"{}"))
+                self.send_response(status)
+                for key, value in headers.items():
+                    self.send_header(key, value)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_GET = _reply
+            do_POST = _reply
+
+            def log_message(self, *args: Any) -> None:
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        return server, hits
+
+
+def test_provider_refuses_redirects_and_keeps_the_key_on_origin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(dream_providers, "RETRY_BACKOFF_SECONDS", 0.0)
+    sink, sink_hits = _StubHandler.serve(
+        {"/steal": (200, {}, b'{"choices":[{"message":{"content":"{}"}}]}')}
+    )
+    target = f"http://127.0.0.1:{sink.server_address[1]}/steal"
+    origin, origin_hits = _StubHandler.serve(
+        {"/v1/chat/completions": (302, {"Location": target}, b"")}
+    )
+    try:
+        dreamer = dream_providers.OpenAICompatibleDreamer(
+            base_url=f"http://127.0.0.1:{origin.server_address[1]}/v1",
+            api_key="secret-key",
+        )
+        with pytest.raises(dream_providers.DreamProviderError, match="HTTP 302"):
+            dreamer.propose("prompt", max_output_tokens=8)
+    finally:
+        origin.shutdown()
+        sink.shutdown()
+
+    assert sink_hits == []
+    assert len(origin_hits) == 1  # 3xx is not retried
+
+
+def test_provider_does_not_retry_client_errors_but_retries_server_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(dream_providers, "RETRY_BACKOFF_SECONDS", 0.0)
+    server, hits = _StubHandler.serve(
+        {
+            "/bad/api/generate": (401, {}, b'{"error":"bad key"}'),
+            "/flaky/api/generate": (503, {}, b"{}"),
+        }
+    )
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        with pytest.raises(dream_providers.DreamProviderError, match="HTTP 401"):
+            dream_providers.OllamaDreamer(host=base + "/bad").propose(
+                "p", max_output_tokens=8
+            )
+        with pytest.raises(dream_providers.DreamProviderError, match="HTTP 503"):
+            dream_providers.OllamaDreamer(host=base + "/flaky", max_retries=2).propose(
+                "p", max_output_tokens=8
+            )
+    finally:
+        server.shutdown()
+
+    assert [path for path, _auth in hits].count("/bad/api/generate") == 1
+    assert [path for path, _auth in hits].count("/flaky/api/generate") == 3
+
+
+def test_provider_caps_response_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dream_providers, "MAX_RESPONSE_BYTES", 64)
+    server, hits = _StubHandler.serve(
+        {"/api/generate": (200, {}, b'{"response":"' + b"x" * 500 + b'"}')}
+    )
+    try:
+        with pytest.raises(dream_providers.DreamProviderError, match="exceeds 64"):
+            dream_providers.OllamaDreamer(
+                host=f"http://127.0.0.1:{server.server_address[1]}"
+            ).propose("p", max_output_tokens=8)
+    finally:
+        server.shutdown()
+    assert len(hits) == 1
+
+
+@pytest.mark.parametrize(
+    "base_url", ["file:///etc/passwd", "ftp://example.test/v1", "http:///no-host"]
+)
+def test_provider_rejects_non_http_urls(base_url: str) -> None:
+    dreamer = dream_providers.OpenAICompatibleDreamer(base_url=base_url, api_key="k")
+    with pytest.raises(dream_providers.DreamProviderError, match=r"http\(s\)"):
+        dreamer.propose("p", max_output_tokens=8)
