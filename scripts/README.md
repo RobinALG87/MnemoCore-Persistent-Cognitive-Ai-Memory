@@ -1,22 +1,27 @@
 # MnemoCore Scripts
 
-This directory contains operational utility scripts for MnemoCore.
+Optional operational helpers. Nothing here is imported by the package, and the
+engine keeps `dependencies = []`; the release workflow runs exactly one of them
+(`ops/agent_memory_release_smoke.py`).
 
-## Directory Structure
+| Script | Purpose | Requires |
+| --- | --- | --- |
+| `ops/agent_memory_release_smoke.py` | Post-publish smoke test invoked by `.github/workflows/release-publish.yml`: exercises the released entry points without installing extra packages. | stdlib |
+| `ops/healthcheck.py` | Container healthcheck for the optional FastAPI v3 app (`GET /health`, exit code drives Docker). | stdlib |
+| `ops/upload_hf.py` | Manual helper that uploads the static demo to the Hugging Face Space. Not used by CI. | `huggingface_hub` (install manually) |
+| `ops/check_links.py` | Resolves every relative Markdown link offline; exits non-zero on a broken target. | stdlib |
+| `docker/entrypoint.sh` | Container entrypoint used by the Docker image. | POSIX shell |
 
-| Directory | Purpose |
-|-----------|---------|
-| `ops/`    | Operational verification and release-smoke scripts |
+## Removed in the 2026-12 hygiene pass
 
-## Scripts Overview
+The v2-era helpers were deleted because they imported modules that no longer
+exist (`mnemocore.core.*`, `mnemocore.storage`, `mnemocore.cognitive`,
+`core.qdrant_store`, `core.async_storage`) or embedded one-off codegen against
+files that are gone:
 
-### Ops Scripts (`ops/`)
+- `scripts/debug/` (`bisect_import.py`, `debug_async.py`, `debug_imports.py`, `debug_qdrant.py`)
+- `scripts/insert_rlm_endpoint.py`, `scripts/insert_rlm_integrator.py`
+- `scripts/refactor_imports.py`
+- `scripts/ops/sync_qdrant.py`, `scripts/ops/verify_id.py`, `scripts/ops/push_v2_safe.ps1`
 
-| Script | Description | Usage |
-|--------|-------------|-------|
-| `agent_memory_release_smoke.py` | Local-only release smoke exercising the stable `AgentMemory` API (`remember`, `recall`, `compile_context`, `supersede`, `forget`, `rebuild`, and reopen verification against a temporary SQLite store) | `python scripts/ops/agent_memory_release_smoke.py` |
-
-## Usage Notes
-
-- Run scripts from the project root directory (with `mnemocore` installed or `PYTHONPATH=src`).
-- `scripts/ops/agent_memory_release_smoke.py` is self-contained, uses a temporary SQLite database, and requires no external services.
+If you need any of them, they remain in git history before this cleanup.
