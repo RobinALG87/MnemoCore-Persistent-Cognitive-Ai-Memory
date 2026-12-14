@@ -1143,7 +1143,7 @@ async def test_portable_security_audit_fixes(
         assert ok_blk_rep.blocks_imported == 1
 
 
-def test_restrict_bundle_file_permissions_rejects_symlinks_and_uses_sid_on_nt(
+def test_restrict_bundle_file_permissions_rejects_symlinks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     target = tmp_path / "export.json"
@@ -1154,6 +1154,17 @@ def test_restrict_bundle_file_permissions_rejects_symlinks_and_uses_sid_on_nt(
     with pytest.raises(BundleError, match="symlink"):
         restrict_bundle_file_permissions(target)
     monkeypatch.undo()
+
+
+@pytest.mark.skipif(
+    os.name != "nt",
+    reason="Windows-only: requires WindowsPath and ctypes WinDLL SID lookup",
+)
+def test_restrict_bundle_file_permissions_uses_sid_on_nt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "export.json"
+    target.write_text("{}", encoding="utf-8")
 
     # Verify Windows path resolves System32\icacls.exe, passes /L, *S-...:F, timeout=15
     captured: dict[str, Any] = {}
