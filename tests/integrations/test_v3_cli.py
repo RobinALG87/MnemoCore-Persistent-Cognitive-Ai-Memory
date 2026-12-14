@@ -579,10 +579,11 @@ def test_cli_compile_context_quarantine_restore_and_trace_downstream(
     )
     with SyncAgentMemory.open(db_path, scope=scope) as mem:
         mem.upsert_block("rules", "Always run pytest before merge.")
+        # No caller-supplied provenance (rejected since P1-1); a source without
+        # provenance fails closed to EXTERNAL_UNTRUSTED in derive_provenance.
         src = mem.remember(
             "External vendor outage report at 09:00 UTC.",
             kind=MemoryKind.FACT,
-            metadata={"provenance": {"source_trust": "external_untrusted"}},
         )
         derived = mem.remember_derived(
             "Summary: external outage reported at 09:00 UTC.",

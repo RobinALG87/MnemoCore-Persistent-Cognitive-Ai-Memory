@@ -2118,10 +2118,11 @@ def test_stdio_mcp_compile_cache_context_quarantine_restore_and_trace_downstream
     )
     with SyncAgentMemory.open(db_path, scope=scope) as mem:
         mem.upsert_block("persona", "Deterministic project reviewer.")
+        # No caller-supplied provenance (rejected since P1-1); a source without
+        # provenance fails closed to EXTERNAL_UNTRUSTED in derive_provenance.
         root_rec = mem.remember(
             "Untrusted external snippet on port 8080.",
             kind=MemoryKind.FACT,
-            metadata={"provenance": {"source_trust": "external_untrusted"}},
         )
         child_rec = mem.remember_derived(
             "Derived note: check port 8080 ingress.",
