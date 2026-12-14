@@ -796,7 +796,7 @@ class HybridRetriever:
           posteriors centered at ``0.5`` (``fused + utility_weight * (u - 0.5)``).
         - ``decay``: opt-in soft recency/access decay floored at ``decay.floor``.
         - ``strategy_boosts``: rank-space RRF arm multipliers (``"low"``/``"normal"``/``"high"``)
-          using ``1 / (rrf_k + rank / divisor)`` so boosted arms never collapse RRF.
+          contributing ``divisor / (rrf_k + rank)`` per arm so boosted arms never collapse RRF.
         - ``embedder`` + ``embedding_cache`` + ``semantic_weight``: optional
           pluggable dense semantic similarity blended into raw evidence strictly
           before abstention and utility reranking.

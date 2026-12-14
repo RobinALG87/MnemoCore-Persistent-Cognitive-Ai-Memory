@@ -205,15 +205,20 @@ def _component(
 ) -> set[str]:
     edges = connection.execute(
         """
-        SELECT source_id, target_id FROM memory_relations
-        WHERE scope_key = ? AND relation_type = 'supersedes'
+        SELECT source_id, target_id, relation_type FROM memory_relations
+        WHERE scope_key = ? AND relation_type IN ('supersedes', 'derived_from')
         """,
         (scope_key,),
     ).fetchall()
     adjacency: dict[str, set[str]] = {}
-    for source_id, target_id in edges:
-        adjacency.setdefault(source_id, set()).add(target_id)
-        adjacency.setdefault(target_id, set()).add(source_id)
+    for source_id, target_id, relation_type in edges:
+        if relation_type == "derived_from":
+            # source_id is the derived memory, target_id its source: walk
+            # downstream only (source -> derived), never derived -> source.
+            adjacency.setdefault(target_id, set()).add(source_id)
+        else:
+            adjacency.setdefault(source_id, set()).add(target_id)
+            adjacency.setdefault(target_id, set()).add(source_id)
     component = set(requested)
     stack = list(requested)
     while stack:
@@ -293,7 +298,8 @@ def physically_erase(
             connected = _component(source, scope_key, owned)
             if connected != owned and not cascade:
                 raise MemoryConflictError(
-                    "Erasure would split a supersession component; pass cascade=True"
+                    "Erasure would leave dependent memories "
+                    "(supersession or derived); pass cascade=True"
                 )
             erased = connected if cascade else owned
             target = sqlite3.connect(temporary)

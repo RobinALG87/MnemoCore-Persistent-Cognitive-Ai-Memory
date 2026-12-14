@@ -185,11 +185,13 @@ mnemocore-v3 --db ./memory.db trace-downstream <memory_id> --json
 
 ### `verify`
 
-Verify the per-scope SHA-256 hash-chained `audit_journal` for tamper detection and sequence continuity.
+Verify the per-scope SHA-256 hash-chained `audit_journal` for tamper detection and sequence continuity, and recompute every memory's salted content commitment (`verify_commitments`).
 
 ```bash
 mnemocore-v3 --db ./memory.db verify --json
 ```
+
+`--json` prints `{"chain": <ChainVerificationResult>, "commitments": <CommitmentVerificationResult>}`. The text output adds a `Commitments valid=... checked=... mismatched=... missing=... unanchored=...` line. `commitments.mismatched_ids` lists memories whose content or metadata no longer match their commitment or journal anchor, `missing_ids` lists memories with no commitment row, and `unanchored_ids` lists memories with no per-memory journal entry (migrated from schema v2, or imported from a bundle); unanchored memories are reported but do not make the result invalid. The exit code is `0` only when both the chain and the commitments are valid, otherwise `1`.
 
 ### `manifest`
 

@@ -22,7 +22,7 @@ from .errors import (
     StorageError,
     ValidationError,
 )
-from .hashchain import ChainVerificationResult
+from .hashchain import ChainVerificationResult, CommitmentVerificationResult
 from .manifest import StoreManifest
 from .models import (
     ContextPack,
@@ -596,6 +596,13 @@ class AgentMemory:
         result: ChainVerificationResult = await operation(self._scope)
         return result
 
+    async def verify_commitments(self) -> CommitmentVerificationResult:
+        operation = self._require_store_method(
+            "verify_commitments", "commitment verification"
+        )
+        result: CommitmentVerificationResult = await operation(self._scope)
+        return result
+
     async def manifest(self) -> StoreManifest:
         operation = self._require_store_method("manifest", "store manifests")
         result: StoreManifest = await operation(self._scope)
@@ -655,16 +662,21 @@ class AgentMemory:
         trust_ledger: bool = False,
         allow_rescope: bool = False,
         signing_key: bytes | str | None = None,
+        overwrite_blocks: bool = False,
     ) -> ImportReport:
         operation = self._require_store_method(
             "import_bundle", "portable bundle import"
         )
         if not allow_rescope and signing_key is None:
+            plain_kwargs: dict[str, Any] = {}
+            if overwrite_blocks:
+                plain_kwargs["overwrite_blocks"] = True
             result: ImportReport = await operation(
                 self._scope,
                 bundle,
                 admission_filter=admission_filter,
                 trust_ledger=trust_ledger,
+                **plain_kwargs,
             )
             return result
         if self._store_import_bundle_supports_extended:
@@ -675,6 +687,7 @@ class AgentMemory:
                 trust_ledger=trust_ledger,
                 allow_rescope=allow_rescope,
                 signing_key=signing_key,
+                **({"overwrite_blocks": True} if overwrite_blocks else {}),
             )
             return result
         if isinstance(self._store, SQLiteMemoryStore):
@@ -690,6 +703,8 @@ class AgentMemory:
                     trust_ledger=trust_ledger,
                     allow_rescope=allow_rescope,
                     signing_key=signing_key,
+                    journal_hmac_key=self._store._hmac_key,
+                    overwrite_blocks=overwrite_blocks,
                 ),
             )
             return result
@@ -1148,6 +1163,9 @@ class SyncAgentMemory:
     def verify_chain(self) -> ChainVerificationResult:
         return self._run(self._client.verify_chain)
 
+    def verify_commitments(self) -> CommitmentVerificationResult:
+        return self._run(self._client.verify_commitments)
+
     def manifest(self) -> StoreManifest:
         return self._run(self._client.manifest)
 
@@ -1176,6 +1194,7 @@ class SyncAgentMemory:
         trust_ledger: bool = False,
         allow_rescope: bool = False,
         signing_key: bytes | str | None = None,
+        overwrite_blocks: bool = False,
     ) -> ImportReport:
         return self._run(
             lambda: self._client.import_bundle(
@@ -1184,6 +1203,7 @@ class SyncAgentMemory:
                 trust_ledger=trust_ledger,
                 allow_rescope=allow_rescope,
                 signing_key=signing_key,
+                overwrite_blocks=overwrite_blocks,
             )
         )
 

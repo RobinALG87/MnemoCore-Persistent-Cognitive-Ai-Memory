@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **F0.1 ReDoS guard**: the snake_case identifier regex is linear, and hybrid queries are capped at `MAX_QUERY_LENGTH = 100_000` in `RetrievalRequest` and `plan_retrieval`.
+- **F0.2 Keyed chain**: `hmac_key` is threaded through quarantine, restore and `remember_derived`, so the keyed audit chain stays valid.
+- **F0.3 FTS deletes**: FTS rows use deterministic rowids (`agent_memory/fts_rows.py`) with a fallback for legacy rows, replacing a full virtual-table scan.
+- **F1.1 Commitment verification**: added `verify_commitments()` / `CommitmentVerificationResult` on the store, `AgentMemory` and `SyncAgentMemory`. It reports mismatched, missing and unanchored (v2-migrated or bundle-imported, not invalid) memories.
+- **C1 Commitment anchors after erase and re-import**: `verify_commitments()` anchors each memory on the earliest `remembered`/`superseded` journal entry since its last erasure, so erasing and re-importing a memory no longer reports a healthy store as invalid (it is listed in `unanchored_ids`), and forget/quarantine/restore entries no longer act as anchors.
+- **F1.2 Supersede trust**: supersede replacements are always `external_untrusted` with `attested=False`; lineage and caveats are kept. **Behavior change**: replacements no longer inherit the source's trust or attestation. Migration: re-derive trust explicitly via `remember_derived` if needed.
+- **F1.3 Unsigned bundle import**: unsigned bundles cannot overwrite an existing differing block unless `overwrite_blocks=True` (skips are counted in `ImportReport.blocks_skipped`), import sets `known_from` and the `remembered` event `occurred_at` to import time, caveat overflow raises `BundleError`, and the client fallback path keeps the keyed chain. An unsigned bundle's differing block is skipped and counted even when the existing block is read-only (it no longer raises), and `blocks_skipped` is recorded in the `bundle_imported` journal payload. **Behavior change**: unsigned imports no longer overwrite blocks or backdate knowledge time. Migration: sign bundles, or pass `overwrite_blocks=True`.
+- **F1.4 Erasure cascade**: `erase()` follows `derived_from` edges downstream and transitively, and requires `cascade=True` when supersession or derived dependents exist. **Behavior change**: `erase()` now fails without `cascade=True` when dependents exist. Migration: pass `cascade=True` (erases downstream derived summaries); inspect `trace_downstream()` first.
+- **F1.5 MCP outcome model**: `memory_record_outcome` rejects a `model_id` that differs from the session model (pinned `--model` or `clientInfo.name`), and rejects any `model_id` when the session has no identity. **Behavior change**: callers can no longer attribute outcomes to an arbitrary model. Migration: omit `model_id`, or pin `--model`.
+
+### Changed
+
+- F1.6 was withdrawn as a false positive: the packer's redundancy filter already matches checking every selected item, so there is no packer behavior change; only packer order-invariance regression tests were added.
+- **Behavior change**: `mnemocore-v3 verify` JSON is now `{"chain": ..., "commitments": ...}`, adds a commitments text line, and exits `0` only if both are valid.
+- **Docs**: aligned `max_entity_df_ratio` (`0.5`, no cap), prefilter thresholds (`1,000` on `HybridRetriever`, `1,500` runtime default), the RRF boost formula (`divisor / (rrf_k + rank)`), the FTS fallback claim, and the security guarantees (`SECURITY.md`, `docs/FORGETTING.md`) with the code.
+
 ## [6.1.0] - 2026-12-14
 
 ### Added
