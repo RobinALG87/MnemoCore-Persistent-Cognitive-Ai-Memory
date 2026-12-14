@@ -218,6 +218,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Include SUPERSEDED records as consolidation candidates.",
     )
 
+    p_onboard = subparsers.add_parser(
+        "onboard",
+        help="Plan or apply guided scope onboarding (dry-run by default).",
+    )
+    _add_common_options(p_onboard, suppress_defaults=True)
+    p_onboard.add_argument(
+        "--answers",
+        required=True,
+        help="Path to a JSON answers document, or '-' to read it from stdin.",
+    )
+    p_onboard.add_argument(
+        "--apply",
+        action="store_true",
+        help="Write the planned pinned blocks and seed facts (default: plan only).",
+    )
+
     p_export = subparsers.add_parser(
         "export", help="Export a portable hash-verified memory bundle."
     )
@@ -665,6 +681,106 @@ def main(
                     f"  conflict {conflict.cluster_id} ({conflict.kind.value}): "
                     f"{conflict.reason} across {len(conflict.member_ids)} records"
                 )
+            _emit(out, payload, as_json=as_json, text_lines=lines)
+            return 0
+
+        if args.command == "onboard":
+            from mnemocore.onboarding import (
+                OnboardingAnswers,
+                apply_onboarding,
+                plan_onboarding,
+            )
+
+            if args.answers == "-":
+                raw_answers = sys.stdin.read()
+            else:
+                raw_answers = Path(args.answers).read_text(encoding="utf-8")
+            try:
+                parsed_answers = json.loads(raw_answers)
+            except json.JSONDecodeError as error:
+                raise AgentMemoryError(
+                    f"--answers is not valid JSON: {error}"
+                ) from error
+            answers = OnboardingAnswers.from_mapping(parsed_answers)
+
+            with SyncAgentMemory.open(db_path, scope=scope) as memory:
+                existing_blocks = memory.list_blocks()
+                existing_contents: list[str] = []
+                offset = 0
+                while True:
+                    page = memory.list(limit=500, offset=offset)
+                    existing_contents.extend(record.content for record in page)
+                    offset += len(page)
+                    if len(page) < 500:
+                        break
+                onboarding_plan = plan_onboarding(
+                    answers,
+                    existing_blocks=existing_blocks,
+                    existing_contents=existing_contents,
+                )
+                receipt = None
+                verification = None
+                if args.apply and onboarding_plan.steps:
+                    receipt = apply_onboarding(
+                        onboarding_plan,
+                        upsert_block=lambda label, value, **kwargs: memory.upsert_block(
+                            label,
+                            value,
+                            caller_agent_id=scope.agent_id,
+                            **kwargs,
+                        ),
+                        remember=lambda text: memory.remember(
+                            text, kind=MemoryKind.FACT
+                        ),
+                    )
+                    verification = memory.verify_chain()
+
+            payload = {
+                "scope": {
+                    "tenant_id": scope.tenant_id,
+                    "user_id": scope.user_id,
+                    "agent_id": scope.agent_id,
+                    "project_id": scope.project_id,
+                },
+                "answers": answers.to_mapping(),
+                "applied": args.apply,
+                "plan": onboarding_plan.as_dict(),
+                "receipt": None if receipt is None else receipt.as_dict(),
+                "verification": (
+                    None
+                    if verification is None
+                    else {
+                        "valid": verification.valid,
+                        "entry_count": verification.entry_count,
+                        "head_hash": verification.head_hash,
+                    }
+                ),
+            }
+            lines = [
+                f"Scope: tenant={scope.tenant_id} user={scope.user_id} "
+                f"agent={scope.agent_id} workspace={scope.project_id or '-'}",
+                f"Planned writes: {onboarding_plan.writes} | "
+                f"skipped: {len(onboarding_plan.skipped)}",
+            ]
+            for step in onboarding_plan.steps:
+                lines.append(f"  {step.action} {step.target}: {step.reason}")
+            for target, reason in onboarding_plan.skipped:
+                lines.append(f"  skip {target}: {reason}")
+            for warning in onboarding_plan.warnings:
+                lines.append(f"  warning: {warning}")
+            if not args.apply:
+                lines.append(
+                    "Dry-run: nothing was written. Re-run with --apply after review."
+                )
+            else:
+                lines.append(
+                    f"Applied {0 if receipt is None else len(receipt.applied)} write(s)."
+                )
+                if verification is not None:
+                    lines.append(
+                        f"Chain valid={verification.valid} "
+                        f"entries={verification.entry_count}"
+                    )
             _emit(out, payload, as_json=as_json, text_lines=lines)
             return 0
 

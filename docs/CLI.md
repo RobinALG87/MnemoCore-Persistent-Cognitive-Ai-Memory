@@ -181,6 +181,23 @@ mnemocore-v3 --db ./memory.db trace-downstream <memory_id> --json
 
 ---
 
+## Guided Onboarding (`onboard`)
+
+Sets up one exact scope: three pinned core blocks (`project-profile`,
+`engineering-conventions`, `assistant-preferences`) plus optional seed facts.
+Dry-run by default; writes only with `--apply`.
+
+```bash
+mnemocore-v3 onboard --db ./memory.db --answers answers.json          # plan
+mnemocore-v3 onboard --db ./memory.db --answers answers.json --apply  # write
+cat answers.json | mnemocore-v3 onboard --db ./memory.db --answers -  # stdin
+```
+
+JSON answers are strict (unknown keys refused) and scanned for credentials.
+Re-running is idempotent: unchanged blocks and already-remembered facts are
+reported as `skipped`. See [`docs/ONBOARDING.md`](ONBOARDING.md) for the schema,
+the agent procedure and the checklist.
+
 ## Bounded Memory Dreaming (`dream`)
 
 Plans a consolidation pass offline: it inspects the scope, clusters

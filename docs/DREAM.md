@@ -308,10 +308,12 @@ Treat this as an estimate, then quote the plan's own `estimated_usd`.
 ## 12. Verification checklist (prove it did nothing)
 
 ```bash
-# 1. No writes: run the CLI against a copy, compare a store hash before/after
-mnemocore-v3 manifest --db ./memory.db --json | jq -r .manifest_hash   # before
-mnemocore-v3 dream --db ./memory.db --json > /dev/null
-mnemocore-v3 manifest --db ./memory.db --json | jq -r .manifest_hash   # after (identical)
+# 1. No writes: the audit chain length and record count must not move
+#    (the manifest hash covers file metadata and changes on reopen, so it is
+#    not a write detector)
+mnemocore-v3 verify --db ./memory.db --json | jq .entry_count          # before
+mnemocore-v3 dream  --db ./memory.db --json > /dev/null
+mnemocore-v3 verify --db ./memory.db --json | jq .entry_count          # after (identical)
 
 # 2. No network in planning: unplug/deny network, planning still succeeds.
 
