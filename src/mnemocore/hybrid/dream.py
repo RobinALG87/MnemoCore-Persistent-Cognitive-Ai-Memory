@@ -44,6 +44,7 @@ MIN_CLUSTER_SIZE = 2
 MAX_CLUSTER_MEMBERS = 8
 MAX_MEMBER_TEXT_CHARS = 400
 MAX_PROPOSAL_TEXT_CHARS = 600
+MAX_PROPOSALS_PER_RESPONSE = 32
 MAX_OUTPUT_TOKENS_PER_CLUSTER = 160
 CHARS_PER_TOKEN = 4
 SCHEMA_VERSION = 1
@@ -649,10 +650,12 @@ def validate_proposals(
 ) -> tuple[list[DreamProposal], list[str]]:
     """Validate raw dreamer output against the proposal contract.
 
-    Returns ``(proposals, errors)``. Unknown ids, wrong ops, oversized texts and
-    duplicate proposals are dropped with an explanatory error string; a broken
-    payload yields an empty proposal list rather than an exception so one bad
-    batch cannot abort a run.
+    Returns ``(proposals, errors)``. Unknown, non-string or repeated ids, wrong
+    ops, oversized texts and duplicate proposals (order-insensitive on ids) are
+    dropped with an explanatory error string, and at most
+    ``MAX_PROPOSALS_PER_RESPONSE`` items are read. A broken payload yields an
+    empty proposal list rather than an exception so one bad batch cannot abort
+    a run.
     """
     allowed = frozenset(str(item) for item in allowed_ids)
     try:
@@ -660,18 +663,28 @@ def validate_proposals(
     except DreamError as error:
         return [], [str(error)]
     if isinstance(payload, Mapping):
-        items = payload.get("proposals", [])
+        if "proposals" not in payload:
+            return [], ['payload object has no "proposals" key']
+        items = payload["proposals"]
         if isinstance(items, Mapping):
             items = [items]
     elif isinstance(payload, list):
         items = payload
     else:
         return [], ["payload must be a JSON object or array"]
+    if not isinstance(items, list):
+        return [], ['"proposals" must be a list']
 
     proposals: list[DreamProposal] = []
     errors: list[str] = []
-    seen: set[tuple[str, tuple[str, ...]]] = set()
-    for index, item in enumerate(items if isinstance(items, list) else []):
+    if len(items) > MAX_PROPOSALS_PER_RESPONSE:
+        errors.append(
+            f"{len(items) - MAX_PROPOSALS_PER_RESPONSE} proposals beyond "
+            f"{MAX_PROPOSALS_PER_RESPONSE} dropped"
+        )
+        items = items[:MAX_PROPOSALS_PER_RESPONSE]
+    seen: set[tuple[str, frozenset[str]]] = set()
+    for index, item in enumerate(items):
         if not isinstance(item, Mapping):
             errors.append(f"proposal[{index}]: not an object")
             continue
@@ -683,7 +696,13 @@ def validate_proposals(
         if not isinstance(target_ids_raw, list) or not target_ids_raw:
             errors.append(f"proposal[{index}]: target_ids must be a non-empty list")
             continue
-        target_ids = tuple(str(value) for value in target_ids_raw)
+        if not all(isinstance(value, str) for value in target_ids_raw):
+            errors.append(f"proposal[{index}]: target_ids must be strings")
+            continue
+        target_ids = tuple(target_ids_raw)
+        if len(set(target_ids)) != len(target_ids):
+            errors.append(f"proposal[{index}]: target_ids repeat an id")
+            continue
         unknown = [value for value in target_ids if value not in allowed]
         if unknown:
             errors.append(f"proposal[{index}]: unknown target ids {unknown[:3]}")
@@ -707,7 +726,8 @@ def validate_proposals(
             errors.append(f"proposal[{index}]: confidence must be a finite number")
             continue
         confidence = min(1.0, max(0.0, float(confidence)))
-        signature = (op, target_ids)
+        # Order-insensitive: ["a","b"] and ["b","a"] name the same consolidation.
+        signature = (op, frozenset(target_ids))
         if signature in seen:
             errors.append(f"proposal[{index}]: duplicate proposal dropped")
             continue
@@ -791,8 +811,9 @@ def run_dream(
             store[cache_key] = raw
         active_ledger.record(estimated_input, estimate_dream_tokens(raw))
         processed += 1
+        # Only ids actually shown to the model are acceptable targets.
         validated, validation_errors = validate_proposals(
-            raw, allowed_ids=cluster.member_ids
+            raw, allowed_ids=cluster.member_ids[:MAX_CLUSTER_MEMBERS]
         )
         errors.extend(
             f"{cluster.cluster_id}: {message}" for message in validation_errors
@@ -845,6 +866,7 @@ __all__ = [
     "Dreamer",
     "MAX_OUTPUT_TOKENS_PER_CLUSTER",
     "MAX_PROPOSAL_TEXT_CHARS",
+    "MAX_PROPOSALS_PER_RESPONSE",
     "MIN_CLUSTER_SIZE",
     "ModelProfile",
     "NullDreamer",

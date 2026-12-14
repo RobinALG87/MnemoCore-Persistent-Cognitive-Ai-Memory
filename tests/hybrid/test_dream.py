@@ -542,3 +542,66 @@ def test_render_cluster_prompt_escapes_delimiter_variants() -> None:
     assert body.count("<") == 6 and body.count(">") == 6
     assert 'id="evil"' not in prompt
     assert "<system>" not in prompt
+
+
+def test_validate_proposals_rejects_repeated_reordered_and_non_string_ids() -> None:
+    raw = json.dumps(
+        {
+            "proposals": [
+                {"op": "merge", "target_ids": ["a", "b"], "text": "ok"},
+                {"op": "merge", "target_ids": ["b", "a"], "text": "ok again"},
+                {"op": "merge", "target_ids": ["a", "a"], "text": "self merge"},
+                {"op": "caveat", "target_ids": [1], "text": "int id"},
+            ]
+        }
+    )
+    proposals, errors = validate_proposals(raw, allowed_ids=["a", "b", "1"])
+
+    assert [p.target_ids for p in proposals] == [("a", "b")]
+    assert any("duplicate" in error for error in errors)
+    assert any("repeat" in error for error in errors)
+    assert any("strings" in error for error in errors)
+
+
+def test_validate_proposals_reports_missing_key_and_caps_item_count() -> None:
+    missing, missing_errors = validate_proposals(
+        '{"proposal": [{"op": "merge", "target_ids": ["a"], "text": "x"}]}',
+        allowed_ids=["a"],
+    )
+    assert missing == []
+    assert missing_errors == ['payload object has no "proposals" key']
+
+    flood = [
+        {"op": "caveat", "target_ids": [f"id{i}"], "text": "x"} for i in range(100)
+    ]
+    capped, capped_errors = validate_proposals(
+        json.dumps({"proposals": flood}), allowed_ids=[f"id{i}" for i in range(100)]
+    )
+    assert len(capped) == dream_mod.MAX_PROPOSALS_PER_RESPONSE
+    assert any("dropped" in error for error in capped_errors)
+
+
+def test_run_dream_only_accepts_ids_shown_in_the_prompt() -> None:
+    members = tuple((f"m{i}", "alpha beta note") for i in range(10))
+    cluster = DreamCluster(cluster_id="c0000", kind=MemoryKind.FACT, members=members)
+    plan = DreamPlan(
+        clusters=(cluster,),
+        conflicts=(),
+        scope_key="scope",
+        considered_records=10,
+        skipped_exact_duplicates=0,
+        similarity_threshold=0.7,
+        batch_size=1,
+        estimated_input_tokens=0,
+        estimated_output_tokens=0,
+    )
+    hidden = f"m{dream_mod.MAX_CLUSTER_MEMBERS}"
+    assert hidden not in render_cluster_prompt(cluster)
+    dreamer = _CountingDreamer(
+        {"proposals": [{"op": "merge", "target_ids": ["m0", hidden], "text": "x"}]}
+    )
+
+    report = run_dream(plan, dreamer)
+
+    assert report.proposals == ()
+    assert any("unknown target ids" in error for error in report.errors)
