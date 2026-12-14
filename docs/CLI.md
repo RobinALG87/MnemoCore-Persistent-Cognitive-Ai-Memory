@@ -181,6 +181,29 @@ mnemocore-v3 --db ./memory.db trace-downstream <memory_id> --json
 
 ---
 
+## Bounded Memory Dreaming (`dream`)
+
+Plans a consolidation pass offline: it inspects the scope, clusters
+near-duplicates, routes value/negation conflicts to a review bucket, and reports
+the token/cost estimate for a budget. **No model calls are made and nothing is
+written.**
+
+```bash
+# Plan with defaults (0.70 similarity, $0.05 budget, gpt-4.1-nano pricing)
+mnemocore-v3 dream --db ./memory.db --json
+
+# Stricter clustering, larger plan, custom budget and model profile
+mnemocore-v3 dream --db ./memory.db --similarity 0.8 --max-clusters 50 --max-usd 0.02 --model mistral-small-latest
+```
+
+Fields in `--json` output: `clusters`, `conflicts`, `skipped_exact_duplicates`,
+`estimated_input_tokens`, `estimated_output_tokens`, `estimated_usd`,
+`budget.within_budget`, plus per-cluster and per-conflict summaries.
+
+Providers (`OllamaDreamer`, `OpenAICompatibleDreamer`) and the gated proposer
+are library APIs for now: see
+[`docs/superpowers/specs/2026-12-14-bounded-dreamer.md`](superpowers/specs/2026-12-14-bounded-dreamer.md).
+
 ## Integrity, Manifests & Portable Bundles
 
 ### `verify`

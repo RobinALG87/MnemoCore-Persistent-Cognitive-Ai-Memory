@@ -1,0 +1,217 @@
+"""Zero-dependency transports for :mod:`mnemocore.hybrid.dream`.
+
+Two providers cover both deployment shapes:
+
+- :class:`OllamaDreamer` talks to a local Ollama daemon (``127.0.0.1:11434``),
+  so a user with a local model pays nothing and sends nothing off-box.
+- :class:`OpenAICompatibleDreamer` speaks the OpenAI ``/chat/completions``
+  shape, which is also implemented by Mistral, OpenRouter, Groq, Together,
+  llama.cpp's server and vLLM — one adapter, many vendors.
+
+Both use ``urllib.request`` from the standard library: no new dependency, in
+line with MnemoCore's zero-dependency promise. Both only *propose*; validation
+and the deterministic gate live in :mod:`mnemocore.hybrid.dream`.
+
+Prices in :data:`MODEL_CATALOG` are approximate list prices in USD per million
+tokens, kept only so a run can be budgeted. Verify before relying on them.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from .dream import ModelProfile
+
+DEFAULT_TIMEOUT_SECONDS = 30.0
+DEFAULT_MAX_RETRIES = 2
+RETRY_BACKOFF_SECONDS = 0.5
+MAX_ERROR_BODY_CHARS = 300
+
+MODEL_CATALOG: Mapping[str, ModelProfile] = {
+    # Hosted, cheap tiers (approximate list prices; verify before budgeting).
+    "gpt-4.1-nano": ModelProfile("gpt-4.1-nano", 0.10, 0.40),
+    "gpt-4o-mini": ModelProfile("gpt-4o-mini", 0.15, 0.60),
+    "gemini-2.0-flash-lite": ModelProfile("gemini-2.0-flash-lite", 0.075, 0.30),
+    "mistral-small-latest": ModelProfile("mistral-small-latest", 0.10, 0.30),
+    "openrouter/auto:free": ModelProfile("openrouter/auto:free", 0.0, 0.0),
+    # Local models: no per-token cost.
+    "llama3.1:8b": ModelProfile("llama3.1:8b", 0.0, 0.0),
+    "qwen2.5:7b": ModelProfile("qwen2.5:7b", 0.0, 0.0),
+    "phi4:mini": ModelProfile("phi4:mini", 0.0, 0.0),
+}
+
+
+class DreamProviderError(RuntimeError):
+    """Raised when a dream transport cannot produce a response."""
+
+
+def resolve_model(
+    name: str | None = None,
+    *,
+    catalog: Mapping[str, ModelProfile] = MODEL_CATALOG,
+) -> ModelProfile:
+    """Return the profile for *name*, defaulting to the cheapest remote tier."""
+    if name is not None:
+        if not isinstance(name, str) or not name.strip():
+            raise DreamProviderError("model name must be a non-empty string")
+        if name in catalog:
+            return catalog[name]
+        # Unknown model: keep going with a conservative hosted-tier estimate.
+        return ModelProfile(name, 0.15, 0.60)
+    remote = [
+        profile
+        for profile in catalog.values()
+        if profile.usd_per_mtok_input > 0 or profile.usd_per_mtok_output > 0
+    ]
+    if not remote:
+        raise DreamProviderError("model catalog contains no billable profile")
+    return min(
+        remote,
+        key=lambda profile: profile.usd_per_mtok_input + profile.usd_per_mtok_output,
+    )
+
+
+def _post_json(
+    url: str,
+    payload: Mapping[str, Any],
+    *,
+    headers: Mapping[str, str] | None = None,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    body = json.dumps(dict(payload), ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(url, data=body, method="POST")
+    request.add_header("Content-Type", "application/json")
+    for key, value in (headers or {}).items():
+        request.add_header(key, value)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
+            raw = response.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode("utf-8", errors="replace")[:MAX_ERROR_BODY_CHARS]
+        raise DreamProviderError(f"HTTP {error.code} from {url}: {detail}") from error
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        raise DreamProviderError(f"request to {url} failed: {error}") from error
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise DreamProviderError(f"non-JSON response from {url}") from error
+    if not isinstance(parsed, dict):
+        raise DreamProviderError(f"unexpected response shape from {url}")
+    return parsed
+
+
+@dataclass
+class OpenAICompatibleDreamer:
+    """Chat-completions dreamer for any OpenAI-compatible endpoint."""
+
+    base_url: str = "https://api.openai.com/v1"
+    model: str = "gpt-4.1-nano"
+    api_key: str | None = None
+    api_key_env: str = "OPENAI_API_KEY"
+    timeout: float = DEFAULT_TIMEOUT_SECONDS
+    max_retries: int = DEFAULT_MAX_RETRIES
+    temperature: float = 0.0
+
+    def _resolved_key(self) -> str:
+        key = (
+            self.api_key
+            if self.api_key is not None
+            else os.environ.get(self.api_key_env)
+        )
+        if not key:
+            raise DreamProviderError(
+                f"missing API key: pass api_key or set {self.api_key_env}"
+            )
+        return key
+
+    def propose(self, prompt: str, *, max_output_tokens: int) -> str:
+        url = self.base_url.rstrip("/") + "/chat/completions"
+        payload = {
+            "model": self.model,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "You consolidate memories and reply with JSON only.",
+                },
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": self.temperature,
+            "max_tokens": int(max_output_tokens),
+            "response_format": {"type": "json_object"},
+        }
+        headers = {"Authorization": f"Bearer {self._resolved_key()}"}
+        last_error: Exception | None = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                response = _post_json(
+                    url, payload, headers=headers, timeout=self.timeout
+                )
+                choices = response.get("choices")
+                if not isinstance(choices, list) or not choices:
+                    raise DreamProviderError("response has no choices")
+                message = (
+                    choices[0].get("message") if isinstance(choices[0], dict) else None
+                )
+                content = message.get("content") if isinstance(message, dict) else None
+                if not isinstance(content, str):
+                    raise DreamProviderError("response has no message content")
+                return content
+            except DreamProviderError as error:
+                last_error = error
+                if attempt < self.max_retries:
+                    time.sleep(RETRY_BACKOFF_SECONDS * (attempt + 1))
+        raise last_error or DreamProviderError("request failed")
+
+
+@dataclass
+class OllamaDreamer:
+    """Local Ollama dreamer (default ``http://127.0.0.1:11434``)."""
+
+    host: str = "http://127.0.0.1:11434"
+    model: str = "llama3.1:8b"
+    timeout: float = DEFAULT_TIMEOUT_SECONDS
+    max_retries: int = DEFAULT_MAX_RETRIES
+
+    def propose(self, prompt: str, *, max_output_tokens: int) -> str:
+        url = self.host.rstrip("/") + "/api/generate"
+        payload = {
+            "model": self.model,
+            "prompt": prompt,
+            "stream": False,
+            "format": "json",
+            "options": {
+                "temperature": 0,
+                "num_predict": int(max_output_tokens),
+            },
+        }
+        last_error: Exception | None = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                response = _post_json(url, payload, timeout=self.timeout)
+                content = response.get("response")
+                if not isinstance(content, str):
+                    raise DreamProviderError("ollama response has no 'response' text")
+                return content
+            except DreamProviderError as error:
+                last_error = error
+                if attempt < self.max_retries:
+                    time.sleep(RETRY_BACKOFF_SECONDS * (attempt + 1))
+        raise last_error or DreamProviderError("request failed")
+
+
+__all__ = [
+    "DEFAULT_MAX_RETRIES",
+    "DEFAULT_TIMEOUT_SECONDS",
+    "DreamProviderError",
+    "MODEL_CATALOG",
+    "OllamaDreamer",
+    "OpenAICompatibleDreamer",
+    "resolve_model",
+]

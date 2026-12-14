@@ -175,6 +175,46 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common_options(p_manifest, suppress_defaults=True)
 
+    p_dream = subparsers.add_parser(
+        "dream",
+        help="Plan a bounded, offline memory-dreaming pass (no model calls).",
+    )
+    _add_common_options(p_dream, suppress_defaults=True)
+    p_dream.add_argument(
+        "--similarity",
+        type=float,
+        default=0.70,
+        help="BinaryHDV similarity threshold for near-duplicate clustering (default: 0.70).",
+    )
+    p_dream.add_argument(
+        "--batch-size",
+        type=int,
+        default=16,
+        help="Clusters per dream batch (default: 16).",
+    )
+    p_dream.add_argument(
+        "--max-clusters",
+        type=int,
+        default=200,
+        help="Maximum consolidated clusters per plan (default: 200).",
+    )
+    p_dream.add_argument(
+        "--max-usd",
+        type=float,
+        default=0.05,
+        help="Budget ceiling for one dream run in USD (default: 0.05).",
+    )
+    p_dream.add_argument(
+        "--model",
+        default="gpt-4.1-nano",
+        help="Model profile used for cost estimation (default: gpt-4.1-nano).",
+    )
+    p_dream.add_argument(
+        "--include-superseded",
+        action="store_true",
+        help="Include SUPERSEDED records as consolidation candidates.",
+    )
+
     p_export = subparsers.add_parser(
         "export", help="Export a portable hash-verified memory bundle."
     )
@@ -533,6 +573,55 @@ def main(
                     + ", ".join(
                         f"{k}={v}" for k, v in sorted(payload["active_by_kind"].items())
                     )
+                )
+            _emit(out, payload, as_json=as_json, text_lines=lines)
+            return 0
+
+        if args.command == "dream":
+            from mnemocore.hybrid.dream import plan_dream
+            from mnemocore.hybrid.dream_providers import resolve_model
+
+            records: list[Any] = []
+            with SyncAgentMemory.open(db_path, scope=scope) as memory:
+                offset = 0
+                while True:
+                    page = memory.list(limit=500, offset=offset)
+                    records.extend(page)
+                    offset += len(page)
+                    if len(page) < 500:
+                        break
+            model_profile = resolve_model(args.model)
+            plan = plan_dream(
+                records,
+                similarity_threshold=args.similarity,
+                batch_size=args.batch_size,
+                max_clusters=args.max_clusters,
+                include_superseded=bool(args.include_superseded),
+                model=model_profile,
+            )
+            payload = plan.as_dict()
+            estimated_usd = plan.estimated_usd or 0.0
+            payload["budget"] = {
+                "max_usd": args.max_usd,
+                "within_budget": estimated_usd <= args.max_usd,
+            }
+            lines = [
+                f"Scope: tenant={scope.tenant_id} user={scope.user_id} "
+                f"agent={scope.agent_id} workspace={scope.project_id or '-'}",
+                f"Records considered: {plan.considered_records} "
+                f"(exact duplicates collapsed: {plan.skipped_exact_duplicates})",
+                f"Consolidatable clusters: {len(plan.clusters)} "
+                f"| conflicts held back: {len(plan.conflicts)}",
+                f"Model: {plan.model_name} | estimated tokens in/out: "
+                f"{plan.estimated_input_tokens}/{plan.estimated_output_tokens} "
+                f"| estimated cost: ${estimated_usd:.4f} "
+                f"(budget ${args.max_usd:.2f})",
+                "Planning only: no model calls were made and nothing was written.",
+            ]
+            for conflict in plan.conflicts[:5]:
+                lines.append(
+                    f"  conflict {conflict.cluster_id} ({conflict.kind.value}): "
+                    f"{conflict.reason} across {len(conflict.member_ids)} records"
                 )
             _emit(out, payload, as_json=as_json, text_lines=lines)
             return 0

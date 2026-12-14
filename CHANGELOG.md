@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Bounded Memory Dreamer (`hybrid/dream.py`, `hybrid/dream_providers.py`)**: Deterministic dream planner (exact-duplicate collapse, conjunctive `min(BinaryHDV, token-Jaccard)` clustering at `0.70`, hard-slot conflict router for numeric/value-token/polarity disagreement), hard budget accounting (`DreamBudget`/`DreamLedger` on calls, tokens and USD), strict proposal validation, per-prompt response cache, and a `gate=` hook for the deterministic `run_sleep_cycle` judge. Zero-dependency providers (`OllamaDreamer`, `OpenAICompatibleDreamer` over `urllib`) let a cheap model *propose* consolidations without ever writing to storage or being trusted as a judge. New `mnemocore-v3 dream` CLI command prints the offline plan, cluster/conflict counts and token/cost estimate without network calls. Supersedes the archived `enhanced_dreaming` design (see `docs/superpowers/specs/2026-12-14-bounded-dreamer.md`).
+
 ## [6.1.0] - 2026-12-14
 
 ### Added
