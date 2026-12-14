@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 from .blocks import MemoryBlock, render_blocks_prompt
 from .context import estimate_tokens
 from .errors import ValidationError
-from .models import MemoryRecord, MemoryStatus
+from .models import MemoryKind, MemoryRecord, MemoryStatus
 
 if TYPE_CHECKING:
     from mnemocore.hybrid.context_packer import PackableItem
@@ -110,6 +110,11 @@ def _format_observation_line(
     record: MemoryRecord, *, include_triple_timestamps: bool
 ) -> str:
     safe_content = _escape_untrusted_line(record.content)
+    safe_id = _escape_untrusted_line(record.id)
+    kind_raw = (
+        record.kind.value if isinstance(record.kind, MemoryKind) else str(record.kind)
+    )
+    safe_kind = _escape_untrusted_line(kind_raw)
     trust = _extract_trust_label(record)
     if include_triple_timestamps:
         created_ts = _format_utc(record.created_at)
@@ -119,10 +124,10 @@ def _format_observation_line(
         )
         return (
             f"- [{created_ts} | obs={observed_ts} | valid_from={valid_from_ts} | "
-            f"kind={record.kind.value} | trust={trust} | id={record.id}] {safe_content}"
+            f"kind={safe_kind} | trust={trust} | id={safe_id}] {safe_content}"
         )
     return (
-        f"- [kind={record.kind.value} | trust={trust} | id={record.id}] {safe_content}"
+        f"- [kind={safe_kind} | trust={trust} | id={safe_id}] {safe_content}"
     )
 
 
@@ -250,7 +255,8 @@ def _pack_dynamic_tail(
     tail_ids: list[str] = []
     for item in packed.items:
         safe_content = _escape_untrusted_line(item.content)
-        lines.append(f"- [id={item.item_id} | score={item.score:.4f}] {safe_content}")
+        safe_item_id = _escape_untrusted_line(item.item_id)
+        lines.append(f"- [id={safe_item_id} | score={item.score:.4f}] {safe_content}")
         tail_ids.append(item.item_id)
     return (lines, tuple(tail_ids))
 
