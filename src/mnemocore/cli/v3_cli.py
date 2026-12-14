@@ -175,6 +175,49 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common_options(p_manifest, suppress_defaults=True)
 
+    p_dream = subparsers.add_parser(
+        "dream",
+        help="Plan a bounded, offline memory-dreaming pass (no model calls).",
+    )
+    _add_common_options(p_dream, suppress_defaults=True)
+    p_dream.add_argument(
+        "--similarity",
+        type=float,
+        default=0.70,
+        help=(
+            "Clustering threshold in (0, 1]: both BinaryHDV similarity and "
+            "content-token Jaccard must reach it (default: 0.70)."
+        ),
+    )
+    p_dream.add_argument(
+        "--batch-size",
+        type=int,
+        default=16,
+        help="Clusters per dream batch, recorded in the plan (default: 16).",
+    )
+    p_dream.add_argument(
+        "--max-clusters",
+        type=int,
+        default=200,
+        help="Maximum consolidated clusters per plan (default: 200).",
+    )
+    p_dream.add_argument(
+        "--max-usd",
+        type=float,
+        default=0.05,
+        help="Budget ceiling for one dream run in USD (default: 0.05).",
+    )
+    p_dream.add_argument(
+        "--model",
+        default="gpt-4.1-nano",
+        help="Model profile used for cost estimation (default: gpt-4.1-nano).",
+    )
+    p_dream.add_argument(
+        "--include-superseded",
+        action="store_true",
+        help="Include SUPERSEDED records as consolidation candidates.",
+    )
+
     p_export = subparsers.add_parser(
         "export", help="Export a portable hash-verified memory bundle."
     )
@@ -533,6 +576,94 @@ def main(
                     + ", ".join(
                         f"{k}={v}" for k, v in sorted(payload["active_by_kind"].items())
                     )
+                )
+            _emit(out, payload, as_json=as_json, text_lines=lines)
+            return 0
+
+        if args.command == "dream":
+            from mnemocore.hybrid.dream import DreamBudget, DreamSettings, plan_dream
+            from mnemocore.hybrid.dream_providers import resolve_model
+
+            records: list[Any] = []
+            with SyncAgentMemory.open(db_path, scope=scope) as memory:
+                offset = 0
+                while True:
+                    page = memory.list(limit=500, offset=offset)
+                    records.extend(page)
+                    offset += len(page)
+                    if len(page) < 500:
+                        break
+            model_profile = resolve_model(args.model)
+            # Validates --max-usd; token/call ceilings are the run defaults.
+            budget = DreamBudget(max_usd=args.max_usd)
+            plan = plan_dream(
+                records,
+                similarity_threshold=args.similarity,
+                batch_size=args.batch_size,
+                max_clusters=args.max_clusters,
+                include_superseded=bool(args.include_superseded),
+                model=model_profile,
+            )
+            payload = plan.as_dict()
+            estimated_usd = plan.estimated_usd or 0.0
+            # within_budget must reflect every ceiling run_dream enforces, not
+            # only USD: the output-token reservation usually binds first.
+            limits = {
+                "usd": estimated_usd <= budget.max_usd,
+                "input_tokens": plan.estimated_input_tokens <= budget.max_input_tokens,
+                "output_tokens": plan.estimated_output_tokens
+                <= budget.max_output_tokens,
+                "calls": len(plan.clusters) <= budget.max_calls,
+            }
+            payload["budget"] = {
+                "max_usd": budget.max_usd,
+                "max_input_tokens": budget.max_input_tokens,
+                "max_output_tokens": budget.max_output_tokens,
+                "max_calls": budget.max_calls,
+                "within_limits": limits,
+                "within_budget": all(limits.values()),
+            }
+            settings = DreamSettings.from_env()
+            payload["dreaming"] = {
+                "enabled": settings.enabled,
+                "provider": settings.provider,
+                "note": (
+                    "model-backed dreaming is enabled"
+                    if settings.enabled
+                    else "disabled; planning is offline and read-only"
+                ),
+            }
+            lines = [
+                f"Scope: tenant={scope.tenant_id} user={scope.user_id} "
+                f"agent={scope.agent_id} workspace={scope.project_id or '-'}",
+                f"Records considered: {plan.considered_records} "
+                f"(exact duplicates collapsed: {plan.skipped_exact_duplicates})",
+                f"Consolidatable clusters: {len(plan.clusters)} "
+                f"| conflicts held back: {len(plan.conflicts)}",
+                f"Model: {plan.model_name} | estimated tokens in/out: "
+                f"{plan.estimated_input_tokens}/{plan.estimated_output_tokens} "
+                f"| estimated cost: ${estimated_usd:.4f} "
+                f"(budget ${budget.max_usd:.2f})",
+                "Within budget: "
+                + (
+                    "yes"
+                    if all(limits.values())
+                    else "no (exceeds: "
+                    + ", ".join(name for name, ok in limits.items() if not ok)
+                    + ")"
+                ),
+                "Planning only: no model calls were made and nothing was written.",
+                (
+                    "Dreaming: enabled " f"(provider={settings.provider})"
+                    if settings.enabled
+                    else "Dreaming: disabled (planning is offline and read-only; "
+                    "set MNEMOCORE_DREAM=1 to opt in)"
+                ),
+            ]
+            for conflict in plan.conflicts[:5]:
+                lines.append(
+                    f"  conflict {conflict.cluster_id} ({conflict.kind.value}): "
+                    f"{conflict.reason} across {len(conflict.member_ids)} records"
                 )
             _emit(out, payload, as_json=as_json, text_lines=lines)
             return 0

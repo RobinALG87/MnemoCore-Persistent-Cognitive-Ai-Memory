@@ -181,6 +181,39 @@ mnemocore-v3 --db ./memory.db trace-downstream <memory_id> --json
 
 ---
 
+## Bounded Memory Dreaming (`dream`)
+
+Plans a consolidation pass offline: it inspects the scope, clusters
+near-duplicates, routes value/negation conflicts to a review bucket, and reports
+the token/cost estimate for a budget. **No model calls are made and nothing is
+written.**
+
+```bash
+# Plan with defaults (0.70 similarity, $0.05 budget, gpt-4.1-nano pricing)
+mnemocore-v3 dream --db ./memory.db --json
+
+# Stricter clustering, smaller plan, custom budget and model profile
+mnemocore-v3 dream --db ./memory.db --similarity 0.8 --max-clusters 50 --max-usd 0.02 --model mistral-small-latest
+```
+
+**On/off:** `dream` planning is always offline and read-only. Model-backed
+runs are disabled by default and require an explicit opt-in switch
+(`MNEMOCORE_DREAM=1`, plus `MNEMOCORE_DREAM_PROVIDER`); see
+[`docs/DREAM.md`](DREAM.md) for the full switch matrix, budgets and agent
+operating procedure. The JSON output reports the current state under
+`dreaming.enabled`.
+
+Fields in `--json` output: `clusters`, `conflicts`, `skipped_exact_duplicates`,
+`estimated_input_tokens`, `estimated_output_tokens`, `estimated_usd`,
+`budget.within_budget` (true only if USD, input tokens, output tokens and call
+count all fit the run's ceilings; `budget.within_limits` shows each), plus
+per-cluster and per-conflict summaries. `--similarity` is a conjunctive
+threshold: BinaryHDV similarity and content-token Jaccard must both reach it.
+
+Providers (`OllamaDreamer`, `OpenAICompatibleDreamer`) and the gated proposer
+are library APIs for now: see
+[`docs/superpowers/specs/2026-12-14-bounded-dreamer.md`](superpowers/specs/2026-12-14-bounded-dreamer.md).
+
 ## Integrity, Manifests & Portable Bundles
 
 ### `verify`
