@@ -28,7 +28,7 @@ from datetime import datetime
 from mnemocore.agent_memory import MemoryRecord, MemoryStatus
 
 from .associative import RelationEdge
-from .fts_index import DEFAULT_STOPWORDS
+from .fts_index import DEFAULT_STOPWORDS, _tokenize
 from .retrieval import BinaryHDV
 from .vector_cache import ScopedHDVCache
 
@@ -295,6 +295,8 @@ def _validate_infer_params(
     duplicate_ceiling: float,
     max_edges_per_node: int,
     min_shared_entities: int,
+    max_entity_df: int,
+    max_hdv_candidates: int,
 ) -> None:
     for name, value in (
         ("synonymy_threshold", synonymy_threshold),
@@ -309,18 +311,14 @@ def _validate_infer_params(
             raise ValueError(f"{name} must be a finite number in (0.0, 1.0]")
     if duplicate_ceiling <= synonymy_threshold:
         raise ValueError("duplicate_ceiling must be greater than synonymy_threshold")
-    if (
-        not isinstance(max_edges_per_node, int)
-        or isinstance(max_edges_per_node, bool)
-        or max_edges_per_node < 1
+    for name, int_val in (
+        ("max_edges_per_node", max_edges_per_node),
+        ("min_shared_entities", min_shared_entities),
+        ("max_entity_df", max_entity_df),
+        ("max_hdv_candidates", max_hdv_candidates),
     ):
-        raise ValueError("max_edges_per_node must be a positive integer")
-    if (
-        not isinstance(min_shared_entities, int)
-        or isinstance(min_shared_entities, bool)
-        or min_shared_entities < 1
-    ):
-        raise ValueError("min_shared_entities must be a positive integer")
+        if not isinstance(int_val, int) or isinstance(int_val, bool) or int_val < 1:
+            raise ValueError(f"{name} must be a positive integer")
 
 
 def infer_associative_edges(
@@ -331,16 +329,21 @@ def infer_associative_edges(
     duplicate_ceiling: float = 0.95,
     max_edges_per_node: int = 8,
     min_shared_entities: int = 1,
+    max_entity_df: int = 50,
+    max_hdv_candidates: int = 256,
 ) -> tuple[RelationEdge, ...]:
     """Infer bounded, exact-scope associative :class:`RelationEdge` links.
 
     Emits:
-    - ``co_entity`` edges weighted by per-scope entity IDF overlap.
+    - ``co_entity`` edges weighted by per-scope entity IDF overlap (skipping
+      high-frequency hub entities with document frequency ``> max_entity_df``).
     - ``follows`` edges linking chronological records within the same
       ``session_id`` (from ``record.metadata["session_id"]`` or
       ``record.scope.session_id``).
     - ``similar_to`` edges for BinaryHDV Hamming similarities in
-      ``[synonymy_threshold, duplicate_ceiling)``.
+      ``[synonymy_threshold, duplicate_ceiling)``, using prefix-prefiltered
+      candidate sets capped at ``max_hdv_candidates`` per node when a scope
+      exceeds ``max_hdv_candidates`` records.
 
     Records in different scopes are never linked, forgotten/contradicted
     records are skipped, and outgoing edges per source node are capped at
@@ -351,6 +354,8 @@ def infer_associative_edges(
         duplicate_ceiling=duplicate_ceiling,
         max_edges_per_node=max_edges_per_node,
         min_shared_entities=min_shared_entities,
+        max_entity_df=max_entity_df,
+        max_hdv_candidates=max_hdv_candidates,
     )
 
     # Partition eligible records strictly by exact scope_key.
@@ -404,7 +409,7 @@ def infer_associative_edges(
 
         pair_shared: dict[tuple[str, str], set[str]] = defaultdict(set)
         for ent, doc_ids in entity_to_ids.items():
-            if len(doc_ids) < 2:
+            if len(doc_ids) < 2 or len(doc_ids) > max_entity_df:
                 continue
             for idx_i in range(len(doc_ids)):
                 left_id = doc_ids[idx_i]
@@ -482,28 +487,67 @@ def infer_associative_edges(
                 vec = BinaryHDV.encode(rec.content)
             vectors.append((rec, vec))
 
-        for idx_i in range(n_docs):
+        def _evaluate_hdv_pair(idx_i: int, idx_j: int) -> None:
             left_rec, left_vec = vectors[idx_i]
-            for idx_j in range(idx_i + 1, n_docs):
-                right_rec, right_vec = vectors[idx_j]
-                sim = BinaryHDV.similarity_from_vectors(left_vec, right_vec)
-                if synonymy_threshold <= sim < duplicate_ceiling:
-                    bounds = _edge_temporal_bounds(left_rec, right_rec)
-                    if bounds is None:
-                        continue
-                    valid_from, valid_to, created_at = bounds
-                    _consider_edge(
-                        RelationEdge(
-                            source_id=left_rec.id,
-                            target_id=right_rec.id,
-                            relation_type="similar_to",
-                            confidence=round(sim, 6),
-                            valid_from=valid_from,
-                            valid_to=valid_to,
-                            created_at=created_at,
-                            scope_key=scope_key,
-                        )
+            right_rec, right_vec = vectors[idx_j]
+            sim = BinaryHDV.similarity_from_vectors(left_vec, right_vec)
+            if synonymy_threshold <= sim < duplicate_ceiling:
+                bounds = _edge_temporal_bounds(left_rec, right_rec)
+                if bounds is None:
+                    return
+                valid_from, valid_to, created_at = bounds
+                _consider_edge(
+                    RelationEdge(
+                        source_id=left_rec.id,
+                        target_id=right_rec.id,
+                        relation_type="similar_to",
+                        confidence=round(sim, 6),
+                        valid_from=valid_from,
+                        valid_to=valid_to,
+                        created_at=created_at,
+                        scope_key=scope_key,
                     )
+                )
+
+        if n_docs <= max_hdv_candidates:
+            for idx_i in range(n_docs):
+                for idx_j in range(idx_i + 1, n_docs):
+                    _evaluate_hdv_pair(idx_i, idx_j)
+        else:
+            # Prefilter candidate pairs by shared 4-char token prefixes (skipping
+            # hub prefixes with df > max_entity_df) and cap comparisons per node
+            # so large scopes avoid O(n^2) BinaryHDV blowups.
+            prefix_postings: dict[str, list[int]] = defaultdict(list)
+            doc_prefixes: list[tuple[str, ...]] = []
+            for idx, rec in enumerate(scope_records):
+                toks = _tokenize(rec.content, DEFAULT_STOPWORDS)
+                prefixes = tuple(
+                    dict.fromkeys(tok[:4] if len(tok) >= 4 else tok for tok in toks)
+                )
+                doc_prefixes.append(prefixes)
+                for pref in prefixes:
+                    prefix_postings[pref].append(idx)
+
+            for idx_i in range(n_docs):
+                peer_overlap: dict[int, int] = defaultdict(int)
+                for pref in doc_prefixes[idx_i]:
+                    posting = prefix_postings[pref]
+                    if len(posting) < 2 or len(posting) > max_entity_df:
+                        continue
+                    for idx_j in posting:
+                        if idx_j > idx_i:
+                            peer_overlap[idx_j] += 1
+                if not peer_overlap:
+                    continue
+                if len(peer_overlap) > max_hdv_candidates:
+                    top_peers = sorted(
+                        peer_overlap.items(), key=lambda item: (-item[1], item[0])
+                    )[:max_hdv_candidates]
+                    candidate_indices = [peer_idx for peer_idx, _ in top_peers]
+                else:
+                    candidate_indices = sorted(peer_overlap.keys())
+                for idx_j in candidate_indices:
+                    _evaluate_hdv_pair(idx_i, idx_j)
 
         # 4. Cap outgoing edges per source node by descending confidence.
         outgoing: dict[str, list[RelationEdge]] = defaultdict(list)

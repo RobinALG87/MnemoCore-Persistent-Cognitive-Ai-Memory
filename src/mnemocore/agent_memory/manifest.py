@@ -221,6 +221,13 @@ def verify_manifest(manifest: StoreManifest | Mapping[str, Any]) -> bool:
         utility_count=parsed.utility_count,
     )
     expected_hash = canonical_sha256(body)
+    if (
+        not isinstance(parsed.manifest_hash, str)
+        or len(parsed.manifest_hash) != 64
+        or not parsed.manifest_hash.isascii()
+        or not all(ch in "0123456789abcdefABCDEF" for ch in parsed.manifest_hash)
+    ):
+        return False
     return hmac.compare_digest(expected_hash, parsed.manifest_hash)
 
 

@@ -54,5 +54,6 @@ Workflow:
 #   "--agent", "memory-reviewer",
 #   "--workspace", "sample-project",
 #   "--memory-review", "assisted",
+#   "--review-approved-file", ".mnemocore/review-approved-ids.txt",
 # ]
 # ---------------------------------------------------------------------------

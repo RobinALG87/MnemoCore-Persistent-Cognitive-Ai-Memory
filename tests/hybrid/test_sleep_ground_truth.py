@@ -219,6 +219,33 @@ def test_dormancy_empty_inputs_and_validation() -> None:
         SleepPrunePolicy(max_score_to_retire=1.5)
     with pytest.raises(ValueError):
         run_sleep_cycle((), (), lambda t, c: RunResult(0, 0), context_size=0)
+    with pytest.raises(ValueError):
+        run_sleep_cycle(
+            (), (), lambda t, c: RunResult(0, 0), max_promotion_candidates=0
+        )
+
+
+def test_max_promotion_candidates_caps_promotion_probes_on_large_pool() -> None:
+    scope = MemoryScope(user_id="u1", agent_id="a1", project_id="p1")
+    pool = [
+        MemoryRecord(
+            id=f"mem-{i:02d}",
+            scope=scope,
+            kind=MemoryKind.FACT,
+            content=f"configuration rule {i} timeout value {10 + i}",
+        )
+        for i in range(12)
+    ]
+    tasks = [SleepTask(task_id="t1", prompt="configuration rule timeout value")]
+    report = run_sleep_cycle(
+        tasks,
+        pool,
+        lambda task, ctx: RunResult(1, 1),
+        context_size=2,
+        max_promotion_candidates=4,
+    )
+    promo_obs = [obs for obs in report.observations if obs.probe_type == "promotion"]
+    assert len(promo_obs) == 4
 
 
 def test_consequence_eval_benchmark_smoke(capsys: pytest.CaptureFixture[str]) -> None:

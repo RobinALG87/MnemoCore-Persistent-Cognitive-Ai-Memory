@@ -83,18 +83,18 @@ def verdict_from_checks(
         if check_id in statuses:
             raise ReceiptError(f"duplicate check_id: {check_id}")
 
-        test_count = entry.get("test_count")
-        if test_count is not None:
-            parsed_count = _require_non_negative_int(test_count, "test_count")
-            if status == "passed" and parsed_count == 0:
-                status = "not_run"
-
         exit_code = entry.get("exit_code")
         if exit_code is not None:
             if not isinstance(exit_code, int) or isinstance(exit_code, bool):
                 raise ReceiptError(f"invalid exit_code for check {check_id}")
             if status == "passed" and exit_code != 0:
                 raise ReceiptError(f"passed check with non-zero exit_code: {check_id}")
+
+        test_count = entry.get("test_count")
+        if test_count is not None:
+            parsed_count = _require_non_negative_int(test_count, "test_count")
+            if status == "passed" and parsed_count == 0:
+                status = "not_run"
 
         statuses[check_id] = status
 

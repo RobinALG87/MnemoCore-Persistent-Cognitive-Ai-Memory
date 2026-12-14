@@ -14,7 +14,9 @@
         "--workspace",
         "sample-project",
         "--memory-review",
-        "assisted"
+        "assisted",
+        "--review-approved-file",
+        ".mnemocore/review-approved-ids.txt"
       ],
       "env": {}
     }

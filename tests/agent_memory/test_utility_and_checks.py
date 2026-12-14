@@ -383,3 +383,151 @@ def test_dormancy_scope_isolation_and_validation() -> None:
     assert policy.decide(UtilityStats("x", cf_helps=0.0, cf_hurts=2.0)) == "retire"
     assert policy.decide(UtilityStats("y", cf_neutral=30)) == "dormant"
     assert policy.decide(UtilityStats("z", cf_helps=2.0, cf_hurts=0.0)) is None
+
+
+@pytest.mark.asyncio
+async def test_bare_utility_ledger_db_opens_cleanly_in_sqlite_store(tmp_path) -> None:
+    """H1: UtilityLedger on a fresh SQLite DB must match schema.py v3 DDL identically."""
+    from mnemocore.agent_memory import AgentMemory
+    from mnemocore.agent_memory.sqlite_store import SQLiteMemoryStore
+
+    db_path = tmp_path / "utility-first.db"
+    scope = _scope()
+
+    conn = sqlite3.connect(db_path, isolation_level=None)
+    try:
+        ledger = UtilityLedger(conn)
+        ledger.record_outcome(scope, "m1", "t1", 1.0, model_id="model-a")
+        ledger.record_outcome(scope, "m2", "t2", -1.0, model_id="model-b")
+    finally:
+        conn.close()
+
+    store = await SQLiteMemoryStore.open(db_path)
+    await store.close()
+
+    async with await AgentMemory.open(db_path, scope=scope) as mem:
+        rec = await mem.remember("Store opened cleanly after bare UtilityLedger")
+        assert rec.content.startswith("Store opened cleanly")
+
+
+def test_record_outcome_rejects_extreme_delta_and_preserves_finite_scores() -> None:
+    """M6: Extreme delta (e.g. 1e308) raises ValidationError instead of inf/nan."""
+    conn = _memory_db()
+    ledger = UtilityLedger(conn)
+    scope = _scope()
+
+    with pytest.raises(ValidationError, match="delta"):
+        ledger.record_outcome(scope, "m1", "t1", 1e308)
+    with pytest.raises(ValidationError, match="delta"):
+        ledger.record_outcome(scope, "m1", "t1", -1e308)
+
+    st = ledger.stats(scope, "m1")
+    assert math.isfinite(st.score)
+    assert st.score == pytest.approx(0.5)
+
+
+def test_global_unretire_propagates_to_per_model_baselines_without_cross_leaks() -> (
+    None
+):
+    """M8: Global unretire resets per-model baseline too while model unretire stays isolated."""
+    conn = _memory_db()
+    ledger = UtilityLedger(conn)
+    scope = _scope()
+
+    ledger.record_outcome(scope, "m1", "t1", -1.0, model_id="model-b")
+    ledger.record_outcome(scope, "m1", "t2", -1.0, model_id="model-b")
+    assert ledger.prune(scope)["retire"] == ["m1"]
+    assert ledger.hidden_for(scope, "model-b", ["m1"]) == {"m1"}
+
+    # Global unretire must clear model-b's hiding and baseline t1, t2 for model-b too.
+    ledger.unretire(scope, "m1")
+    assert ledger.hidden_for(scope, "model-b", ["m1"]) == set()
+
+    # Re-observing old t1 or just 1 new harmful task must NOT re-hide for model-b.
+    ledger.record_outcome(scope, "m1", "t1", -1.0, model_id="model-b")
+    ledger.record_outcome(scope, "m1", "t3", -1.0, model_id="model-b")
+    assert ledger.hidden_for(scope, "model-b", ["m1"]) == set()
+
+    # Second NEW harmful task re-hides for model-b.
+    ledger.record_outcome(scope, "m1", "t4", -1.0, model_id="model-b")
+    assert ledger.hidden_for(scope, "model-b", ["m1"]) == {"m1"}
+
+
+def test_export_and_import_model_decisions_roundtrip_and_legacy_fallback() -> None:
+    """P2-E/M7: Content-free model decisions preserve hiding, models_helped, and unretire."""
+    src_conn = _memory_db()
+    src = UtilityLedger(src_conn)
+    scope = _scope()
+
+    # Memory A helps modelA, harms modelB on 3 distinct tasks -> hidden only for modelB.
+    src.record_outcome(
+        scope,
+        "memA",
+        "sensitive-task-1",
+        1.0,
+        model_id="modelA",
+        verdict={"secret_note": "raw task detail must not export"},
+    )
+    for idx in range(3):
+        src.record_outcome(
+            scope,
+            "memA",
+            f"sensitive-harm-{idx}",
+            -1.0,
+            model_id="modelB",
+            verdict={"raw_error": "sensitive stderr"},
+        )
+    assert src.hidden_for(scope, "modelB", ["memA", "memB"]) == {"memA"}
+    assert src.hidden_for(scope, "modelA", ["memA", "memB"]) == set()
+
+    decisions = src.export_model_decisions(scope, ["memA", "memB"])
+    serialized = repr(decisions)
+    assert "sensitive-task-1" not in serialized
+    assert "sensitive stderr" not in serialized
+    assert len(decisions) == 2
+
+    # Import into fresh DB preserves hidden_for, models_helped, prune, unretire, and idempotency.
+    dst_conn = _memory_db()
+    dst = UtilityLedger(dst_conn)
+    applied_first = dst.import_model_decisions(scope, decisions)
+    applied_second = dst.import_model_decisions(scope, decisions)
+    assert applied_first == 2
+    assert applied_second == 0
+
+    assert dst.hidden_for(scope, "modelB", ["memA", "memB"]) == {"memA"}
+    assert dst.hidden_for(scope, "modelA", ["memA", "memB"]) == set()
+    assert dst.models_helped(scope, "memA") == ["modelA"]
+    # prune keeps memA globally active because modelA was helped.
+    assert dst.prune(scope)["retire"] == []
+
+    # Unretiring for modelB clears hiding and requires 2 NEW harmful tasks to re-hide.
+    dst.unretire(scope, "memA", model_id="modelB")
+    assert dst.hidden_for(scope, "modelB", ["memA"]) == set()
+    dst.record_outcome(scope, "memA", "new-harm-1", -1.0, model_id="modelB")
+    assert dst.hidden_for(scope, "modelB", ["memA"]) == set()
+    dst.record_outcome(scope, "memA", "new-harm-2", -1.0, model_id="modelB")
+    assert dst.hidden_for(scope, "modelB", ["memA"]) == {"memA"}
+
+    # Legacy fallback: context row with hidden=1 and zero observation rows still hides.
+    legacy_conn = _memory_db()
+    legacy = UtilityLedger(legacy_conn)
+    legacy_conn.execute(
+        "INSERT INTO memory_utility_context("
+        "memory_id, scope_key, situation_key, model_id, agent_id, "
+        "alpha, beta, helped_count, harmed_count, neutral_count, "
+        "distinct_harmful_tasks, hidden, updated_at) "
+        "VALUES ('legacyA', ?, '', 'modelB', '', 1.0, 4.0, 0, 3, 0, 3, 1, '2026-03-01T00:00:00+00:00')",
+        (scope.scope_key,),
+    )
+    assert legacy.hidden_for(scope, "modelB", ["legacyA"]) == {"legacyA"}
+    legacy.unretire(scope, "legacyA", model_id="modelB")
+    assert legacy.hidden_for(scope, "modelB", ["legacyA"]) == set()
+
+
+def test_checks_passed_zero_tests_nonzero_exit_raises_receipt_error() -> None:
+    """L: Contradictory passed + non-zero exit_code must raise ReceiptError even with test_count=0."""
+    with pytest.raises(ReceiptError, match="non-zero exit_code"):
+        verdict_from_checks(
+            [{"check_id": "unit", "status": "passed", "test_count": 0, "exit_code": 1}],
+            required=["unit"],
+        )

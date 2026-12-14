@@ -523,6 +523,10 @@ def _escape_block_content(text: str) -> str:
     return text.replace("</memory_block>", "<\\/memory_block>")
 
 
+def _escape_block_description(text: str) -> str:
+    return _escape_block_content(text).replace("-->", "--\\>")
+
+
 def render_blocks_prompt(
     blocks: Sequence[MemoryBlock],
     *,
@@ -547,7 +551,7 @@ def render_blocks_prompt(
         if mark_untrusted:
             attrs += ' trust="untrusted-stored-content"'
         desc_line = (
-            f"<!-- description: {_escape_block_content(block.description)} -->\n"
+            f"<!-- description: {_escape_block_description(block.description)} -->\n"
             if block.description
             else ""
         )

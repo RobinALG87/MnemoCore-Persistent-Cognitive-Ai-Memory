@@ -215,7 +215,77 @@ CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
 );
 """
 
-_TABLE_SCHEMA_V3_EXTENSION = """
+_UTILITY_TABLE_STATEMENTS: tuple[str, ...] = (
+    """CREATE TABLE IF NOT EXISTS memory_utility (
+    memory_id TEXT PRIMARY KEY,
+    scope_key TEXT NOT NULL,
+    alpha REAL NOT NULL DEFAULT 1.0,
+    beta REAL NOT NULL DEFAULT 1.0,
+    neutral_count INTEGER NOT NULL DEFAULT 0,
+    helped_count INTEGER NOT NULL DEFAULT 0,
+    harmed_count INTEGER NOT NULL DEFAULT 0,
+    distinct_harmful_tasks INTEGER NOT NULL DEFAULT 0,
+    retrieval_count INTEGER NOT NULL DEFAULT 0,
+    last_outcome_at TEXT,
+    retired INTEGER NOT NULL DEFAULT 0,
+    retired_reason TEXT,
+    dormant INTEGER NOT NULL DEFAULT 0,
+    unretired_at TEXT,
+    updated_at TEXT NOT NULL
+);""",
+    """CREATE TABLE IF NOT EXISTS memory_utility_context (
+    memory_id TEXT NOT NULL,
+    scope_key TEXT NOT NULL,
+    situation_key TEXT NOT NULL DEFAULT '',
+    model_id TEXT NOT NULL DEFAULT '',
+    agent_id TEXT NOT NULL DEFAULT '',
+    alpha REAL NOT NULL DEFAULT 1.0,
+    beta REAL NOT NULL DEFAULT 1.0,
+    helped_count INTEGER NOT NULL DEFAULT 0,
+    harmed_count INTEGER NOT NULL DEFAULT 0,
+    neutral_count INTEGER NOT NULL DEFAULT 0,
+    distinct_harmful_tasks INTEGER NOT NULL DEFAULT 0,
+    hidden INTEGER NOT NULL DEFAULT 0,
+    unretired_at TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(memory_id, scope_key, situation_key, model_id, agent_id)
+);""",
+    """CREATE TABLE IF NOT EXISTS memory_outcome_observations (
+    id TEXT PRIMARY KEY,
+    scope_key TEXT NOT NULL,
+    memory_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    source TEXT NOT NULL,
+    situation_key TEXT NOT NULL DEFAULT '',
+    model_id TEXT NOT NULL DEFAULT '',
+    agent_id TEXT NOT NULL DEFAULT '',
+    weight REAL NOT NULL DEFAULT 1.0,
+    verdict_json TEXT NOT NULL DEFAULT '{}',
+    idempotency_key TEXT,
+    created_at TEXT NOT NULL
+);""",
+)
+
+_UTILITY_INDEX_STATEMENTS: tuple[str, ...] = (
+    """CREATE INDEX IF NOT EXISTS ix_memory_utility_scope_retired
+    ON memory_utility(scope_key, retired);""",
+    """CREATE INDEX IF NOT EXISTS ix_memory_utility_context_scope_model
+    ON memory_utility_context(scope_key, model_id, agent_id, hidden);""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS ux_memory_outcome_scope_idempotency
+    ON memory_outcome_observations(scope_key, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;""",
+    """CREATE INDEX IF NOT EXISTS ix_memory_outcome_scope_memory_task
+    ON memory_outcome_observations(scope_key, memory_id, outcome, task_id);""",
+)
+
+UTILITY_SCHEMA_STATEMENTS: tuple[str, ...] = (
+    *_UTILITY_TABLE_STATEMENTS,
+    *_UTILITY_INDEX_STATEMENTS,
+)
+
+_TABLE_SCHEMA_V3_EXTENSION = (
+    """
 CREATE TABLE IF NOT EXISTS memory_commitments (
     memory_id TEXT PRIMARY KEY,
     scope_key TEXT NOT NULL,
@@ -238,55 +308,9 @@ CREATE TABLE IF NOT EXISTS audit_journal (
     created_at TEXT NOT NULL,
     PRIMARY KEY(scope_key, seq)
 );
-CREATE TABLE IF NOT EXISTS memory_utility (
-    memory_id TEXT PRIMARY KEY,
-    scope_key TEXT NOT NULL,
-    alpha REAL NOT NULL DEFAULT 1.0,
-    beta REAL NOT NULL DEFAULT 1.0,
-    neutral_count INTEGER NOT NULL DEFAULT 0,
-    helped_count INTEGER NOT NULL DEFAULT 0,
-    harmed_count INTEGER NOT NULL DEFAULT 0,
-    distinct_harmful_tasks INTEGER NOT NULL DEFAULT 0,
-    retrieval_count INTEGER NOT NULL DEFAULT 0,
-    last_outcome_at TEXT,
-    retired INTEGER NOT NULL DEFAULT 0,
-    retired_reason TEXT,
-    dormant INTEGER NOT NULL DEFAULT 0,
-    unretired_at TEXT,
-    updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS memory_utility_context (
-    memory_id TEXT NOT NULL,
-    scope_key TEXT NOT NULL,
-    situation_key TEXT NOT NULL DEFAULT '',
-    model_id TEXT NOT NULL DEFAULT '',
-    agent_id TEXT NOT NULL DEFAULT '',
-    alpha REAL NOT NULL DEFAULT 1.0,
-    beta REAL NOT NULL DEFAULT 1.0,
-    helped_count INTEGER NOT NULL DEFAULT 0,
-    harmed_count INTEGER NOT NULL DEFAULT 0,
-    neutral_count INTEGER NOT NULL DEFAULT 0,
-    distinct_harmful_tasks INTEGER NOT NULL DEFAULT 0,
-    hidden INTEGER NOT NULL DEFAULT 0,
-    unretired_at TEXT,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY(memory_id, scope_key, situation_key, model_id, agent_id)
-);
-CREATE TABLE IF NOT EXISTS memory_outcome_observations (
-    id TEXT PRIMARY KEY,
-    scope_key TEXT NOT NULL,
-    memory_id TEXT NOT NULL,
-    task_id TEXT NOT NULL,
-    outcome TEXT NOT NULL,
-    source TEXT NOT NULL,
-    situation_key TEXT NOT NULL DEFAULT '',
-    model_id TEXT NOT NULL DEFAULT '',
-    agent_id TEXT NOT NULL DEFAULT '',
-    weight REAL NOT NULL DEFAULT 1.0,
-    verdict_json TEXT NOT NULL DEFAULT '{}',
-    idempotency_key TEXT,
-    created_at TEXT NOT NULL
-);
+"""
+    + "\n".join(_UTILITY_TABLE_STATEMENTS)
+    + """
 CREATE TABLE IF NOT EXISTS memory_blocks (
     scope_key TEXT NOT NULL,
     label TEXT NOT NULL,
@@ -299,6 +323,7 @@ CREATE TABLE IF NOT EXISTS memory_blocks (
     PRIMARY KEY(scope_key, label)
 );
 """
+)
 
 _TABLE_SCHEMA_V3 = _TABLE_SCHEMA_V2 + "\n" + _TABLE_SCHEMA_V3_EXTENSION
 
@@ -471,16 +496,8 @@ _AUXILIARY_SCHEMA_V3_EXTENSION = "\n".join(
             ON memory_commitments(scope_key, status);
         CREATE UNIQUE INDEX IF NOT EXISTS ux_audit_journal_entry_id
             ON audit_journal(entry_id);
-        CREATE INDEX IF NOT EXISTS ix_memory_utility_scope_retired
-            ON memory_utility(scope_key, retired);
-        CREATE INDEX IF NOT EXISTS ix_memory_utility_context_scope_model
-            ON memory_utility_context(scope_key, model_id, agent_id, hidden);
-        CREATE UNIQUE INDEX IF NOT EXISTS ux_memory_outcome_scope_idempotency
-            ON memory_outcome_observations(scope_key, idempotency_key)
-            WHERE idempotency_key IS NOT NULL;
-        CREATE INDEX IF NOT EXISTS ix_memory_outcome_scope_memory_task
-            ON memory_outcome_observations(scope_key, memory_id, outcome, task_id);
         """,
+        *_UTILITY_INDEX_STATEMENTS,
         *[
             definition + ";"
             for name, definition in _GUARD_TRIGGER_SQL_V3.items()

@@ -11,7 +11,7 @@ This guide configures an **opt-in, explicit, proposal-only** memory review subag
   - `memory_maintenance_status`
   - `memory_review_next`
   - `memory_review_submit`
-- Inspects **only explicitly approved project notes** inside the configured `--tenant`, `--user`, `--agent`, and `--workspace` scope.
+- Inspects **only explicitly out-of-band approved project notes** (`--review-approved-file` or `--review-approved-ids`) inside the configured `--tenant`, `--user`, `--agent`, and `--workspace` scope. Ordinary note writes cannot self-approve via metadata.
 - Returns **evidence-backed suggestions only** (`possible_conflict`, `stale_note`, `duplicate_note`, `clarification_needed`). Source memories, utility counters, and retirement state are never modified automatically.
 
 ## Host Credentials, Token Usage, and Isolation
@@ -29,7 +29,7 @@ This guide configures an **opt-in, explicit, proposal-only** memory review subag
    .claude/agents/memory-reviewer.md
    ```
 
-3. Merge [`mcp.review.example.json`](mcp.review.example.json) into your **project-root `.mcp.json`** and adjust `--db`, `--tenant`, `--user`, and `--workspace` to match the repository's scope:
+3. Merge [`mcp.review.example.json`](mcp.review.example.json) into your **project-root `.mcp.json`**, populate `.mnemocore/review-approved-ids.txt` out-of-band with the memory IDs approved for review (newline-delimited or JSON array; omit it to default to zero approved notes), and adjust `--db`, `--tenant`, `--user`, and `--workspace` to match the repository's scope:
 
    ```json
    {
@@ -42,7 +42,8 @@ This guide configures an **opt-in, explicit, proposal-only** memory review subag
            "--user", "developer",
            "--agent", "memory-reviewer",
            "--workspace", "my-repo",
-           "--memory-review", "assisted"
+           "--memory-review", "assisted",
+           "--review-approved-file", ".mnemocore/review-approved-ids.txt"
          ]
        }
      }

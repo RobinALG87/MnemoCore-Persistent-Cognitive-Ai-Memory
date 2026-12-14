@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import math
@@ -20,7 +21,7 @@ from .blocks import (
     _validate_description,
     _write_tx,
 )
-from .canonical import canonical_sha256
+from .canonical import canonical_dumps, canonical_sha256
 from .errors import ValidationError
 from .hashchain import append_journal_entry, generate_salt, salted_commitment
 from .models import (
@@ -33,6 +34,7 @@ from .models import (
 )
 from .sqlite_codecs import _timestamp_from_storage, _timestamp_to_storage
 from .sqlite_writes import _canonical_json, _record_observation_payload
+from .utility import UtilityLedger
 
 BUNDLE_FORMAT = "mnemocore.portable/1"
 
@@ -75,10 +77,19 @@ class ImportReport:
 def _float_to_milli(value: float, field_name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise BundleError(f"{field_name} must be a finite number")
-    numeric = float(value)
+    try:
+        numeric = float(value)
+    except (OverflowError, ValueError) as error:
+        raise BundleError(f"{field_name} must be a finite number") from error
     if not math.isfinite(numeric):
         raise BundleError(f"{field_name} must be finite")
-    return int(round(numeric * 1000.0))
+    scaled = numeric * 1000.0
+    if not math.isfinite(scaled):
+        raise BundleError(f"{field_name} exceeds milli-unit numeric bounds")
+    try:
+        return int(round(scaled))
+    except (OverflowError, ValueError) as error:
+        raise BundleError(f"{field_name} exceeds milli-unit numeric bounds") from error
 
 
 def _milli_to_float(value: Any, field_name: str) -> float:
@@ -337,12 +348,14 @@ def _export_blocks(conn: sqlite3.Connection, scope_key: str) -> list[dict[str, A
 
 
 def _export_utility(
-    conn: sqlite3.Connection, scope_key: str, exported_ids: set[str]
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    conn: sqlite3.Connection, scope: MemoryScope, exported_ids: set[str]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    scope_key = scope.scope_key
     utility_rows: list[dict[str, Any]] = []
     context_rows: list[dict[str, Any]] = []
+    model_decisions: list[dict[str, Any]] = []
     if not exported_ids:
-        return utility_rows, context_rows
+        return utility_rows, context_rows, model_decisions
 
     if _table_exists(conn, "memory_utility"):
         rows = conn.execute(
@@ -422,7 +435,73 @@ def _export_utility(
                 }
             )
 
-    return utility_rows, context_rows
+    if _table_exists(conn, "memory_outcome_observations") and _table_exists(
+        conn, "memory_utility_context"
+    ):
+        model_decisions = UtilityLedger(
+            conn, ensure_schema=False
+        ).export_model_decisions(scope, sorted(exported_ids))
+
+    return utility_rows, context_rows, model_decisions
+
+
+def _normalize_signing_key(signing_key: bytes | str) -> bytes:
+    if isinstance(signing_key, str):
+        key_bytes = signing_key.encode("utf-8")
+    elif isinstance(signing_key, (bytes, bytearray)):
+        key_bytes = bytes(signing_key)
+    else:
+        raise BundleError("signing_key must be bytes or str")
+    if not key_bytes:
+        raise BundleError("signing_key must not be empty")
+    return key_bytes
+
+
+def _compute_bundle_hmac(body: Mapping[str, Any], signing_key: bytes | str) -> str:
+    key_bytes = _normalize_signing_key(signing_key)
+    canonical_body = canonical_dumps(body).encode("utf-8")
+    return hmac.new(key_bytes, canonical_body, hashlib.sha256).hexdigest()
+
+
+def _scan_exported_bundle_secrets(
+    memories: Sequence[Mapping[str, Any]],
+    decoded_metadata_by_id: Mapping[str, Mapping[str, Any]],
+    relations: Sequence[Mapping[str, Any]],
+    blocks: Sequence[Mapping[str, Any]],
+    utility: Sequence[Mapping[str, Any]],
+    utility_context: Sequence[Mapping[str, Any]],
+    model_decisions: Sequence[Mapping[str, Any]] = (),
+) -> None:
+    for idx, mem in enumerate(memories):
+        mem_id = str(mem["id"])
+        content = str(mem["content"])
+        if content:
+            _check_secret_string(content, f"export.memories[{idx}].content")
+        _scan_secrets_recursive(
+            decoded_metadata_by_id[mem_id], f"export.memories[{idx}].metadata"
+        )
+    for idx, rel in enumerate(relations):
+        rel_type = str(rel["relation_type"])
+        if rel_type:
+            _check_secret_string(rel_type, f"export.relations[{idx}].relation_type")
+    for idx, blk in enumerate(blocks):
+        for field in ("label", "value", "description"):
+            text = str(blk[field])
+            if text:
+                _check_secret_string(text, f"export.blocks[{idx}].{field}")
+    for idx, item in enumerate(utility):
+        reason = item.get("retired_reason")
+        if isinstance(reason, str) and reason:
+            _check_secret_string(reason, f"export.utility[{idx}].retired_reason")
+    for idx, item in enumerate(utility_context):
+        for field in ("situation_key", "model_id", "agent_id"):
+            text = str(item.get(field, ""))
+            if text:
+                _check_secret_string(text, f"export.utility_context[{idx}].{field}")
+    for idx, item in enumerate(model_decisions):
+        model_id = str(item.get("model_id", ""))
+        if model_id:
+            _check_secret_string(model_id, f"export.model_decisions[{idx}].model_id")
 
 
 def export_bundle(
@@ -431,12 +510,23 @@ def export_bundle(
     *,
     include_blocks: bool = True,
     include_utility: bool = True,
+    allow_secrets: bool = False,
+    signing_key: bytes | str | None = None,
 ) -> dict[str, Any]:
     """Export one scope's active memories, relations, blocks, and optional utility.
 
     Erased, forgotten, superseded, and contradicted records as well as commitment
     salts are never exported. All numeric fractional fields are encoded as
     integer milli-units so ``body_sha256`` is deterministic across platforms.
+
+    By default (``allow_secrets=False``), exported content, metadata, relations,
+    blocks, and utility text fields are scanned for secrets via
+    ``AdmissionFilter`` and rejected with :class:`BundleError` if any match.
+    Pass ``allow_secrets=True`` to opt out explicitly.
+
+    Note: ``body_sha256`` alone detects corruption only. Supply ``signing_key``
+    to attach an HMAC-SHA256 authenticity signature (``hmac_sha256``) over the
+    canonical JSON ``body`` bytes.
     """
     if not isinstance(scope, MemoryScope):
         raise BundleError("scope must be a MemoryScope instance")
@@ -445,9 +535,28 @@ def export_bundle(
     relations = _export_relations(conn, scope.scope_key, exported_ids)
     blocks = _export_blocks(conn, scope.scope_key) if include_blocks else []
     if include_utility:
-        utility, utility_context = _export_utility(conn, scope.scope_key, exported_ids)
+        utility, utility_context, model_decisions = _export_utility(
+            conn, scope, exported_ids
+        )
     else:
-        utility, utility_context = [], []
+        utility, utility_context, model_decisions = [], [], []
+
+    if not allow_secrets:
+        decoded_metadata_by_id = {
+            str(mem["id"]): _decode_value(
+                mem["metadata"], f"export.memories[{mem['id']}].metadata"
+            )
+            for mem in memories
+        }
+        _scan_exported_bundle_secrets(
+            memories,
+            decoded_metadata_by_id,
+            relations,
+            blocks,
+            utility,
+            utility_context,
+            model_decisions,
+        )
 
     body: dict[str, Any] = {
         "exported_at": _timestamp_to_storage(utc_now()),
@@ -457,21 +566,37 @@ def export_bundle(
         "blocks": blocks,
         "utility": utility,
         "utility_context": utility_context,
+        "model_decisions": model_decisions,
     }
     _assert_no_floats(body)
     try:
         digest = canonical_sha256(body)
+        signature = (
+            _compute_bundle_hmac(body, signing_key) if signing_key is not None else None
+        )
     except ValidationError as error:
         raise BundleError(f"failed to hash bundle body: {error}") from error
-    return {
+    envelope: dict[str, Any] = {
         "format": BUNDLE_FORMAT,
         "body_sha256": digest,
         "body": body,
     }
+    if signature is not None:
+        envelope["hmac_sha256"] = signature
+    return envelope
 
 
-def verify_bundle(bundle: Mapping[str, Any]) -> dict[str, Any]:
-    """Verify bundle format, float-free body invariant, and canonical SHA-256."""
+def verify_bundle(
+    bundle: Mapping[str, Any],
+    *,
+    signing_key: bytes | str | None = None,
+) -> dict[str, Any]:
+    """Verify bundle format, float-free body invariant, checksum, and optional HMAC.
+
+    Without ``signing_key``, ``body_sha256`` acts as a corruption checksum only.
+    When ``signing_key`` is supplied, ``bundle["hmac_sha256"]`` must be present
+    and match the HMAC-SHA256 of canonical ``body`` bytes.
+    """
     if not isinstance(bundle, Mapping):
         raise BundleError("bundle must be a mapping")
     fmt = bundle.get("format")
@@ -494,7 +619,7 @@ def verify_bundle(bundle: Mapping[str, Any]) -> dict[str, Any]:
     for required_list_key in ("memories", "relations", "blocks"):
         if not isinstance(body.get(required_list_key), list):
             raise BundleError(f"bundle body.{required_list_key} must be a list")
-    for optional_list_key in ("utility", "utility_context"):
+    for optional_list_key in ("utility", "utility_context", "model_decisions"):
         if optional_list_key in body and not isinstance(body[optional_list_key], list):
             raise BundleError(f"bundle body.{optional_list_key} must be a list")
     if not isinstance(body.get("scope"), Mapping):
@@ -509,6 +634,24 @@ def verify_bundle(bundle: Mapping[str, Any]) -> dict[str, Any]:
 
     if not hmac.compare_digest(recomputed, digest):
         raise BundleError("bundle body_sha256 digest mismatch (tampered or corrupt)")
+
+    if signing_key is not None:
+        actual_sig = bundle.get("hmac_sha256")
+        if (
+            not isinstance(actual_sig, str)
+            or len(actual_sig) != 64
+            or not all(ch in _HEX_CHARS for ch in actual_sig)
+        ):
+            raise BundleError(
+                "bundle hmac_sha256 signature missing or invalid "
+                "(required when signing_key is provided)"
+            )
+        try:
+            expected_sig = _compute_bundle_hmac(body, signing_key)
+        except ValidationError as error:
+            raise BundleError(f"failed to compute bundle HMAC: {error}") from error
+        if not hmac.compare_digest(actual_sig, expected_sig):
+            raise BundleError("bundle hmac_sha256 authentication failed")
 
     return dict(body)
 
@@ -849,6 +992,41 @@ def _validate_and_prepare_utility(
     return prepared_utility, prepared_context
 
 
+def _validate_and_prepare_model_decisions(
+    raw_decisions: Sequence[Any],
+) -> list[dict[str, Any]]:
+    prepared: list[dict[str, Any]] = []
+    for idx, entry in enumerate(raw_decisions):
+        loc = f"body.model_decisions[{idx}]"
+        if not isinstance(entry, Mapping):
+            raise BundleError(f"{loc} must be a mapping")
+        memory_id = _require_non_empty_str(entry.get("memory_id"), f"{loc}.memory_id")
+        model_id = _require_non_empty_str(entry.get("model_id"), f"{loc}.model_id")
+        _check_secret_string(model_id, f"{loc}.model_id")
+        prepared.append(
+            {
+                "memory_id": memory_id,
+                "model_id": model_id,
+                "helpful_tasks": _require_int(
+                    entry.get("helpful_tasks", 0), f"{loc}.helpful_tasks", minimum=0
+                ),
+                "harmful_tasks": _require_int(
+                    entry.get("harmful_tasks", 0), f"{loc}.harmful_tasks", minimum=0
+                ),
+                "baseline_harmful_tasks": _require_int(
+                    entry.get("baseline_harmful_tasks", 0),
+                    f"{loc}.baseline_harmful_tasks",
+                    minimum=0,
+                ),
+                "hidden": _require_bool(entry.get("hidden", False), f"{loc}.hidden"),
+                "unretired_at": _parse_optional_timestamp(
+                    entry.get("unretired_at"), f"{loc}.unretired_at"
+                ),
+            }
+        )
+    return prepared
+
+
 def import_bundle(
     conn: sqlite3.Connection,
     scope: MemoryScope,
@@ -856,18 +1034,39 @@ def import_bundle(
     *,
     admission_filter: AdmissionFilter | None = None,
     trust_ledger: bool = False,
+    allow_rescope: bool = False,
+    signing_key: bytes | str | None = None,
 ) -> ImportReport:
     """Verify and atomically import a portable bundle into *scope*.
 
-    Validation and secret scanning run across every memory, metadata entry,
-    relation, and block before any database write occurs. Utility rows are
-    ignored unless ``trust_ledger=True``.
+    By default (``allow_rescope=False``), ``body["scope"]`` must match *scope*
+    exactly across ``tenant_id``, ``user_id``, ``agent_id``, ``project_id``, and
+    ``session_id``; pass ``allow_rescope=True`` to intentionally re-scope
+    imported records, relations, blocks, and optional utility into *scope*.
+
+    When ``signing_key`` is supplied, ``bundle["hmac_sha256"]`` is verified
+    before import (otherwise ``body_sha256`` serves as an integrity checksum
+    only). Validation and secret scanning run across every memory, metadata
+    entry, relation, and block before any database write occurs.
+
+    Utility aggregates, context rows, and content-free per-model decisions are
+    ignored unless ``trust_ledger=True``. For legacy bundles that include
+    ``utility_context`` without ``model_decisions``, ``UtilityLedger.hidden_for``
+    falls back to ``memory_utility_context.hidden`` until new observations arrive.
     """
     if not isinstance(scope, MemoryScope):
         raise BundleError("scope must be a MemoryScope instance")
 
-    verified_body = verify_bundle(bundle)
+    verified_body = verify_bundle(bundle, signing_key=signing_key)
     verified_sha256 = str(bundle["body_sha256"])
+
+    expected_scope = _scope_payload(scope)
+    bundle_scope = dict(verified_body["scope"])
+    if not allow_rescope and bundle_scope != expected_scope:
+        raise BundleError(
+            "bundle scope does not match destination scope "
+            "(pass allow_rescope=True to re-scope into target)"
+        )
 
     prepared_memories = _validate_and_prepare_memories(
         verified_body["memories"], scope, admission_filter
@@ -881,8 +1080,11 @@ def import_bundle(
             verified_body.get("utility", []),
             verified_body.get("utility_context", []),
         )
+        prepared_decisions = _validate_and_prepare_model_decisions(
+            verified_body.get("model_decisions", [])
+        )
     else:
-        prepared_utility, prepared_context = [], []
+        prepared_utility, prepared_context, prepared_decisions = [], [], []
 
     # Pre-check cross-scope ID conflicts and target references before mutating DB.
     bundle_memory_ids = {rec.id for rec, *_ in prepared_memories}
@@ -924,7 +1126,7 @@ def import_bundle(
                     "does not exist in target scope"
                 )
 
-    for entry in (*prepared_utility, *prepared_context):
+    for entry in (*prepared_utility, *prepared_context, *prepared_decisions):
         target_id = str(entry["memory_id"])
         if target_id in bundle_memory_ids:
             continue
@@ -944,6 +1146,7 @@ def import_bundle(
     has_journal = _table_exists(conn, "audit_journal")
     has_utility = _table_exists(conn, "memory_utility")
     has_utility_context = _table_exists(conn, "memory_utility_context")
+    has_outcome_observations = _table_exists(conn, "memory_outcome_observations")
 
     now_str = _timestamp_to_storage(utc_now())
     imported = 0
@@ -1289,6 +1492,14 @@ def import_bundle(
                         item["updated_at"],
                     ),
                 )
+
+        if trust_ledger and prepared_decisions and has_outcome_observations:
+            try:
+                UtilityLedger(conn, ensure_schema=False).import_model_decisions(
+                    scope, prepared_decisions
+                )
+            except ValidationError as error:
+                raise BundleError(str(error)) from error
 
         if has_journal:
             journal_entry = append_journal_entry(

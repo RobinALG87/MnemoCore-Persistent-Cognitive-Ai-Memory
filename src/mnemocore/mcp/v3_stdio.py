@@ -577,9 +577,13 @@ def _tool_definitions(
                             },
                             "source": {
                                 "type": "string",
-                                "enum": [s.value for s in OutcomeSource],
+                                "enum": [OutcomeSource.ONLINE.value],
                                 "default": OutcomeSource.ONLINE.value,
-                                "description": "Outcome channel source.",
+                                "description": (
+                                    "Outcome channel source (online only for ordinary "
+                                    "MCP outcome reports; reserved verified channels "
+                                    "require trusted local verification)."
+                                ),
                             },
                             "situation_key": {
                                 "type": "string",
@@ -721,7 +725,11 @@ class V3StdioMCPServer:
                     "--memory-review assisted requires an explicit non-empty --workspace"
                 )
             effective_policy = (
-                ReviewPolicy(enabled=True, approved_scope=scope)
+                ReviewPolicy(
+                    enabled=True,
+                    approved_scope=scope,
+                    approved_ids=frozenset(),
+                )
                 if review_policy is None
                 else review_policy
             )
@@ -862,25 +870,18 @@ class V3StdioMCPServer:
                 or not 1 <= limit <= 100
             ):
                 raise ValueError("'limit' must be an integer between 1 and 100")
-            kind_filter = arguments.get("kind")
-            if kind_filter is not None:
-                MemoryKind(kind_filter)
-                fetch_limit = max(limit * 5, 50)
-            else:
-                fetch_limit = limit
-            hits = await self._runtime.recall(self._scope, query, limit=fetch_limit)
-            if self._model_id and hits:
-                hidden = await self._memory.hidden_for(
-                    self._model_id, [h.memory.id for h in hits]
-                )
-                if hidden:
-                    hits = tuple(h for h in hits if h.memory.id not in hidden)
-            if kind_filter is not None:
-                hits = tuple(h for h in hits if h.memory.kind.value == kind_filter)[
-                    :limit
-                ]
-            else:
-                hits = hits[:limit]
+            kind_raw = arguments.get("kind")
+            kind_filter = MemoryKind(kind_raw) if kind_raw is not None else None
+            hidden_ids: set[str] | None = None
+            if self._model_id:
+                hidden_ids = await self._memory.hidden_for(self._model_id)
+            hits = await self._runtime.recall(
+                self._scope,
+                query,
+                limit=limit,
+                hidden_memory_ids=hidden_ids,
+                kind=kind_filter,
+            )
             return {
                 "scope": serialize_scope(self._scope),
                 "trust": UNTRUSTED_CONTENT_TRUST_TAG,
@@ -959,7 +960,8 @@ class V3StdioMCPServer:
             if idempotency_key is not None and not isinstance(idempotency_key, str):
                 raise ValueError("'idempotency_key' must be a string")
             if self._admission_mode == "content":
-                assert self._admission_filter is not None
+                if self._admission_filter is None:
+                    raise RuntimeError("Admission filter is not initialized")
                 decision = self._admission_filter.evaluate_content(content)
                 if not decision.admitted:
                     raise ValueError(
@@ -1018,8 +1020,14 @@ class V3StdioMCPServer:
             delta = arguments.get("delta")
             if isinstance(delta, bool) or not isinstance(delta, (int, float)):
                 raise ValueError("'delta' must be a finite number")
-            source_raw = arguments.get("source", OutcomeSource.ONLINE.value)
-            source = OutcomeSource(source_raw)
+            if "source" in arguments:
+                source_raw = arguments.get("source")
+                if source_raw != OutcomeSource.ONLINE.value:
+                    raise ValueError(
+                        f"Disallowed outcome source {source_raw!r}: "
+                        "ordinary MCP outcome reports support 'online' only"
+                    )
+            source = OutcomeSource.ONLINE
             situation_key = arguments.get("situation_key", "")
             if not isinstance(situation_key, str):
                 raise ValueError("'situation_key' must be a string")
@@ -1238,6 +1246,24 @@ class V3StdioMCPServer:
                 if allowed_keys is not None
                 else arguments
             )
+            if tool_name == "memory_record_outcome" and "source" in arguments:
+                raw_source = arguments.get("source")
+                if raw_source != OutcomeSource.ONLINE.value:
+                    return _jsonrpc_result(
+                        req_id,
+                        {
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": (
+                                        f"Disallowed outcome source {raw_source!r}: "
+                                        "ordinary MCP outcome reports support 'online' only"
+                                    ),
+                                }
+                            ],
+                            "isError": True,
+                        },
+                    )
             try:
                 result_payload = await self.call_tool(tool_name, filtered_arguments)
             except (AgentMemoryError, ValueError, TypeError) as exc:
@@ -1365,7 +1391,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--review-approved-ids",
         default=None,
-        help="Comma-separated allowlist of approved memory IDs for assisted review.",
+        help=(
+            "Comma-separated out-of-band allowlist of approved memory IDs for "
+            "assisted review (hard upper bound)."
+        ),
+    )
+    parser.add_argument(
+        "--review-approved-file",
+        default=None,
+        help=(
+            "Path to a UTF-8 newline-delimited or JSON file of out-of-band approved "
+            "memory IDs for assisted review (hard upper bound)."
+        ),
     )
     parser.add_argument(
         "--review-max-notes",
@@ -1406,6 +1443,48 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _load_approved_ids_from_file(path: str | Path) -> list[str]:
+    """Load out-of-band approved memory IDs from newline or JSON text."""
+    file_path = Path(path)
+    if not file_path.is_file():
+        raise ValueError(
+            f"--review-approved-file does not exist or is not a file: {file_path}"
+        )
+    raw_text = file_path.read_text(encoding="utf-8").lstrip("\ufeff").strip()
+    if not raw_text:
+        return []
+    if raw_text.startswith(("[", "{")):
+        try:
+            parsed = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"Invalid JSON in --review-approved-file {file_path}: {exc}"
+            ) from exc
+        if isinstance(parsed, dict):
+            if "approved_ids" not in parsed:
+                raise ValueError(
+                    f"--review-approved-file JSON object {file_path} must contain 'approved_ids'"
+                )
+            parsed = parsed["approved_ids"]
+        if not isinstance(parsed, list):
+            raise ValueError(
+                f"--review-approved-file JSON {file_path} must be a list of non-blank ID strings"
+            )
+        ids: list[str] = []
+        for entry in parsed:
+            if not isinstance(entry, str) or not entry.strip():
+                raise ValueError(
+                    f"--review-approved-file JSON {file_path} must contain non-blank strings"
+                )
+            ids.append(entry.strip())
+        return ids
+    return [
+        line.strip()
+        for line in raw_text.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+
+
 async def _run_server(
     args: argparse.Namespace, reader: BinaryIO, writer: BinaryIO
 ) -> int:
@@ -1421,15 +1500,15 @@ async def _run_server(
             raise ValueError(
                 "--memory-review assisted requires an explicit non-empty --workspace"
             )
-        raw_ids = (
-            [
+        raw_ids: list[str] = []
+        if args.review_approved_ids:
+            raw_ids.extend(
                 part.strip()
                 for part in args.review_approved_ids.split(",")
                 if part.strip()
-            ]
-            if args.review_approved_ids
-            else []
-        )
+            )
+        if args.review_approved_file:
+            raw_ids.extend(_load_approved_ids_from_file(args.review_approved_file))
         budget = ReviewBudget(
             max_notes=args.review_max_notes,
             max_input_tokens=args.review_max_input_tokens,

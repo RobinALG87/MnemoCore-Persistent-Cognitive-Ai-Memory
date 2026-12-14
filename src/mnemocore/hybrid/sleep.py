@@ -373,20 +373,24 @@ def run_sleep_cycle(
     prune_policy: Any | None = None,
     on_observation: Callable[[CounterfactualObservation], Any] | None = None,
     prior_observations: Iterable[CounterfactualObservation] = (),
+    max_promotion_candidates: int = 32,
 ) -> SleepReport:
     """Evaluate candidate memories over deterministic tasks via 3 counterfactual probes.
 
     Probes per ``task``:
     - ``leave_one_out`` for every ``m`` in baseline ``C``: ``run(C) - run(C \\ {m})``.
     - ``add_one`` for every ``m`` in ``pool \\ C``: ``run([m, *C]) - run(C)``.
-    - ``promotion`` for every ``m`` in ``pool``:
-      ``run([m, *(pool \\ {m})]) - run(pool \\ {m})``.
+    - ``promotion`` for every ``m`` in the bounded promotion pool (capped at
+      ``max_promotion_candidates`` top-ranked records when ``len(pool)`` exceeds
+      the cap): ``run([m, *(promo_pool \\ {m})]) - run(promo_pool \\ {m})``.
 
     All ``runner`` invocations are deduplicated by ``(task_id, tuple(r.id for r in ctx))``
     within each cycle, and ``total_replays`` reports the exact count of ``runner`` calls.
     """
     if not _is_real_int(context_size) or context_size < 1:
         raise ValueError("context_size must be a positive integer")
+    if not _is_real_int(max_promotion_candidates) or max_promotion_candidates < 1:
+        raise ValueError("max_promotion_candidates must be a positive integer")
     if not isinstance(model_id, str):
         raise TypeError("model_id must be a string")
     if not isinstance(agent_id, str):
@@ -498,9 +502,19 @@ def run_sleep_cycle(
                 added_res.pass_rate - baseline_rate,
             )
 
-        # 3. Promotion probe across the full pool: [m, *(pool \ {m})] vs (pool \ {m}).
-        for candidate in unique_pool:
-            others = [rec for rec in unique_pool if rec.id != candidate.id]
+        # 3. Promotion probe across the bounded promotion pool:
+        # [m, *(promo_pool \ {m})] vs (promo_pool \ {m}).
+        if len(unique_pool) <= max_promotion_candidates:
+            promo_pool: Sequence[MemoryRecord] = unique_pool
+        else:
+            promo_pool = select_task_context(
+                task,
+                unique_pool,
+                context_size=max_promotion_candidates,
+                pool_vectors=pool_vectors,
+            )
+        for candidate in promo_pool:
+            others = [rec for rec in promo_pool if rec.id != candidate.id]
             promoted_ctx = (candidate, *others)
             promoted_res = evaluate_slice(task, promoted_ctx)
             others_res = evaluate_slice(task, others)

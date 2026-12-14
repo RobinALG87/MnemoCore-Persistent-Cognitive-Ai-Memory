@@ -25,7 +25,7 @@ To keep assisted memory review strictly bounded:
    .codex/agents/memory-reviewer.toml
    ```
 
-2. Add the dedicated read-only review server to your project `.codex/config.toml` (without `--allow-write` or `--allow-export`):
+2. Populate `.mnemocore/review-approved-ids.txt` out-of-band with the memory IDs approved for review (newline-delimited or JSON array; without `--review-approved-file` or `--review-approved-ids`, zero notes are eligible because ordinary note metadata cannot self-approve), and add the dedicated read-only review server to your project `.codex/config.toml` (without `--allow-write` or `--allow-export`):
 
    ```toml
    [mcp_servers.mnemocore_review]
@@ -37,6 +37,7 @@ To keep assisted memory review strictly bounded:
      "--agent", "memory-reviewer",
      "--workspace", "my-repo",
      "--memory-review", "assisted",
+     "--review-approved-file", ".mnemocore/review-approved-ids.txt",
    ]
    ```
 

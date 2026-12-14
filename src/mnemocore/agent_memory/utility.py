@@ -24,77 +24,15 @@ from typing import Any
 from .checks import CheckVerdict
 from .errors import MemoryNotFoundError, ValidationError
 from .models import MemoryScope, utc_now
+from .schema import UTILITY_SCHEMA_STATEMENTS
 
 ONLINE_RANK_WEIGHT: float = 0.0
 POOL_K: float = 2.0
+MAX_OUTCOME_DELTA: float = 100.0
 
 _UNRETIRE_OUTCOME = "unretired"
 _UNRETIRE_SOURCE = "unretire"
 _RANKING_SOURCES = ("counterfactual", "verified_check")
-
-_UTILITY_SCHEMA_SQL = (
-    """
-    CREATE TABLE IF NOT EXISTS memory_utility (
-        memory_id TEXT PRIMARY KEY,
-        scope_key TEXT NOT NULL,
-        alpha REAL NOT NULL DEFAULT 1.0,
-        beta REAL NOT NULL DEFAULT 1.0,
-        neutral_count INTEGER NOT NULL DEFAULT 0,
-        helped_count INTEGER NOT NULL DEFAULT 0,
-        harmed_count INTEGER NOT NULL DEFAULT 0,
-        distinct_harmful_tasks INTEGER NOT NULL DEFAULT 0,
-        retrieval_count INTEGER NOT NULL DEFAULT 0,
-        last_outcome_at TEXT,
-        retired INTEGER NOT NULL DEFAULT 0,
-        retired_reason TEXT,
-        updated_at TEXT NOT NULL
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS memory_utility_context (
-        memory_id TEXT NOT NULL,
-        scope_key TEXT NOT NULL,
-        situation_key TEXT NOT NULL DEFAULT '',
-        model_id TEXT NOT NULL DEFAULT '',
-        agent_id TEXT NOT NULL DEFAULT '',
-        alpha REAL NOT NULL DEFAULT 1.0,
-        beta REAL NOT NULL DEFAULT 1.0,
-        helped_count INTEGER NOT NULL DEFAULT 0,
-        harmed_count INTEGER NOT NULL DEFAULT 0,
-        neutral_count INTEGER NOT NULL DEFAULT 0,
-        distinct_harmful_tasks INTEGER NOT NULL DEFAULT 0,
-        hidden INTEGER NOT NULL DEFAULT 0,
-        updated_at TEXT NOT NULL,
-        PRIMARY KEY (memory_id, scope_key, situation_key, model_id, agent_id)
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS memory_outcome_observations (
-        id TEXT PRIMARY KEY,
-        scope_key TEXT NOT NULL,
-        memory_id TEXT NOT NULL,
-        task_id TEXT NOT NULL,
-        outcome TEXT NOT NULL,
-        source TEXT NOT NULL,
-        situation_key TEXT NOT NULL DEFAULT '',
-        model_id TEXT NOT NULL DEFAULT '',
-        agent_id TEXT NOT NULL DEFAULT '',
-        weight REAL NOT NULL DEFAULT 1.0,
-        verdict_json TEXT NOT NULL DEFAULT '{}',
-        idempotency_key TEXT,
-        created_at TEXT NOT NULL
-    )
-    """,
-    """
-    CREATE UNIQUE INDEX IF NOT EXISTS ux_memory_outcome_observations_scope_idem
-        ON memory_outcome_observations(scope_key, idempotency_key)
-        WHERE idempotency_key IS NOT NULL
-    """,
-    """
-    CREATE INDEX IF NOT EXISTS ix_memory_outcome_observations_scope_mem_task
-        ON memory_outcome_observations(scope_key, memory_id, outcome, task_id)
-    """,
-)
 
 
 class OutcomeSource(str, Enum):
@@ -265,7 +203,7 @@ class ContextualUtilityScore:
 
 def ensure_utility_tables(conn: sqlite3.Connection) -> None:
     """Create the v3 utility tables and indexes if they do not already exist."""
-    for statement in _UTILITY_SCHEMA_SQL:
+    for statement in UTILITY_SCHEMA_STATEMENTS:
         conn.execute(statement)
 
 
@@ -317,24 +255,32 @@ class UtilityLedger:
         scope_key: str,
         memory_id: str,
         model_id: str,
-    ) -> frozenset[str]:
-        row = self._conn.execute(
-            "SELECT verdict_json FROM memory_outcome_observations "
-            "WHERE scope_key = ? AND memory_id = ? AND model_id = ? "
-            "AND outcome = ? AND source = ? "
-            "ORDER BY created_at DESC, rowid DESC LIMIT 1",
-            (scope_key, memory_id, model_id, _UNRETIRE_OUTCOME, _UNRETIRE_SOURCE),
-        ).fetchone()
-        if row is None:
-            return frozenset()
-        try:
-            payload = json.loads(row[0])
-        except (TypeError, ValueError):
-            return frozenset()
-        raw_tasks = payload.get("baseline_tasks") if isinstance(payload, dict) else None
-        if not isinstance(raw_tasks, list):
-            return frozenset()
-        return frozenset(str(task_id) for task_id in raw_tasks)
+    ) -> tuple[frozenset[str], bool]:
+        """Return union of pre-unretire tasks from global and model baselines."""
+        target_models = ("",) if not model_id else ("", model_id)
+        baseline_tasks: set[str] = set()
+        has_baseline = False
+        for target in target_models:
+            row = self._conn.execute(
+                "SELECT verdict_json FROM memory_outcome_observations "
+                "WHERE scope_key = ? AND memory_id = ? AND model_id = ? "
+                "AND outcome = ? AND source = ? "
+                "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (scope_key, memory_id, target, _UNRETIRE_OUTCOME, _UNRETIRE_SOURCE),
+            ).fetchone()
+            if row is None:
+                continue
+            has_baseline = True
+            try:
+                payload = json.loads(row[0])
+            except (TypeError, ValueError):
+                continue
+            raw_tasks = (
+                payload.get("baseline_tasks") if isinstance(payload, dict) else None
+            )
+            if isinstance(raw_tasks, list):
+                baseline_tasks.update(str(task_id) for task_id in raw_tasks)
+        return frozenset(baseline_tasks), has_baseline
 
     def _task_observation_summary(
         self,
@@ -351,22 +297,8 @@ class UtilityLedger:
         same task never inflate both counters.
         """
         target_model = "" if model_id is None else _normalize_key(model_id)
-        baseline_tasks = self._latest_unretire_baseline(
+        baseline_tasks, has_baseline = self._latest_unretire_baseline(
             scope_key, memory_id, target_model
-        )
-        has_baseline = bool(
-            self._conn.execute(
-                "SELECT 1 FROM memory_outcome_observations "
-                "WHERE scope_key = ? AND memory_id = ? AND model_id = ? "
-                "AND outcome = ? AND source = ? LIMIT 1",
-                (
-                    scope_key,
-                    memory_id,
-                    target_model,
-                    _UNRETIRE_OUTCOME,
-                    _UNRETIRE_SOURCE,
-                ),
-            ).fetchone()
         )
         if model_id is None:
             rows = self._conn.execute(
@@ -477,6 +409,10 @@ class UtilityLedger:
         mid = _validate_non_blank(memory_id, "memory_id")
         tid = _validate_non_blank(task_id, "task_id")
         delta_val = _validate_finite_float(delta, "delta")
+        if abs(delta_val) > MAX_OUTCOME_DELTA:
+            raise ValidationError(
+                f"delta magnitude must not exceed {MAX_OUTCOME_DELTA}"
+            )
         if not isinstance(source, OutcomeSource):
             raise ValidationError("source must be an OutcomeSource")
         sit = _normalize_key(situation_key)
@@ -876,8 +812,18 @@ class UtilityLedger:
             h, u, new_harmful, has_rows = self._task_observation_summary(
                 scope_key, mid, model_id=mod
             )
-            if has_rows and active_policy.retire_on_observations(h, u, new_harmful):
-                hidden.add(mid)
+            if has_rows:
+                if active_policy.retire_on_observations(h, u, new_harmful):
+                    hidden.add(mid)
+            else:
+                ctx_row = self._conn.execute(
+                    "SELECT hidden FROM memory_utility_context "
+                    "WHERE scope_key = ? AND memory_id = ? "
+                    "AND situation_key = '' AND model_id = ? AND agent_id = ''",
+                    (scope_key, mid, mod),
+                ).fetchone()
+                if ctx_row is not None and bool(ctx_row[0]):
+                    hidden.add(mid)
         return hidden
 
     def retired_ids(
@@ -1092,9 +1038,16 @@ class UtilityLedger:
                 self._conn.execute(
                     "UPDATE memory_utility "
                     "SET retired = 0, retired_reason = NULL, "
-                    "distinct_harmful_tasks = 0, updated_at = ? "
+                    "distinct_harmful_tasks = 0, unretired_at = ?, updated_at = ? "
                     "WHERE scope_key = ? AND memory_id = ?",
-                    (now, scope_key, mid),
+                    (now, now, scope_key, mid),
+                )
+                self._conn.execute(
+                    "UPDATE memory_utility_context "
+                    "SET hidden = 0, distinct_harmful_tasks = 0, "
+                    "unretired_at = ?, updated_at = ? "
+                    "WHERE scope_key = ? AND memory_id = ?",
+                    (now, now, scope_key, mid),
                 )
             else:
                 ctx_row = self._conn.execute(
@@ -1147,14 +1100,291 @@ class UtilityLedger:
                 )
                 self._conn.execute(
                     "UPDATE memory_utility_context "
-                    "SET hidden = 0, distinct_harmful_tasks = 0, updated_at = ? "
+                    "SET hidden = 0, distinct_harmful_tasks = 0, "
+                    "unretired_at = ?, updated_at = ? "
                     "WHERE scope_key = ? AND memory_id = ? "
                     "AND situation_key = '' AND model_id = ? AND agent_id = ''",
-                    (now, scope_key, mid, mod),
+                    (now, now, scope_key, mid, mod),
                 )
+
+    def export_model_decisions(
+        self,
+        scope: MemoryScope,
+        memory_ids: Sequence[str] | None = None,
+        *,
+        policy: PrunePolicy | None = None,
+    ) -> list[dict[str, Any]]:
+        """Export content-free per-``(memory_id, model_id)`` decision summaries.
+
+        Omits raw task content, raw ``task_id`` values, and ``verdict_json`` so
+        portable bundles preserve per-model hiding and unretire baselines without
+        leaking task history.
+        """
+        scope_key = self._scope_key(scope)
+        active_policy = PrunePolicy() if policy is None else policy
+        filter_ids: set[str] | None = None
+        if memory_ids is not None:
+            filter_ids = {_validate_non_blank(m, "memory_id") for m in memory_ids}
+            if not filter_ids:
+                return []
+
+        obs_pairs = self._conn.execute(
+            "SELECT DISTINCT memory_id, model_id FROM memory_outcome_observations "
+            "WHERE scope_key = ? AND model_id != '' AND source IN (?, ?)",
+            (scope_key, _RANKING_SOURCES[0], _RANKING_SOURCES[1]),
+        ).fetchall()
+        ctx_pairs = self._conn.execute(
+            "SELECT memory_id, model_id, hidden, unretired_at "
+            "FROM memory_utility_context "
+            "WHERE scope_key = ? AND model_id != '' "
+            "AND situation_key = '' AND agent_id = ''",
+            (scope_key,),
+        ).fetchall()
+
+        ctx_meta: dict[tuple[str, str], tuple[bool, str | None]] = {}
+        pairs: set[tuple[str, str]] = set()
+        for raw_mid, raw_mod in obs_pairs:
+            mid, mod = str(raw_mid), str(raw_mod)
+            if filter_ids is None or mid in filter_ids:
+                pairs.add((mid, mod))
+        for raw_mid, raw_mod, raw_hidden, raw_unretired in ctx_pairs:
+            mid, mod = str(raw_mid), str(raw_mod)
+            if filter_ids is None or mid in filter_ids:
+                pairs.add((mid, mod))
+                ctx_meta[(mid, mod)] = (
+                    bool(raw_hidden),
+                    None if raw_unretired is None else str(raw_unretired),
+                )
+
+        decisions: list[dict[str, Any]] = []
+        for mid, mod in sorted(pairs):
+            h, u, new_harmful, has_rows = self._task_observation_summary(
+                scope_key, mid, model_id=mod
+            )
+            ctx_hidden, unretired_at = ctx_meta.get((mid, mod), (False, None))
+            is_hidden = (
+                active_policy.retire_on_observations(h, u, new_harmful)
+                if has_rows
+                else ctx_hidden
+            )
+            decisions.append(
+                {
+                    "memory_id": mid,
+                    "model_id": mod,
+                    "helpful_tasks": h,
+                    "harmful_tasks": u,
+                    "baseline_harmful_tasks": max(0, u - new_harmful),
+                    "hidden": bool(is_hidden),
+                    "unretired_at": unretired_at,
+                }
+            )
+        return decisions
+
+    def import_model_decisions(
+        self,
+        scope: MemoryScope,
+        decisions: Sequence[Mapping[str, Any]],
+    ) -> int:
+        """Import content-free per-model decision summaries idempotently.
+
+        Synthesizes deterministic ``imported:...`` counterfactual observations
+        (empty ``verdict_json``) and updates ``memory_utility_context`` inside
+        ``BEGIN IMMEDIATE`` so ``hidden_for()``, ``models_helped()``,
+        ``prune()``, ``unretire()``, and subsequent feedback match the source
+        ledger. Repeated calls with the same decisions are idempotent.
+        """
+        scope_key = self._scope_key(scope)
+        if not decisions:
+            return 0
+
+        validated: list[tuple[str, str, int, int, int, bool, str | None]] = []
+        for entry in decisions:
+            if not isinstance(entry, Mapping):
+                raise ValidationError("each model decision entry must be a mapping")
+            mid = _validate_non_blank(entry.get("memory_id"), "memory_id")
+            mod = _validate_non_blank(entry.get("model_id"), "model_id")
+            helpful = entry.get("helpful_tasks", 0)
+            harmful = entry.get("harmful_tasks", 0)
+            baseline = entry.get("baseline_harmful_tasks", 0)
+            hidden = entry.get("hidden", False)
+            unretired_at = entry.get("unretired_at")
+            for count_name, count_val in (
+                ("helpful_tasks", helpful),
+                ("harmful_tasks", harmful),
+                ("baseline_harmful_tasks", baseline),
+            ):
+                if (
+                    isinstance(count_val, bool)
+                    or not isinstance(count_val, int)
+                    or count_val < 0
+                ):
+                    raise ValidationError(
+                        f"{count_name} must be a non-negative integer"
+                    )
+            if baseline > harmful:
+                raise ValidationError(
+                    "baseline_harmful_tasks cannot exceed harmful_tasks"
+                )
+            if not isinstance(hidden, bool):
+                raise ValidationError("hidden must be a boolean")
+            if unretired_at is not None and (
+                not isinstance(unretired_at, str) or not unretired_at.strip()
+            ):
+                raise ValidationError("unretired_at must be a non-empty string or None")
+            validated.append(
+                (mid, mod, helpful, harmful, baseline, hidden, unretired_at)
+            )
+
+        now = _utc_iso()
+        applied = 0
+        with self._write_tx():
+            for mid, mod, helpful, harmful, baseline, hidden, unretired_at in validated:
+                owner_row = self._conn.execute(
+                    "SELECT scope_key FROM memory_utility WHERE memory_id = ?",
+                    (mid,),
+                ).fetchone()
+                if owner_row is not None and str(owner_row[0]) != scope_key:
+                    raise ValidationError(
+                        f"memory {mid!r} belongs to a different scope"
+                    )
+
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO memory_utility("
+                    "memory_id, scope_key, alpha, beta, neutral_count, helped_count, "
+                    "harmed_count, distinct_harmful_tasks, retrieval_count, "
+                    "last_outcome_at, retired, retired_reason, dormant, "
+                    "unretired_at, updated_at) "
+                    "VALUES (?, ?, 1.0, 1.0, 0, 0, 0, 0, 0, NULL, 0, NULL, 0, NULL, ?)",
+                    (mid, scope_key, now),
+                )
+
+                entry_changed = False
+                for idx in range(helpful):
+                    idem = f"imported_decision:{mid}:{mod}:help:{idx}"
+                    exists = self._conn.execute(
+                        "SELECT 1 FROM memory_outcome_observations "
+                        "WHERE scope_key = ? AND idempotency_key = ? LIMIT 1",
+                        (scope_key, idem),
+                    ).fetchone()
+                    if exists is None:
+                        self._conn.execute(
+                            "INSERT INTO memory_outcome_observations("
+                            "id, scope_key, memory_id, task_id, outcome, source, "
+                            "situation_key, model_id, agent_id, weight, verdict_json, "
+                            "idempotency_key, created_at) "
+                            "VALUES (?, ?, ?, ?, 'helped', ?, '', ?, '', 1.0, '{}', ?, ?)",
+                            (
+                                uuid.uuid4().hex,
+                                scope_key,
+                                mid,
+                                f"imported:{mid}:{mod}:help:{idx}",
+                                OutcomeSource.COUNTERFACTUAL.value,
+                                mod,
+                                idem,
+                                now,
+                            ),
+                        )
+                        entry_changed = True
+
+                for idx in range(harmful):
+                    idem = f"imported_decision:{mid}:{mod}:harm:{idx}"
+                    exists = self._conn.execute(
+                        "SELECT 1 FROM memory_outcome_observations "
+                        "WHERE scope_key = ? AND idempotency_key = ? LIMIT 1",
+                        (scope_key, idem),
+                    ).fetchone()
+                    if exists is None:
+                        self._conn.execute(
+                            "INSERT INTO memory_outcome_observations("
+                            "id, scope_key, memory_id, task_id, outcome, source, "
+                            "situation_key, model_id, agent_id, weight, verdict_json, "
+                            "idempotency_key, created_at) "
+                            "VALUES (?, ?, ?, ?, 'harmed', ?, '', ?, '', 1.0, '{}', ?, ?)",
+                            (
+                                uuid.uuid4().hex,
+                                scope_key,
+                                mid,
+                                f"imported:{mid}:{mod}:harm:{idx}",
+                                OutcomeSource.COUNTERFACTUAL.value,
+                                mod,
+                                idem,
+                                now,
+                            ),
+                        )
+                        entry_changed = True
+
+                if baseline > 0 or unretired_at is not None:
+                    idem = f"imported_decision:{mid}:{mod}:unretire:{baseline}"
+                    exists = self._conn.execute(
+                        "SELECT 1 FROM memory_outcome_observations "
+                        "WHERE scope_key = ? AND idempotency_key = ? LIMIT 1",
+                        (scope_key, idem),
+                    ).fetchone()
+                    if exists is None:
+                        baseline_list = [
+                            f"imported:{mid}:{mod}:harm:{idx}"
+                            for idx in range(baseline)
+                        ]
+                        self._conn.execute(
+                            "INSERT INTO memory_outcome_observations("
+                            "id, scope_key, memory_id, task_id, outcome, source, "
+                            "situation_key, model_id, agent_id, weight, verdict_json, "
+                            "idempotency_key, created_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?, '', ?, '', 0.0, ?, ?, ?)",
+                            (
+                                uuid.uuid4().hex,
+                                scope_key,
+                                mid,
+                                f"imported:{mid}:{mod}:unretire:{baseline}",
+                                _UNRETIRE_OUTCOME,
+                                _UNRETIRE_SOURCE,
+                                mod,
+                                json.dumps(
+                                    {"baseline_tasks": baseline_list, "model_id": mod},
+                                    sort_keys=True,
+                                    separators=(",", ":"),
+                                ),
+                                idem,
+                                unretired_at if unretired_at is not None else now,
+                            ),
+                        )
+                        entry_changed = True
+
+                remaining_harmful = harmful - baseline
+                self._conn.execute(
+                    "INSERT INTO memory_utility_context("
+                    "memory_id, scope_key, situation_key, model_id, agent_id, "
+                    "alpha, beta, helped_count, harmed_count, neutral_count, "
+                    "distinct_harmful_tasks, hidden, unretired_at, updated_at) "
+                    "VALUES (?, ?, '', ?, '', ?, ?, ?, ?, 0, ?, ?, ?, ?) "
+                    "ON CONFLICT(memory_id, scope_key, situation_key, model_id, agent_id) "
+                    "DO UPDATE SET "
+                    "distinct_harmful_tasks = excluded.distinct_harmful_tasks, "
+                    "hidden = excluded.hidden, "
+                    "unretired_at = COALESCE(excluded.unretired_at, memory_utility_context.unretired_at), "
+                    "updated_at = excluded.updated_at",
+                    (
+                        mid,
+                        scope_key,
+                        mod,
+                        1.0 + float(helpful),
+                        1.0 + float(harmful),
+                        helpful,
+                        harmful,
+                        remaining_harmful,
+                        int(hidden),
+                        unretired_at,
+                        now,
+                    ),
+                )
+                if entry_changed:
+                    applied += 1
+
+        return applied
 
 
 __all__ = [
+    "MAX_OUTCOME_DELTA",
     "ONLINE_RANK_WEIGHT",
     "POOL_K",
     "ContextualUtilityScore",

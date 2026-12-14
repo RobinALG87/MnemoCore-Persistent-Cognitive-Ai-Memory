@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import builtins
+import inspect
 import threading
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from pathlib import Path
@@ -26,7 +27,7 @@ from .models import (
     MemoryStatus,
     RecallResult,
 )
-from .sqlite_store import SQLiteMemoryStore
+from .sqlite_store import SQLiteMemoryStore, _with_conn
 from .store import MemoryStore, MemoryWrite
 from .utility import OutcomeSource, PrunePolicy, UtilityStats
 
@@ -380,16 +381,47 @@ class AgentMemory:
         *,
         include_blocks: bool = True,
         include_utility: bool = True,
+        allow_secrets: bool = False,
+        signing_key: bytes | str | None = None,
     ) -> dict[str, Any]:
         operation = self._require_store_method(
             "export_bundle", "portable bundle export"
         )
-        result: dict[str, Any] = await operation(
-            self._scope,
-            include_blocks=include_blocks,
-            include_utility=include_utility,
+        if not allow_secrets and signing_key is None:
+            result: dict[str, Any] = await operation(
+                self._scope,
+                include_blocks=include_blocks,
+                include_utility=include_utility,
+            )
+            return result
+        params = inspect.signature(operation).parameters
+        if "allow_secrets" in params and "signing_key" in params:
+            result = await operation(
+                self._scope,
+                include_blocks=include_blocks,
+                include_utility=include_utility,
+                allow_secrets=allow_secrets,
+                signing_key=signing_key,
+            )
+            return result
+        if isinstance(self._store, SQLiteMemoryStore):
+            from .portable import export_bundle as _export_bundle
+
+            result = await self._store._run(
+                _with_conn,
+                lambda conn: _export_bundle(
+                    conn,
+                    self._scope,
+                    include_blocks=include_blocks,
+                    include_utility=include_utility,
+                    allow_secrets=allow_secrets,
+                    signing_key=signing_key,
+                ),
+            )
+            return result
+        raise StorageError(
+            "Configured store does not support allow_secrets or signing_key on export_bundle"
         )
-        return result
 
     async def import_bundle(
         self,
@@ -397,17 +429,50 @@ class AgentMemory:
         *,
         admission_filter: AdmissionFilter | None = None,
         trust_ledger: bool = False,
+        allow_rescope: bool = False,
+        signing_key: bytes | str | None = None,
     ) -> ImportReport:
         operation = self._require_store_method(
             "import_bundle", "portable bundle import"
         )
-        result: ImportReport = await operation(
-            self._scope,
-            bundle,
-            admission_filter=admission_filter,
-            trust_ledger=trust_ledger,
+        if not allow_rescope and signing_key is None:
+            result: ImportReport = await operation(
+                self._scope,
+                bundle,
+                admission_filter=admission_filter,
+                trust_ledger=trust_ledger,
+            )
+            return result
+        params = inspect.signature(operation).parameters
+        if "allow_rescope" in params and "signing_key" in params:
+            result = await operation(
+                self._scope,
+                bundle,
+                admission_filter=admission_filter,
+                trust_ledger=trust_ledger,
+                allow_rescope=allow_rescope,
+                signing_key=signing_key,
+            )
+            return result
+        if isinstance(self._store, SQLiteMemoryStore):
+            from .portable import import_bundle as _import_bundle
+
+            result = await self._store._run(
+                _with_conn,
+                lambda conn: _import_bundle(
+                    conn,
+                    self._scope,
+                    bundle,
+                    admission_filter=admission_filter,
+                    trust_ledger=trust_ledger,
+                    allow_rescope=allow_rescope,
+                    signing_key=signing_key,
+                ),
+            )
+            return result
+        raise StorageError(
+            "Configured store does not support allow_rescope or signing_key on import_bundle"
         )
-        return result
 
     async def record_outcome(
         self,
@@ -789,11 +854,15 @@ class SyncAgentMemory:
         *,
         include_blocks: bool = True,
         include_utility: bool = True,
+        allow_secrets: bool = False,
+        signing_key: bytes | str | None = None,
     ) -> dict[str, Any]:
         return self._run(
             lambda: self._client.export_bundle(
                 include_blocks=include_blocks,
                 include_utility=include_utility,
+                allow_secrets=allow_secrets,
+                signing_key=signing_key,
             )
         )
 
@@ -803,12 +872,16 @@ class SyncAgentMemory:
         *,
         admission_filter: AdmissionFilter | None = None,
         trust_ledger: bool = False,
+        allow_rescope: bool = False,
+        signing_key: bytes | str | None = None,
     ) -> ImportReport:
         return self._run(
             lambda: self._client.import_bundle(
                 bundle,
                 admission_filter=admission_filter,
                 trust_ledger=trust_ledger,
+                allow_rescope=allow_rescope,
+                signing_key=signing_key,
             )
         )
 

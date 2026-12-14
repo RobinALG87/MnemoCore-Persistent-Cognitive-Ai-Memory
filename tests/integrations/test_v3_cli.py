@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import stat
 from pathlib import Path
+
+import pytest
 
 from mnemocore.cli.v3_cli import main
 
@@ -399,3 +403,152 @@ def test_cli_verify_manifest_blocks_export_import(tmp_path: Path) -> None:
     rep = json.loads(out_import.getvalue())
     assert rep["imported"] == 1
     assert rep["blocks_imported"] == 1
+
+
+def test_cli_export_import_signing_rescope_and_secret_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+
+    src_db = tmp_path / "cli_sec_src.db"
+    dst_db = tmp_path / "cli_sec_dst.db"
+    rescope_db = tmp_path / "cli_rescope_dst.db"
+    bundle_file = tmp_path / "signed_bundle.json"
+
+    secret_token = "sk-" + "proj-" + ("AbCdEfGh1234567890" * 2)
+
+    assert (
+        main(
+            [
+                "--db",
+                str(src_db),
+                "--workspace",
+                "proj-a",
+                "remember",
+                f"Accidental secret {secret_token}",
+            ],
+            stdout=io.StringIO(),
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+
+    # Default export blocks secrets (M1).
+    err_secret = io.StringIO()
+    assert (
+        main(
+            [
+                "--db",
+                str(src_db),
+                "--workspace",
+                "proj-a",
+                "export",
+                "--output",
+                str(bundle_file),
+            ],
+            stdout=io.StringIO(),
+            stderr=err_secret,
+        )
+        == 1
+    )
+    assert not bundle_file.exists()
+
+    # Clean signed export in proj-a.
+    clean_db = tmp_path / "cli_clean_src.db"
+    assert (
+        main(
+            [
+                "--db",
+                str(clean_db),
+                "--workspace",
+                "proj-a",
+                "remember",
+                "Clean signed architectural note.",
+            ],
+            stdout=io.StringIO(),
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    monkeypatch.setenv("MNEMOCORE_TEST_HMAC_KEY", "cli-test-signing-key")
+    assert (
+        main(
+            [
+                "--db",
+                str(clean_db),
+                "--workspace",
+                "proj-a",
+                "--json",
+                "export",
+                "--output",
+                str(bundle_file),
+                "--signing-key-env",
+                "MNEMOCORE_TEST_HMAC_KEY",
+            ],
+            stdout=io.StringIO(),
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    assert bundle_file.exists()
+    if os.name != "nt":
+        assert stat.S_IMODE(bundle_file.stat().st_mode) == 0o600
+
+    # Wrong signing key fails (M3).
+    monkeypatch.setenv("MNEMOCORE_BAD_HMAC_KEY", "wrong-key")
+    assert (
+        main(
+            [
+                "--db",
+                str(dst_db),
+                "--workspace",
+                "proj-a",
+                "import",
+                str(bundle_file),
+                "--signing-key-env",
+                "MNEMOCORE_BAD_HMAC_KEY",
+            ],
+            stdout=io.StringIO(),
+            stderr=io.StringIO(),
+        )
+        == 1
+    )
+
+    # Cross-scope import fails by default (M2), succeeds with --allow-rescope.
+    assert (
+        main(
+            [
+                "--db",
+                str(rescope_db),
+                "--workspace",
+                "proj-b",
+                "import",
+                str(bundle_file),
+                "--signing-key-env",
+                "MNEMOCORE_TEST_HMAC_KEY",
+            ],
+            stdout=io.StringIO(),
+            stderr=io.StringIO(),
+        )
+        == 1
+    )
+    out_rescope = io.StringIO()
+    assert (
+        main(
+            [
+                "--db",
+                str(rescope_db),
+                "--workspace",
+                "proj-b",
+                "--json",
+                "import",
+                str(bundle_file),
+                "--allow-rescope",
+                "--signing-key-env",
+                "MNEMOCORE_TEST_HMAC_KEY",
+            ],
+            stdout=out_rescope,
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    assert json.loads(out_rescope.getvalue())["imported"] == 1

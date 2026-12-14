@@ -285,3 +285,49 @@ class TestInferAssociativeEdges:
             infer_associative_edges([], max_edges_per_node=0)
         with pytest.raises(ValueError):
             infer_associative_edges([], min_shared_entities=True)  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            infer_associative_edges([], max_entity_df=0)
+        with pytest.raises(ValueError):
+            infer_associative_edges([], max_hdv_candidates=0)
+
+    def test_bounded_hub_df_and_hdv_prefilter_scale_cleanly(self) -> None:
+        scope = _scope()
+        # Hub entity `CommonHub` appears in all 12 records (> max_entity_df=5)
+        # and must be skipped, while rare entity `UniqueBridge` in only 2 records
+        # still produces a co_entity edge cleanly.
+        records = [
+            _rec(
+                f"doc-{i:03d}",
+                f"CommonHub note number {i} topic_{i} detail",
+                scope=scope,
+                valid_from=_T0,
+            )
+            for i in range(10)
+        ]
+        records.append(
+            _rec(
+                "rare-a",
+                "CommonHub mentions UniqueBridge alpha",
+                scope=scope,
+                valid_from=_T0,
+            )
+        )
+        records.append(
+            _rec(
+                "rare-b",
+                "CommonHub mentions UniqueBridge beta",
+                scope=scope,
+                valid_from=_T0,
+            )
+        )
+
+        edges = infer_associative_edges(
+            records,
+            max_entity_df=5,
+            max_hdv_candidates=6,
+        )
+        co_pairs = {
+            (e.source_id, e.target_id) for e in edges if e.relation_type == "co_entity"
+        }
+        assert ("rare-a", "rare-b") in co_pairs
+        assert not any(src.startswith("doc-") for src, _ in co_pairs)

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+import uuid
 from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
@@ -17,6 +19,7 @@ from mnemocore.agent_memory import (
     MemoryStatus,
     SyncAgentMemory,
 )
+from mnemocore.agent_memory.erasure import _restrict_file_permissions
 from mnemocore.hybrid import SyncHybridMemoryRuntime
 from mnemocore.mcp import v3_stdio
 from mnemocore.mcp.v3_stdio import (
@@ -176,6 +179,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Exclude utility ledger statistics from the exported bundle.",
     )
+    p_export.add_argument(
+        "--allow-secrets",
+        action="store_true",
+        help="Allow exporting memories flagged by secret detection (disabled by default).",
+    )
+    p_export.add_argument(
+        "--signing-key-env",
+        default=None,
+        help="Environment variable name containing the HMAC-SHA256 bundle signing key.",
+    )
 
     p_import = subparsers.add_parser(
         "import", help="Verify and import a portable memory bundle into the scope."
@@ -186,6 +199,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--trust-ledger",
         action="store_true",
         help="Import utility ledger statistics from the bundle (disabled by default).",
+    )
+    p_import.add_argument(
+        "--allow-rescope",
+        action="store_true",
+        help="Allow importing a bundle whose recorded scope differs from target scope.",
+    )
+    p_import.add_argument(
+        "--signing-key-env",
+        default=None,
+        help="Environment variable name containing the HMAC-SHA256 bundle verification key.",
     )
 
     p_blocks = subparsers.add_parser(
@@ -276,6 +299,44 @@ def _collect_stats(memory: SyncAgentMemory, scope: MemoryScope) -> dict[str, Any
         "by_status": by_status,
         "active_by_kind": active_by_kind,
     }
+
+
+def _read_signing_key_from_env(env_var: str | None) -> str | None:
+    if env_var is None:
+        return None
+    val = os.environ.get(env_var)
+    if not val:
+        raise ValueError(
+            f"Signing key environment variable {env_var!r} is unset or empty"
+        )
+    return val
+
+
+def _write_restricted_text(path: Path, content: str) -> None:
+    """Atomically write *content* as UTF-8 with owner-only 0600 permissions on POSIX."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
+    encoded = content.encode("utf-8")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    try:
+        fd = os.open(tmp_path, flags, 0o600)
+        try:
+            view = memoryview(encoded)
+            written = 0
+            while written < len(encoded):
+                written += os.write(fd, view[written:])
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        _restrict_file_permissions(tmp_path)
+        os.replace(tmp_path, path)
+        _restrict_file_permissions(path)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _emit(
@@ -448,20 +509,24 @@ def main(
             return 0
 
         if args.command == "export":
+            signing_key = _read_signing_key_from_env(args.signing_key_env)
             with SyncAgentMemory.open(db_path, scope=scope) as memory:
                 bundle = memory.export_bundle(
                     include_blocks=not args.no_blocks,
                     include_utility=not args.no_utility,
+                    allow_secrets=bool(args.allow_secrets),
+                    signing_key=signing_key,
                 )
             if args.output is not None:
-                Path(args.output).write_text(
+                _write_restricted_text(
+                    Path(args.output),
                     json.dumps(bundle, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8",
                 )
                 summary = {
                     "output": str(args.output),
                     "format": bundle["format"],
                     "body_sha256": bundle["body_sha256"],
+                    "signed": "hmac_sha256" in bundle,
                     "memories": len(bundle["body"]["memories"]),
                     "blocks": len(bundle["body"]["blocks"]),
                 }
@@ -480,11 +545,14 @@ def main(
             return 0
 
         if args.command == "import":
+            signing_key = _read_signing_key_from_env(args.signing_key_env)
             raw_bundle = json.loads(Path(args.bundle_path).read_text(encoding="utf-8"))
             with SyncAgentMemory.open(db_path, scope=scope) as memory:
                 report = memory.import_bundle(
                     raw_bundle,
                     trust_ledger=bool(args.trust_ledger),
+                    allow_rescope=bool(args.allow_rescope),
+                    signing_key=signing_key,
                 )
             payload = asdict(report)
             lines = [

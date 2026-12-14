@@ -63,9 +63,18 @@ def salted_commitment(salt: str, content: str) -> str:
     return hashlib.sha256(material).hexdigest()
 
 
+def _is_valid_hex_digest(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and value.isascii()
+        and all(ch in "0123456789abcdefABCDEF" for ch in value)
+    )
+
+
 def verify_salted_commitment(salt: str, content: str, expected_commitment: str) -> bool:
     """Constant-time verification of a salted content commitment."""
-    if not isinstance(expected_commitment, str) or not expected_commitment:
+    if not _is_valid_hex_digest(expected_commitment):
         return False
     actual = salted_commitment(salt, content)
     return hmac.compare_digest(actual, expected_commitment)
@@ -229,7 +238,7 @@ def verify_chain(conn: sqlite3.Connection, scope_key: str) -> ChainVerificationR
                 error=f"sequence gap or reorder: expected seq {expected_seq}, found {seq}",
                 broken_seq=seq,
             )
-        if not isinstance(prev_hash, str) or not hmac.compare_digest(
+        if not _is_valid_hex_digest(prev_hash) or not hmac.compare_digest(
             prev_hash, expected_prev_hash
         ):
             return ChainVerificationResult(
@@ -267,7 +276,7 @@ def verify_chain(conn: sqlite3.Connection, scope_key: str) -> ChainVerificationR
                 broken_seq=seq,
             )
 
-        if not isinstance(entry_hash, str) or not hmac.compare_digest(
+        if not _is_valid_hex_digest(entry_hash) or not hmac.compare_digest(
             recomputed, entry_hash
         ):
             return ChainVerificationResult(

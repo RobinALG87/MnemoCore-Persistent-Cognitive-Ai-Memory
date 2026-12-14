@@ -763,31 +763,83 @@ class HybridRetriever:
             )
 
         if use_utility:
-            final_results = [
-                HybridRecallResult(
-                    memory=result.memory,
-                    lexical_score=result.lexical_score,
-                    hdv_score=result.hdv_score,
-                    score=max(
-                        0.0,
-                        min(
-                            1.0,
-                            result.score
-                            + utility_weight
-                            * (validated_utility[result.memory.id] - 0.5),
-                        ),
-                    ),
+            # Gate utility reranking on per-candidate raw evidence sufficiency:
+            # a weak candidate that fails raw evidence criteria on its own must
+            # never beat an evidence-sufficient candidate or inherit a confident
+            # abstention decision from another candidate.
+            sufficient_raw: list[HybridRecallResult] = []
+            weak_raw: list[HybridRecallResult] = []
+            for candidate in evidence_results:
+                cand_decision = evaluate_abstention(
+                    (candidate,),
+                    self._abstention,
+                    has_lexical_evidence=candidate.lexical_score > 0.0,
+                    query=request.query,
                 )
-                for result in evidence_results
-            ]
-            final_results.sort(
-                key=lambda result: (
-                    -result.score,
-                    -result.lexical_score,
-                    -result.hdv_score,
-                    result.memory.id,
+                if cand_decision.abstained:
+                    weak_raw.append(candidate)
+                else:
+                    sufficient_raw.append(candidate)
+
+            if not sufficient_raw:
+                return HybridRetrievalResponse(
+                    results=(),
+                    abstained=True,
+                    abstention=decision,
+                    fts_backend=fts_backend,
+                    candidate_count=len(scoped_records),
+                )
+
+            # Sort sufficient candidates using the unclamped utility-adjusted
+            # score so top results do not collapse into identical 1.0 clamp ties,
+            # then keep any weak candidates strictly below sufficient ones.
+            scored_sufficient: list[
+                tuple[float, HybridRecallResult, HybridRecallResult]
+            ] = []
+            for raw_item in sufficient_raw:
+                unclamped = raw_item.score + utility_weight * (
+                    validated_utility[raw_item.memory.id] - 0.5
+                )
+                clamped = max(0.0, min(1.0, unclamped))
+                reranked_item = HybridRecallResult(
+                    memory=raw_item.memory,
+                    lexical_score=raw_item.lexical_score,
+                    hdv_score=raw_item.hdv_score,
+                    score=clamped,
+                )
+                scored_sufficient.append((unclamped, raw_item, reranked_item))
+
+            scored_sufficient.sort(
+                key=lambda entry: (
+                    -entry[0],
+                    -entry[1].score,
+                    -entry[1].lexical_score,
+                    -entry[1].hdv_score,
+                    entry[1].memory.id,
                 )
             )
+
+            # Recompute abstention metadata against the actual winning candidate's
+            # raw evidence so AbstentionDecision always describes the real winner.
+            raw_in_winner_order = [entry[1] for entry in scored_sufficient] + weak_raw
+            raw_winner = raw_in_winner_order[0]
+            winner_decision = evaluate_abstention(
+                raw_in_winner_order,
+                self._abstention,
+                has_lexical_evidence=raw_winner.lexical_score > 0.0,
+                query=request.query,
+            )
+            if winner_decision.abstained:
+                return HybridRetrievalResponse(
+                    results=(),
+                    abstained=True,
+                    abstention=winner_decision,
+                    fts_backend=fts_backend,
+                    candidate_count=len(scoped_records),
+                )
+
+            final_results = [entry[2] for entry in scored_sufficient] + weak_raw
+            decision = winner_decision
         else:
             final_results = evidence_results
 

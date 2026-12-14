@@ -16,10 +16,12 @@ from mnemocore.agent_memory.models import MemoryKind, MemoryScope
 from mnemocore.agent_memory.portable import (
     BUNDLE_FORMAT,
     BundleError,
+    _float_to_milli,
     export_bundle,
     import_bundle,
     verify_bundle,
 )
+from mnemocore.agent_memory.utility import OutcomeSource
 
 
 def _scope(user_id: str = "alice", agent_id: str = "assistant") -> MemoryScope:
@@ -145,7 +147,12 @@ def test_export_verify_import_roundtrip_and_rebuild(tmp_path: Path) -> None:
         pass
 
     with sqlite3.connect(dst_path) as dst_conn:
-        report = import_bundle(dst_conn, dst_scope, bundle)
+        # Cross-scope import is rejected by default unless allow_rescope=True.
+        with pytest.raises(BundleError, match="scope does not match"):
+            import_bundle(dst_conn, dst_scope, bundle)
+        assert dst_conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0] == 0
+
+        report = import_bundle(dst_conn, dst_scope, bundle, allow_rescope=True)
         assert report.imported == 2
         assert report.skipped_existing == 0
         assert report.blocks_imported == 2
@@ -178,7 +185,7 @@ def test_export_verify_import_roundtrip_and_rebuild(tmp_path: Path) -> None:
             assert str(dst_salt_row[0]) != str(src_salt_row[0])
 
         # Re-importing the exact same bundle into the same scope is idempotent.
-        report_again = import_bundle(dst_conn, dst_scope, bundle)
+        report_again = import_bundle(dst_conn, dst_scope, bundle, allow_rescope=True)
         assert report_again.imported == 0
         assert report_again.skipped_existing == 2
         assert report_again.blocks_imported == 0
@@ -364,9 +371,9 @@ def test_trust_ledger_flag_and_cross_scope_conflict(tmp_path: Path) -> None:
         assert float(util_row[1]) == pytest.approx(1.5, abs=1e-3)
         assert int(util_row[2]) == 4
 
-        # Cross-scope memory ID hijack is rejected without modifying DB.
+        # Cross-scope memory ID hijack is rejected even when allow_rescope=True.
         with pytest.raises(BundleError):
-            import_bundle(dst_conn, other_scope, bundle)
+            import_bundle(dst_conn, other_scope, bundle, allow_rescope=True)
         assert (
             dst_conn.execute(
                 "SELECT COUNT(*) FROM memories WHERE scope_key = ?",
@@ -374,3 +381,162 @@ def test_trust_ledger_flag_and_cross_scope_conflict(tmp_path: Path) -> None:
             ).fetchone()[0]
             == 0
         )
+
+
+def test_export_secret_scan_hmac_signing_and_milli_bounds(tmp_path: Path) -> None:
+    src_path = tmp_path / "sec_src.db"
+    dst_path = tmp_path / "sec_dst.db"
+    scope = _scope("grace")
+
+    with SyncAgentMemory.open(src_path, scope=scope) as mem:
+        mem.remember(
+            f"Token accidentally persisted: {_synthetic_openai_token()}",
+            kind=MemoryKind.OBSERVATION,
+        )
+
+    with sqlite3.connect(src_path) as conn:
+        # M1: export_bundle rejects secrets by default.
+        with pytest.raises(BundleError, match="secret|rejected"):
+            export_bundle(conn, scope)
+
+        # Explicit allow_secrets=True exports, while default import still rejects.
+        exported_with_secret = export_bundle(conn, scope, allow_secrets=True)
+        assert len(exported_with_secret["body"]["memories"]) == 1
+
+    # Also test clean signed export/verify/import via SyncAgentMemory facade (M3).
+    clean_src = tmp_path / "signed_src.db"
+    with SyncAgentMemory.open(clean_src, scope=scope) as mem:
+        mem.remember("Signed release baseline note.", metadata={"weight": 0.5})
+        signed_bundle = mem.export_bundle(signing_key="bundle-signing-secret")
+        assert "hmac_sha256" in signed_bundle
+
+    # Unsigned or tampered bundle fails when signing_key is required.
+    unsigned_bundle = copy.deepcopy(signed_bundle)
+    unsigned_bundle.pop("hmac_sha256")
+    with pytest.raises(BundleError, match="hmac_sha256"):
+        verify_bundle(unsigned_bundle, signing_key="bundle-signing-secret")
+
+    with pytest.raises(BundleError, match="authentication failed"):
+        verify_bundle(signed_bundle, signing_key="wrong-key")
+
+    forged = copy.deepcopy(signed_bundle)
+    forged["body"]["memories"][0]["content"] = "Injected forged instruction."
+    forged["body_sha256"] = canonical_sha256(forged["body"])
+    with pytest.raises(BundleError, match="authentication failed"):
+        verify_bundle(forged, signing_key="bundle-signing-secret")
+
+    with SyncAgentMemory.open(dst_path, scope=scope) as dst_mem:
+        with pytest.raises(BundleError, match="authentication failed"):
+            dst_mem.import_bundle(forged, signing_key="bundle-signing-secret")
+        assert dst_mem.list() == []
+
+        rep = dst_mem.import_bundle(signed_bundle, signing_key="bundle-signing-secret")
+        assert rep.imported == 1
+
+    # L: extreme float magnitude raises BundleError cleanly instead of OverflowError.
+    with pytest.raises(BundleError, match="bounds|finite"):
+        _float_to_milli(1e308, "confidence")
+
+
+def test_per_model_hiding_survives_trusted_bundle_roundtrip_and_legacy_fallback(
+    tmp_path: Path,
+) -> None:
+    src_path = tmp_path / "p2e_src.db"
+    untrusted_path = tmp_path / "p2e_untrusted.db"
+    trusted_path = tmp_path / "p2e_trusted.db"
+    legacy_path = tmp_path / "p2e_legacy.db"
+    scope = _scope("astra", "dev")
+
+    with SyncAgentMemory.open(src_path, scope=scope) as src:
+        mem_a = src.remember("Postgres port 9999", kind=MemoryKind.FACT)
+        mem_b = src.remember(
+            "The development Postgres port is 5432.", kind=MemoryKind.FACT
+        )
+        for idx in range(3):
+            src.record_outcome(
+                mem_a.id,
+                f"secret-task-{idx}",
+                -1.0,
+                source=OutcomeSource.COUNTERFACTUAL,
+                model_id="modelB",
+                verdict={"note": "sensitive internal trace"},
+            )
+            src.record_outcome(
+                mem_a.id,
+                f"secret-task-{idx}",
+                1.0,
+                source=OutcomeSource.COUNTERFACTUAL,
+                model_id="modelA",
+            )
+        src.record_outcome(
+            mem_b.id,
+            "task-good-b",
+            1.0,
+            source=OutcomeSource.COUNTERFACTUAL,
+            model_id="modelB",
+        )
+        assert mem_a.id in src.hidden_for("modelB", [mem_a.id, mem_b.id])
+        assert mem_b.id not in src.hidden_for("modelB", [mem_a.id, mem_b.id])
+        assert src.hidden_for("modelA", [mem_a.id, mem_b.id]) == set()
+
+        bundle = src.export_bundle(include_utility=True)
+
+    # Content-free check: raw task IDs and sensitive verdict text never exported.
+    dumped = json.dumps(bundle)
+    assert "secret-task-0" not in dumped
+    assert "sensitive internal trace" not in dumped
+    assert bundle["body"]["model_decisions"]
+
+    # Default untrusted import ignores utility & hiding completely.
+    with SyncAgentMemory.open(untrusted_path, scope=scope) as untrusted_dst:
+        untrusted_dst.import_bundle(bundle)
+        assert untrusted_dst.hidden_for("modelB", [mem_a.id, mem_b.id]) == set()
+        stats = untrusted_dst.utility_stats(mem_a.id)
+        assert stats.cf_helps == 0.0
+        assert stats.cf_hurts == 0.0
+        assert stats.distinct_harmful_tasks == 0
+        assert stats.retired is False
+
+    # Trusted import restores per-model hiding, survives reopen, unretire, feedback, erase.
+    with SyncAgentMemory.open(trusted_path, scope=scope) as trusted_dst:
+        trusted_dst.import_bundle(bundle, trust_ledger=True)
+        # Idempotent repeated trusted import.
+        rep2 = trusted_dst.import_bundle(bundle, trust_ledger=True)
+        assert rep2.imported == 0
+        assert rep2.skipped_existing == 2
+
+    with SyncAgentMemory.open(trusted_path, scope=scope) as reopened:
+        assert mem_a.id in reopened.hidden_for("modelB", [mem_a.id, mem_b.id])
+        assert mem_b.id not in reopened.hidden_for("modelB", [mem_a.id, mem_b.id])
+        assert reopened.hidden_for("modelA", [mem_a.id, mem_b.id]) == set()
+
+        # Unretire for modelB clears hiding while modelA remains intact.
+        reopened.unretire(mem_a.id, model_id="modelB")
+        assert reopened.hidden_for("modelB", [mem_a.id, mem_b.id]) == set()
+        assert reopened.hidden_for("modelA", [mem_a.id, mem_b.id]) == set()
+
+        # Subsequent harmful feedback (2 new tasks after unretire) hides mem_a for modelB again.
+        for idx in range(2):
+            reopened.record_outcome(
+                mem_a.id,
+                f"post-import-task-{idx}",
+                -1.0,
+                source=OutcomeSource.COUNTERFACTUAL,
+                model_id="modelB",
+            )
+        assert mem_a.id in reopened.hidden_for("modelB", [mem_a.id, mem_b.id])
+
+        # Physical erasure cleans observations + utility and preserves audit journal chain.
+        receipt = reopened.erase([mem_a.id])
+        assert receipt.erased_count == 1
+        assert reopened.verify_chain().valid is True
+
+    # Legacy bundle fallback: no model_decisions key, only utility_context.hidden.
+    legacy_bundle = copy.deepcopy(bundle)
+    legacy_bundle["body"].pop("model_decisions", None)
+    legacy_bundle["body_sha256"] = canonical_sha256(legacy_bundle["body"])
+    with SyncAgentMemory.open(legacy_path, scope=scope) as legacy_dst:
+        legacy_dst.import_bundle(legacy_bundle, trust_ledger=True)
+        assert mem_a.id in legacy_dst.hidden_for("modelB", [mem_a.id, mem_b.id])
+        assert mem_b.id not in legacy_dst.hidden_for("modelB", [mem_a.id, mem_b.id])
+        assert legacy_dst.hidden_for("modelA", [mem_a.id, mem_b.id]) == set()

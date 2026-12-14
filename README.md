@@ -114,7 +114,7 @@ with SyncAgentMemory.open("./memory.db", scope=scope) as memory:
     # 4. Pack diverse, non-redundant hits into a strict token budget
     if not response.abstained:
         weights = compute_idf_term_weights(
-            [hit.memory for hit in response.results],
+            response.results,
             query="Which region is primary now?",
         )
         packed = pack_context(response.results, token_budget=256, term_weights=weights)
@@ -202,8 +202,8 @@ PYTHONPATH=src python benchmarks/consequence_eval.py
 
 | Scenario | Held-Out Baseline | Held-Out Post-Sleep | Coverage | Mean Tokens / Task | False Retirements | Replays |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Consequence | 16.7% | 100.0% | 100.0% -> 100.0% | 47.0 -> 19.7 (-58.2%) | 0 (retired 2/2 wrong) | 336 |
-| Poisoning Resistance | 0.0% | 100.0% | 100.0% -> 100.0% | 30.8 -> 20.0 | 0 (detected 2/2 poison) | 52 |
+| Consequence | 16.7% | 100.0% | 100.0% -> 100.0% | 58.8 -> 30.7 (-47.9%) | 0 (retired 2/2 wrong) | 336 |
+| Poisoning Resistance | 0.0% | 100.0% | 100.0% -> 100.0% | 46.5 -> 32.0 | 0 (detected 2/2 poison) | 50 |
 | Cross-Model Split Utility | Model B 0.0% | Model A 100.0% / Model B 100.0% | A 100.0% / B 100.0% | 17.0 | 0 (`global_retired=False`, `hidden_B=True`) | 40 |
 
 ---

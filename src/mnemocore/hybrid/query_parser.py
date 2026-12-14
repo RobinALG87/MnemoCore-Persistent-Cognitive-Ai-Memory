@@ -49,22 +49,27 @@ _MONTHS: dict[str, int] = {
 }
 
 _MONTH_ALT = "|".join(_MONTHS.keys())
-_ISO_DATE = r"(?P<{name}>\d{{4}}-\d{{2}}-\d{{2}})"
+_ISO_DATE = (
+    r"(?P<{name}>\d{{4}}-\d{{2}}-\d{{2}}"
+    r"(?:[T ]\d{{2}}:\d{{2}}(?::\d{{2}}(?:\.\d{{1,6}})?)?"
+    r"(?:[Zz]|[+-]\d{{2}}:\d{{2}})?)?)"
+)
 
 _BETWEEN_RE = re.compile(
-    rf"\b(?:between|from)\s+{_ISO_DATE.format(name='start')}\s+(?:and|to|through)\s+{_ISO_DATE.format(name='end')}\b",
+    rf"\b(?:between|from)\s+{_ISO_DATE.format(name='start')}\s+"
+    rf"(?:and|to|through)\s+{_ISO_DATE.format(name='end')}(?!\w)",
     re.IGNORECASE,
 )
 _SINCE_RE = re.compile(
-    rf"\b(?P<prep>since|after)\s+{_ISO_DATE.format(name='date')}\b",
+    rf"\b(?P<prep>since|after)\s+{_ISO_DATE.format(name='date')}(?!\w)",
     re.IGNORECASE,
 )
 _BEFORE_RE = re.compile(
-    rf"\b(?P<prep>before|until)\s+{_ISO_DATE.format(name='date')}\b",
+    rf"\b(?P<prep>before|until)\s+{_ISO_DATE.format(name='date')}(?!\w)",
     re.IGNORECASE,
 )
 _ON_DATE_RE = re.compile(
-    rf"\b(?:(?:on|as\s+of)\s+)?{_ISO_DATE.format(name='date')}\b",
+    rf"\b(?:(?:on|as\s+of)\s+)?{_ISO_DATE.format(name='date')}(?!\w)",
     re.IGNORECASE,
 )
 _IN_MONTH_YEAR_RE = re.compile(
@@ -77,11 +82,11 @@ _QUARTER_YEAR_RE = re.compile(
 )
 _LAST_N_UNITS_RE = re.compile(
     r"\b(?:(?:in|over|during)\s+)?(?:the\s+)?(?:last|past)\s+"
-    r"(?P<count>\d{1,4})\s+(?P<unit>day|days|week|weeks|month|months|year|years)\b",
+    r"(?P<count>\d{1,6})\s+(?P<unit>day|days|week|weeks|month|months|year|years)\b",
     re.IGNORECASE,
 )
 _N_UNITS_AGO_RE = re.compile(
-    r"\b(?P<count>\d{1,4})\s+(?P<unit>day|days|week|weeks|month|months|year|years)\s+ago\b",
+    r"\b(?P<count>\d{1,6})\s+(?P<unit>day|days|week|weeks|month|months|year|years)\s+ago\b",
     re.IGNORECASE,
 )
 _LAST_PERIOD_RE = re.compile(
@@ -96,6 +101,8 @@ _TODAY_YESTERDAY_RE = re.compile(
     r"\b(?P<word>today|yesterday)\b",
     re.IGNORECASE,
 )
+_GAP_CONNECTOR_RE = re.compile(r"^\s*(?:,|;|and|or|to)\s*$", re.IGNORECASE)
+_MIN_UTC = datetime(1, 1, 1, tzinfo=timezone.utc)
 
 _FIELD_PATH_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 _COLUMN_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -134,10 +141,22 @@ def _normalize_utc(value: datetime | None) -> datetime:
     return value.astimezone(timezone.utc)
 
 
-def _parse_iso_day(raw: str) -> datetime | None:
+def _parse_iso_timestamp(raw: str) -> tuple[datetime, bool] | None:
+    """Parse ``YYYY-MM-DD`` or ISO-8601 datetime with optional time/tz into UTC."""
     try:
-        year_s, month_s, day_s = raw.split("-")
-        return datetime(int(year_s), int(month_s), int(day_s), tzinfo=timezone.utc)
+        if len(raw) == 10:
+            year_s, month_s, day_s = raw.split("-")
+            return (
+                datetime(int(year_s), int(month_s), int(day_s), tzinfo=timezone.utc),
+                False,
+            )
+        normalized = raw[:-1] + "+00:00" if raw[-1] in ("Z", "z") else raw
+        parsed = datetime.fromisoformat(normalized)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        else:
+            parsed = parsed.astimezone(timezone.utc)
+        return (parsed, True)
     except ValueError:
         return None
 
@@ -145,20 +164,37 @@ def _parse_iso_day(raw: str) -> datetime | None:
 def _subtract_months(ref: datetime, months: int) -> datetime:
     total = ref.year * 12 + (ref.month - 1) - months
     if total < 12:
-        raise ValueError("computed date out of supported range")
+        return _MIN_UTC
     year, zero_month = divmod(total, 12)
     month = zero_month + 1
     last_day = calendar.monthrange(year, month)[1]
     return ref.replace(year=year, month=month, day=min(ref.day, last_day))
 
 
+def _safe_subtract_timedelta(ref: datetime, delta: timedelta) -> datetime:
+    try:
+        result = ref - delta
+    except OverflowError:
+        return _MIN_UTC
+    return result if result >= _MIN_UTC else _MIN_UTC
+
+
 def _strip_spans(query: str, spans: Sequence[tuple[int, int]]) -> str:
     if not spans:
         return query.strip()
     ordered = sorted(spans)
+    merged: list[tuple[int, int]] = []
+    for start, end in ordered:
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        elif merged and _GAP_CONNECTOR_RE.match(query[merged[-1][1] : start]):
+            merged[-1] = (merged[-1][0], end)
+        else:
+            merged.append((start, end))
+
     pieces: list[str] = []
     cursor = 0
-    for start, end in ordered:
+    for start, end in merged:
         if start > cursor:
             pieces.append(query[cursor:start])
         cursor = max(cursor, end)
@@ -173,6 +209,10 @@ def _strip_spans(query: str, spans: Sequence[tuple[int, int]]) -> str:
     return cleaned if cleaned else query.strip()
 
 
+def _spans_overlap(left: tuple[int, int], right: tuple[int, int]) -> bool:
+    return left[0] < right[1] and right[0] < left[1]
+
+
 def parse_temporal_query(
     query: str,
     *,
@@ -180,10 +220,11 @@ def parse_temporal_query(
 ) -> ParsedTemporalQuery:
     """Parse temporal constraints from a natural-language *query*.
 
-    Uses strict signal-scored patterns (explicit ISO dates, ranges, month+year,
-    quarters, explicit relative counts, and named relative periods) so ordinary
-    words (such as ``"may"`` or ``"we"``) never trigger false-positive windows.
-    Matched temporal phrases are stripped into :attr:`cleaned_query`.
+    Uses strict signal-scored patterns (explicit ISO dates/datetimes, ranges,
+    month+year, quarters, explicit relative counts, and named relative periods)
+    so ordinary words (such as ``"may"`` or ``"we"``) never trigger
+    false-positive windows. Matched temporal phrases are stripped into
+    :attr:`cleaned_query`.
     """
     if not isinstance(query, str):
         raise TypeError("query must be a string")
@@ -215,56 +256,53 @@ def parse_temporal_query(
         ]
     ] = []
 
-    # 1. Explicit date range: "between YYYY-MM-DD and YYYY-MM-DD"
-    m = _BETWEEN_RE.search(query)
-    if m is not None:
-        start_dt = _parse_iso_day(m.group("start"))
-        end_dt = _parse_iso_day(m.group("end"))
-        if start_dt is not None and end_dt is not None and start_dt <= end_dt:
-            end_excl = end_dt + timedelta(days=1)
+    # 1. Explicit date/datetime range: "between YYYY-MM-DD[...] and YYYY-MM-DD[...]"
+    for m in _BETWEEN_RE.finditer(query):
+        parsed_start = _parse_iso_timestamp(m.group("start"))
+        parsed_end = _parse_iso_timestamp(m.group("end"))
+        if parsed_start is not None and parsed_end is not None:
+            start_dt, start_has_time = parsed_start
+            end_dt, end_has_time = parsed_end
+            if start_dt > end_dt:
+                start_dt, end_dt = end_dt, start_dt
+                start_has_time, end_has_time = end_has_time, start_has_time
+            if end_has_time:
+                end_excl = end_dt
+                valid_at = end_dt
+            else:
+                end_excl = end_dt + timedelta(days=1)
+                valid_at = end_excl - timedelta(seconds=1)
             candidates.append(
-                (
-                    100,
-                    0.98,
-                    m.span(),
-                    m.group(0),
-                    end_excl - timedelta(seconds=1),
-                    start_dt,
-                    end_excl,
-                )
+                (100, 0.98, m.span(), m.group(0), valid_at, start_dt, end_excl)
             )
 
-    # 2. Lower-bounded: "since YYYY-MM-DD" / "after YYYY-MM-DD"
-    m = _SINCE_RE.search(query)
-    if m is not None:
-        dt = _parse_iso_day(m.group("date"))
-        if dt is not None:
+    # 2. Lower-bounded: "since YYYY-MM-DD[...]" / "after YYYY-MM-DD[...]"
+    for m in _SINCE_RE.finditer(query):
+        parsed = _parse_iso_timestamp(m.group("date"))
+        if parsed is not None:
+            dt, has_time = parsed
             prep = m.group("prep").casefold()
-            start_dt = dt + timedelta(days=1) if prep == "after" else dt
+            start_dt = (
+                dt + timedelta(days=1) if (prep == "after" and not has_time) else dt
+            )
             candidates.append((95, 0.95, m.span(), m.group(0), ref, start_dt, None))
 
-    # 3. Upper-bounded: "before YYYY-MM-DD" / "until YYYY-MM-DD"
-    m = _BEFORE_RE.search(query)
-    if m is not None:
-        dt = _parse_iso_day(m.group("date"))
-        if dt is not None:
+    # 3. Upper-bounded: "before YYYY-MM-DD[...]" / "until YYYY-MM-DD[...]"
+    for m in _BEFORE_RE.finditer(query):
+        parsed = _parse_iso_timestamp(m.group("date"))
+        if parsed is not None:
+            dt, has_time = parsed
             prep = m.group("prep").casefold()
-            end_dt = dt + timedelta(days=1) if prep == "until" else dt
-            candidates.append(
-                (
-                    95,
-                    0.95,
-                    m.span(),
-                    m.group(0),
-                    end_dt - timedelta(seconds=1),
-                    None,
-                    end_dt,
-                )
-            )
+            if has_time:
+                end_dt = dt
+                valid_at = dt
+            else:
+                end_dt = dt + timedelta(days=1) if prep == "until" else dt
+                valid_at = end_dt - timedelta(seconds=1)
+            candidates.append((95, 0.95, m.span(), m.group(0), valid_at, None, end_dt))
 
     # 4. Explicit month + year: "in March 2026"
-    m = _IN_MONTH_YEAR_RE.search(query)
-    if m is not None:
+    for m in _IN_MONTH_YEAR_RE.finditer(query):
         month = _MONTHS[m.group("month").casefold()]
         year = int(m.group("year"))
         if 1900 <= year <= 2200:
@@ -287,8 +325,7 @@ def parse_temporal_query(
             )
 
     # 5. Quarter + year: "in Q1 2026"
-    m = _QUARTER_YEAR_RE.search(query)
-    if m is not None:
+    for m in _QUARTER_YEAR_RE.finditer(query):
         quarter = int(m.group("quarter"))
         year = int(m.group("year"))
         if 1900 <= year <= 2200:
@@ -311,51 +348,43 @@ def parse_temporal_query(
                 )
             )
 
-    # 6. Single explicit ISO date: "on 2026-03-15" / "2026-03-15"
-    if not candidates:
-        m = _ON_DATE_RE.search(query)
-        if m is not None:
-            dt = _parse_iso_day(m.group("date"))
-            if dt is not None:
+    # 6. Single explicit ISO date/datetime: "on 2026-03-15" / "2026-03-15T10:30:00Z"
+    for m in _ON_DATE_RE.finditer(query):
+        parsed = _parse_iso_timestamp(m.group("date"))
+        if parsed is not None:
+            dt, has_time = parsed
+            if has_time:
+                end_dt = dt + timedelta(seconds=1)
+                valid_at = dt
+            else:
                 end_dt = dt + timedelta(days=1)
-                candidates.append(
-                    (
-                        85,
-                        0.95,
-                        m.span(),
-                        m.group(0),
-                        end_dt - timedelta(seconds=1),
-                        dt,
-                        end_dt,
-                    )
-                )
+                valid_at = end_dt - timedelta(seconds=1)
+            candidates.append((85, 0.95, m.span(), m.group(0), valid_at, dt, end_dt))
 
-    # 7. Relative explicit count: "last 7 days" / "past 3 months"
-    m = _LAST_N_UNITS_RE.search(query)
-    if m is not None:
+    # 7. Relative explicit count: "last 7 days" / "past 3 months" / "last 3650 years"
+    for m in _LAST_N_UNITS_RE.finditer(query):
         count = int(m.group("count"))
         unit = m.group("unit").casefold().rstrip("s")
-        if 1 <= count <= 3650:
+        if count >= 1:
             if unit == "day":
-                start_dt = ref - timedelta(days=count)
+                start_dt = _safe_subtract_timedelta(ref, timedelta(days=count))
             elif unit == "week":
-                start_dt = ref - timedelta(weeks=count)
+                start_dt = _safe_subtract_timedelta(ref, timedelta(weeks=count))
             elif unit == "month":
                 start_dt = _subtract_months(ref, count)
             else:
                 start_dt = _subtract_months(ref, count * 12)
             candidates.append((80, 0.90, m.span(), m.group(0), ref, start_dt, ref))
 
-    # 8. Relative offset ago: "3 days ago" / "2 weeks ago"
-    m = _N_UNITS_AGO_RE.search(query)
-    if m is not None:
+    # 8. Relative offset ago: "3 days ago" / "3650 years ago"
+    for m in _N_UNITS_AGO_RE.finditer(query):
         count = int(m.group("count"))
         unit = m.group("unit").casefold().rstrip("s")
-        if 1 <= count <= 3650:
+        if count >= 1:
             if unit == "day":
-                anchor = ref - timedelta(days=count)
+                anchor = _safe_subtract_timedelta(ref, timedelta(days=count))
             elif unit == "week":
-                anchor = ref - timedelta(weeks=count)
+                anchor = _safe_subtract_timedelta(ref, timedelta(weeks=count))
             elif unit == "month":
                 anchor = _subtract_months(ref, count)
             else:
@@ -374,11 +403,10 @@ def parse_temporal_query(
             )
 
     # 9. Named relative period: "last week" / "last month" / "last year"
-    m = _LAST_PERIOD_RE.search(query)
-    if m is not None:
+    for m in _LAST_PERIOD_RE.finditer(query):
         unit = m.group("unit").casefold()
         if unit == "week":
-            start_dt = ref - timedelta(days=7)
+            start_dt = _safe_subtract_timedelta(ref, timedelta(days=7))
         elif unit == "month":
             start_dt = _subtract_months(ref, 1)
         else:
@@ -386,11 +414,12 @@ def parse_temporal_query(
         candidates.append((70, 0.85, m.span(), m.group(0), ref, start_dt, ref))
 
     # 10. Current period: "this week" / "this month" / "this year"
-    m = _THIS_PERIOD_RE.search(query)
-    if m is not None:
+    for m in _THIS_PERIOD_RE.finditer(query):
         unit = m.group("unit").casefold()
         if unit == "week":
-            start_dt = day_start - timedelta(days=day_start.weekday())
+            start_dt = _safe_subtract_timedelta(
+                day_start, timedelta(days=day_start.weekday())
+            )
         elif unit == "month":
             start_dt = day_start.replace(day=1)
         else:
@@ -398,8 +427,7 @@ def parse_temporal_query(
         candidates.append((65, 0.85, m.span(), m.group(0), ref, start_dt, ref))
 
     # 11. Today / Yesterday
-    m = _TODAY_YESTERDAY_RE.search(query)
-    if m is not None:
+    for m in _TODAY_YESTERDAY_RE.finditer(query):
         word = m.group("word").casefold()
         if word == "today":
             candidates.append(
@@ -414,7 +442,7 @@ def parse_temporal_query(
                 )
             )
         else:
-            yest_start = day_start - timedelta(days=1)
+            yest_start = _safe_subtract_timedelta(day_start, timedelta(days=1))
             candidates.append(
                 (
                     60,
@@ -438,17 +466,62 @@ def parse_temporal_query(
             confidence=0.0,
         )
 
-    # Pick highest-priority, highest-confidence match (tie-break by earliest span).
-    candidates.sort(key=lambda item: (-item[0], -item[1], item[2][0]))
-    _prio, conf, span, phrase, valid_at, win_start, win_end = candidates[0]
-    cleaned = _strip_spans(query, [span])
+    # Greedily select non-overlapping matches by priority, confidence, span length.
+    candidates.sort(
+        key=lambda item: (-item[0], -item[1], -(item[2][1] - item[2][0]), item[2][0])
+    )
+    accepted: list[
+        tuple[
+            int,
+            float,
+            tuple[int, int],
+            str,
+            datetime | None,
+            datetime | None,
+            datetime | None,
+        ]
+    ] = []
+    for cand in candidates:
+        if any(_spans_overlap(cand[2], prev[2]) for prev in accepted):
+            continue
+        accepted.append(cand)
+
+    # Combine compatible bounds from multiple non-overlapping phrases (e.g.
+    # "since 2026-01-01 before 2026-06-01"), keeping the primary match as anchor.
+    primary = accepted[0]
+    _prio, conf, _span, _phrase, valid_at, win_start, win_end = primary
+    for extra in accepted[1:]:
+        _ep, _ec, _es, _ephrase, e_valid, e_start, e_end = extra
+        if win_start is None and e_start is not None:
+            win_start = e_start
+        elif win_start is not None and e_start is not None:
+            cand_start = max(win_start, e_start)
+            if win_end is None or cand_start <= win_end:
+                win_start = cand_start
+        if win_end is None and e_end is not None:
+            win_end = e_end
+            if valid_at == ref and e_valid is not None:
+                valid_at = e_valid
+        elif win_end is not None and e_end is not None:
+            cand_end = min(win_end, e_end)
+            if win_start is None or win_start <= cand_end:
+                win_end = cand_end
+
+    if win_start is not None and win_end is not None and win_start > win_end:
+        win_start, win_end = win_end, win_start
+        valid_at = win_end
+
+    accepted_by_pos = sorted(accepted, key=lambda item: item[2][0])
+    spans = [item[2] for item in accepted_by_pos]
+    phrases = tuple(item[3] for item in accepted_by_pos)
+    cleaned = _strip_spans(query, spans)
     return ParsedTemporalQuery(
         original_query=query,
         cleaned_query=cleaned,
         valid_at=valid_at,
         window_start=win_start,
         window_end=win_end,
-        matched_phrases=(phrase,),
+        matched_phrases=phrases,
         confidence=conf,
     )
 

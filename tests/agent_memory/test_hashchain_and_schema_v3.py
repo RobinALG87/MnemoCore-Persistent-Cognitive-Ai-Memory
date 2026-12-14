@@ -471,3 +471,47 @@ def test_append_journal_entry_genesis_and_chaining_direct():
         res = verify_chain(conn, "scope-1")
         assert res.valid is True
         assert res.entry_count == 2
+
+
+def test_non_ascii_tampered_digests_return_false_without_type_error():
+    """M5: Non-ASCII tampered digests must return invalid/False instead of TypeError."""
+    salt = generate_salt()
+    assert verify_salted_commitment(salt, "hello", "é" * 64) is False
+    assert verify_salted_commitment(salt, "hello", "not-hex") is False
+
+    with closing(sqlite3.connect(":memory:")) as conn:
+        from mnemocore.agent_memory.schema import initialize_or_migrate
+
+        initialize_or_migrate(conn, Path(":memory:"))
+        e1 = append_journal_entry(
+            conn,
+            scope_key="scope-nonascii",
+            event_type="remembered",
+            memory_id="m1",
+            commitment="abc123",
+            payload={"count": 1},
+        )
+        assert e1.seq == 1
+
+        manifest = build_manifest(conn, "scope-nonascii")
+        tampered_manifest = dict(manifest.to_dict())
+        tampered_manifest["manifest_hash"] = "ü" * 64
+        assert verify_manifest(tampered_manifest) is False
+
+        # Drop triggers temporarily to inject non-ASCII entry_hash and prev_hash tampering.
+        conn.execute("DROP TRIGGER trg_audit_journal_immutable_update")
+        conn.execute(
+            "UPDATE audit_journal SET entry_hash = ? WHERE scope_key = 'scope-nonascii' AND seq = 1",
+            ("ä" * 64,),
+        )
+        bad_entry = verify_chain(conn, "scope-nonascii")
+        assert bad_entry.valid is False
+        assert bad_entry.broken_seq == 1
+
+        conn.execute(
+            "UPDATE audit_journal SET prev_hash = ? WHERE scope_key = 'scope-nonascii' AND seq = 1",
+            ("ö" * 64,),
+        )
+        bad_prev = verify_chain(conn, "scope-nonascii")
+        assert bad_prev.valid is False
+        assert bad_prev.broken_seq == 1

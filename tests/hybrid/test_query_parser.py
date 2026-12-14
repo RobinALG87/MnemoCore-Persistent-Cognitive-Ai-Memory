@@ -132,6 +132,57 @@ class TestParseTemporalQuery:
         with pytest.raises(ValueError):
             parse_temporal_query("today", reference_time=datetime(2026, 6, 15))
 
+    def test_huge_relative_offsets_clamp_to_utc_year_one_without_crash(self) -> None:
+        min_utc = datetime(1, 1, 1, tzinfo=timezone.utc)
+        for query in (
+            "Events in the last 3650 years",
+            "Records from 3650 years ago",
+            "Archive last 99999 years",
+            "History last 999999 days",
+        ):
+            parsed = parse_temporal_query(query, reference_time=_REF)
+            assert parsed.window_start == min_utc
+            assert parsed.window_end is not None
+            assert parsed.window_start <= parsed.window_end
+
+    def test_reversed_between_swaps_endpoints_and_strips_cleanly(self) -> None:
+        parsed = parse_temporal_query(
+            "What happened between 2026-06-01 and 2026-01-01?",
+            reference_time=_REF,
+        )
+        assert parsed.window_start == datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
+        assert parsed.window_end == datetime(2026, 6, 2, 0, 0, tzinfo=timezone.utc)
+        assert parsed.cleaned_query == "What happened?"
+        assert parsed.matched_phrases == ("between 2026-06-01 and 2026-01-01",)
+
+    def test_iso_datetimes_with_time_components_and_multiple_phrases(self) -> None:
+        q_ts = parse_temporal_query(
+            "Errors since 2026-03-01T09:30:00Z", reference_time=_REF
+        )
+        assert q_ts.window_start == datetime(2026, 3, 1, 9, 30, 0, tzinfo=timezone.utc)
+        assert q_ts.cleaned_query == "Errors"
+
+        q_space_ts = parse_temporal_query(
+            "Deploy between 2026-03-01 09:00:00 and 2026-03-01 17:30:00",
+            reference_time=_REF,
+        )
+        assert q_space_ts.window_start == datetime(
+            2026, 3, 1, 9, 0, 0, tzinfo=timezone.utc
+        )
+        assert q_space_ts.window_end == datetime(
+            2026, 3, 1, 17, 30, 0, tzinfo=timezone.utc
+        )
+        assert q_space_ts.cleaned_query == "Deploy"
+
+        q_multi = parse_temporal_query(
+            "Outages since 2026-01-01 and before 2026-06-01",
+            reference_time=_REF,
+        )
+        assert q_multi.window_start == datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
+        assert q_multi.window_end == datetime(2026, 6, 1, 0, 0, tzinfo=timezone.utc)
+        assert q_multi.cleaned_query == "Outages"
+        assert len(q_multi.matched_phrases) == 2
+
 
 class TestMatchesTags:
     def test_all_five_tag_match_modes(self) -> None:
