@@ -698,6 +698,7 @@ class SQLiteMemoryStore:
         allow_rescope: bool = False,
         allow_secrets: bool = False,
         signing_key: bytes | str | None = None,
+        overwrite_blocks: bool = False,
     ) -> ImportReport:
         from .portable import import_bundle as _import_bundle
 
@@ -713,6 +714,7 @@ class SQLiteMemoryStore:
                 allow_secrets=allow_secrets,
                 signing_key=signing_key,
                 journal_hmac_key=self._hmac_key,
+                overwrite_blocks=overwrite_blocks,
             ),
         )
 
