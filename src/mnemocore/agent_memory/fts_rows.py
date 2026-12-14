@@ -1,9 +1,11 @@
 """Point-addressable rows for the ``memory_fts`` FTS5 table.
 
 ``memory_fts.memory_id`` is ``UNINDEXED`` and SCHEMA_VERSION 3 is frozen, so a
-``DELETE ... WHERE memory_id = ?`` is a full scan of the virtual table. To keep
-deletes O(log n) without a schema change, new rows are inserted at a rowid
-derived deterministically from the memory id, and deletes address that rowid.
+``DELETE ... WHERE memory_id = ?`` is a full scan of the virtual table. To avoid
+that scan without a schema change, new rows are inserted at a rowid derived
+deterministically from the memory id, and deletes address that rowid. Point
+deletes (an O(log n) rowid lookup) apply only when a derived-rowid row exists;
+ids with no FTS row, and legacy rows, fall back to the scan.
 
 Rows written before this scheme (or by older releases) carry ordinary
 auto-assigned rowids. Every lookup therefore falls back to the scanning
