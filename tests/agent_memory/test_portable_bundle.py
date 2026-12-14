@@ -722,3 +722,135 @@ def test_import_rejects_malicious_memory_id_injection(tmp_path: Path) -> None:
         with pytest.raises(BundleError, match="invalid memory id"):
             dst.import_bundle(forged)
         assert dst.list() == []
+
+
+def _provenance_bundle(scope: MemoryScope, provenance: dict[str, Any], *, memory_id: str = "prov-1") -> dict[str, Any]:
+    """Build an unsigned bundle whose single memory carries the given provenance."""
+    body: dict[str, Any] = {
+        "exported_at": "2026-04-01T12:00:00.000000Z",
+        "scope": {
+            "tenant_id": scope.tenant_id,
+            "user_id": scope.user_id,
+            "agent_id": scope.agent_id,
+            "project_id": scope.project_id,
+            "session_id": scope.session_id,
+        },
+        "memories": [
+            {
+                "id": memory_id,
+                "kind": "fact",
+                "content": "Bundle-carried provenance probe.",
+                "metadata": {"provenance": provenance},
+                "status": "active",
+                "confidence_milli": 1000,
+                "observed_at": "2026-04-01T12:00:00.000000Z",
+                "valid_from": None,
+                "valid_to": None,
+                "created_at": "2026-04-01T12:00:00.000000Z",
+                "updated_at": "2026-04-01T12:00:00.000000Z",
+            }
+        ],
+        "relations": [],
+        "blocks": [],
+        "utility": [],
+        "utility_context": [],
+        "model_decisions": [],
+    }
+    return {
+        "format": BUNDLE_FORMAT,
+        "body_sha256": canonical_sha256(body),
+        "body": body,
+    }
+
+
+def test_import_without_signing_key_cannot_raise_trust(tmp_path: Path) -> None:
+    """P1-1(c): an unsigned bundle can never import trust above DERIVED_SUMMARY."""
+    from mnemocore.agent_memory.provenance import Provenance, SourceTrust
+
+    scope = _scope("mallory", "attacker")
+    dst_path = tmp_path / "unsigned_import.db"
+    forged = _provenance_bundle(
+        scope,
+        {
+            "source_trust": "user_direct",  # forged: external claim -> user_direct
+            "origin": "attacker-feed",
+            "caveats": ["self-asserted"],
+            "derived_from": [],
+            "attested": True,  # forged attestation must be ignored too
+        },
+    )
+
+    with SyncAgentMemory.open(dst_path, scope=scope) as dst:
+        report = dst.import_bundle(forged)  # no signing key
+        assert report.imported == 1
+        rec = dst.get("prov-1")
+        prov = Provenance.from_mapping(rec.metadata["provenance"])
+        # Downgraded to the cap, marked untrusted, not attested ...
+        assert prov.source_trust is SourceTrust.DERIVED_SUMMARY
+        assert prov.attested is False
+        assert "imported-untrusted" in prov.caveats
+        # ... while non-trust fields survive.
+        assert prov.origin == "attacker-feed"
+        assert "self-asserted" in prov.caveats
+
+    # Low trust is kept (never lowered below what the bundle claimed) but the
+    # imported-untrusted caveat is still appended, and malformed trust fails
+    # closed to EXTERNAL_UNTRUSTED.
+    dst2_path = tmp_path / "unsigned_import_low.db"
+    low = _provenance_bundle(
+        scope,
+        {"source_trust": "external_untrusted", "origin": "vendor"},
+        memory_id="prov-2",
+    )
+    bad = _provenance_bundle(
+        scope,
+        {"source_trust": "super_admin"},
+        memory_id="prov-3",
+    )
+    merged = copy.deepcopy(low)
+    merged["body"]["memories"].extend(copy.deepcopy(bad)["body"]["memories"])
+    merged["body_sha256"] = canonical_sha256(merged["body"])
+    with SyncAgentMemory.open(dst2_path, scope=scope) as dst:
+        dst.import_bundle(merged)
+        p_low = Provenance.from_mapping(dst.get("prov-2").metadata["provenance"])
+        assert p_low.source_trust is SourceTrust.EXTERNAL_UNTRUSTED
+        assert "imported-untrusted" in p_low.caveats
+        p_bad = Provenance.from_mapping(dst.get("prov-3").metadata["provenance"])
+        assert p_bad.source_trust is SourceTrust.EXTERNAL_UNTRUSTED
+        assert "imported-untrusted" in p_bad.caveats
+
+
+def test_signed_import_marks_attested_and_keeps_trust(tmp_path: Path) -> None:
+    """P1-1(c): an HMAC-verified import keeps trust and marks records attested."""
+    from mnemocore.agent_memory.portable import _compute_bundle_hmac
+    from mnemocore.agent_memory.provenance import Provenance, SourceTrust
+
+    key = "bundle-signing-secret"
+    scope = _scope("alice", "assistant")
+    dst_path = tmp_path / "signed_import.db"
+    bundle = _provenance_bundle(
+        scope,
+        {
+            "source_trust": "user_direct",
+            "origin": "trusted-feed",
+            "caveats": ["verified upstream"],
+            "derived_from": [],
+        },
+    )
+    bundle["hmac_sha256"] = _compute_bundle_hmac(bundle["body"], key)
+
+    with SyncAgentMemory.open(dst_path, scope=scope) as dst:
+        # Wrong key is rejected before any write.
+        with pytest.raises(BundleError, match="authentication failed"):
+            dst.import_bundle(bundle, signing_key="wrong-key")
+        assert dst.list() == []
+
+        report = dst.import_bundle(bundle, signing_key=key)
+        assert report.imported == 1
+        rec = dst.get("prov-1")
+        prov = Provenance.from_mapping(rec.metadata["provenance"])
+        assert prov.source_trust is SourceTrust.USER_DIRECT  # kept, not capped
+        assert prov.attested is True  # marked attested
+        assert "imported-untrusted" not in prov.caveats
+        assert prov.origin == "trusted-feed"
+        assert "verified upstream" in prov.caveats
