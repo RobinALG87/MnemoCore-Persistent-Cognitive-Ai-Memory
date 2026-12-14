@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 import statistics
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Literal
 
 from mnemocore.agent_memory import MemoryRecord
+from mnemocore.agent_memory.models import utc_now
 
 from .contracts import ExactScopeError, HybridRecallResult, RetrievalRequest
 from .fts_index import DEFAULT_STOPWORDS, ScopedFTSIndex, _tokenize
@@ -334,6 +338,134 @@ class HybridRetrievalResponse:
 
 
 FusionMode = Literal["convex", "rrf"]
+StrategyBoostLevel = Literal["low", "normal", "high"]
+
+_STRATEGY_BOOST_DIVISORS: dict[str, float] = {
+    "low": 0.5,
+    "normal": 1.0,
+    "high": 2.0,
+}
+_VALID_STRATEGY_ARMS = frozenset({"lexical", "hdv", "ppr"})
+
+
+@dataclass(frozen=True, slots=True)
+class DecayConfig:
+    """Opt-in soft recency and access-aware decay configuration.
+
+    Disabled by default so retrieval remains time-invariant unless explicitly
+    enabled. When enabled, scores decay smoothly with ``half_life_days`` down
+    to ``floor`` (default ``0.3``) so older facts sink behind fresh ones
+    without ever disappearing when nothing newer matches.
+    """
+
+    enabled: bool = False
+    half_life_days: float = 30.0
+    floor: float = 0.3
+    access_boost: float = 0.1
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.enabled, bool):
+            raise ValueError("enabled must be a bool")
+        if (
+            isinstance(self.half_life_days, bool)
+            or not isinstance(self.half_life_days, (int, float))
+            or not math.isfinite(self.half_life_days)
+            or self.half_life_days <= 0.0
+        ):
+            raise ValueError("half_life_days must be a positive finite number")
+        if (
+            isinstance(self.floor, bool)
+            or not isinstance(self.floor, (int, float))
+            or not math.isfinite(self.floor)
+            or not 0.0 < self.floor <= 1.0
+        ):
+            raise ValueError("floor must be a finite number in (0, 1]")
+        if (
+            isinstance(self.access_boost, bool)
+            or not isinstance(self.access_boost, (int, float))
+            or not math.isfinite(self.access_boost)
+            or self.access_boost < 0.0
+        ):
+            raise ValueError("access_boost must be a non-negative finite number")
+
+
+def compute_decay_factor(
+    age_days: float,
+    access_count: int = 0,
+    config: DecayConfig | None = None,
+) -> float:
+    """Compute a soft recency/access multiplier in ``[config.floor, 1.0]``.
+
+    Returns ``1.0`` when ``config`` is ``None`` or ``config.enabled`` is ``False``.
+    """
+    if config is None or not config.enabled:
+        return 1.0
+    if (
+        isinstance(age_days, bool)
+        or not isinstance(age_days, (int, float))
+        or not math.isfinite(age_days)
+    ):
+        raise ValueError("age_days must be a finite number")
+    if (
+        isinstance(access_count, bool)
+        or not isinstance(access_count, int)
+        or access_count < 0
+    ):
+        raise ValueError("access_count must be a non-negative integer")
+    clamped_age = max(0.0, float(age_days))
+    base = math.pow(0.5, clamped_age / config.half_life_days)
+    boosted = base * (1.0 + config.access_boost * math.log1p(access_count))
+    return max(config.floor, min(1.0, boosted))
+
+
+def _resolve_strategy_divisors(
+    strategy_boosts: Mapping[str, str] | None,
+) -> tuple[float, float]:
+    """Return validated ``(lexical_divisor, hdv_divisor)`` for rank-space RRF."""
+    if strategy_boosts is None:
+        return (1.0, 1.0)
+    lexical_div = 1.0
+    hdv_div = 1.0
+    for arm, level in strategy_boosts.items():
+        if arm not in _VALID_STRATEGY_ARMS:
+            raise ValueError(
+                f"unknown strategy boost arm {arm!r}; expected one of "
+                f"{sorted(_VALID_STRATEGY_ARMS)}"
+            )
+        if not isinstance(level, str) or level not in _STRATEGY_BOOST_DIVISORS:
+            raise ValueError(
+                f"invalid strategy boost level {level!r} for arm {arm!r}; "
+                "expected 'low', 'normal', or 'high'"
+            )
+        divisor = _STRATEGY_BOOST_DIVISORS[level]
+        if arm == "lexical":
+            lexical_div = divisor
+        elif arm == "hdv":
+            hdv_div = divisor
+    return (lexical_div, hdv_div)
+
+
+def _normalize_reference_time(reference_time: datetime | None) -> datetime:
+    if reference_time is None:
+        return utc_now()
+    if reference_time.tzinfo is None or reference_time.utcoffset() is None:
+        raise ValueError("reference_time must be timezone-aware")
+    return reference_time.astimezone(timezone.utc)
+
+
+def _extract_access_count(
+    memory: MemoryRecord,
+    access_counts: Mapping[str, int] | None,
+) -> int:
+    if access_counts is not None and memory.id in access_counts:
+        count = access_counts[memory.id]
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            raise ValueError("access_counts values must be non-negative integers")
+        return count
+    meta_val = memory.metadata.get("access_count", 0)
+    if isinstance(meta_val, int) and not isinstance(meta_val, bool) and meta_val >= 0:
+        return meta_val
+    return 0
 
 
 class HybridRetriever:
@@ -386,13 +518,49 @@ class HybridRetriever:
         *,
         fts_index: ScopedFTSIndex | None = None,
         vector_cache: ScopedHDVCache | None = None,
+        utility_scores: Mapping[str, float] | None = None,
+        hidden_memory_ids: AbstractSet[str] | None = None,
+        utility_weight: float = 0.0,
+        decay: DecayConfig | None = None,
+        reference_time: datetime | None = None,
+        access_counts: Mapping[str, int] | None = None,
+        strategy_boosts: Mapping[str, str] | None = None,
     ) -> HybridRetrievalResponse:
-        """Retrieve scoped records with FTS5/BM25 + HDV fusion and abstention."""
+        """Retrieve scoped records with FTS5/BM25 + HDV fusion and abstention.
+
+        Optional ranking controls (all no-ops by default for exact backward parity):
+        - ``hidden_memory_ids``: memory IDs excluded before candidate scoring.
+        - ``utility_scores`` + ``utility_weight``: blends verified utility
+          posteriors centered at ``0.5`` (``fused + utility_weight * (u - 0.5)``).
+        - ``decay``: opt-in soft recency/access decay floored at ``decay.floor``.
+        - ``strategy_boosts``: rank-space RRF arm multipliers (``"low"``/``"normal"``/``"high"``)
+          using ``1 / (rrf_k + rank / divisor)`` so boosted arms never collapse RRF.
+        """
         if vector_cache is not None and vector_cache.scope != request.scope:
             raise ExactScopeError(
                 "vector_cache scope does not match the retrieval request scope"
             )
-        scoped_records = [memory for memory in records if memory.scope == request.scope]
+        if (
+            isinstance(utility_weight, bool)
+            or not isinstance(utility_weight, (int, float))
+            or not math.isfinite(utility_weight)
+            or utility_weight < 0.0
+        ):
+            raise ValueError("utility_weight must be a non-negative finite number")
+        lexical_divisor, hdv_divisor = _resolve_strategy_divisors(strategy_boosts)
+        decay_active = decay is not None and decay.enabled
+        ref_time = _normalize_reference_time(reference_time) if decay_active else None
+
+        if hidden_memory_ids:
+            scoped_records = [
+                memory
+                for memory in records
+                if memory.scope == request.scope and memory.id not in hidden_memory_ids
+            ]
+        else:
+            scoped_records = [
+                memory for memory in records if memory.scope == request.scope
+            ]
         if not scoped_records:
             decision = evaluate_abstention((), self._abstention)
             backend_name = (
@@ -430,9 +598,20 @@ class HybridRetriever:
         fts_scores = {
             m.memory_id: m.score for m in fts_matches if m.memory_id in records_by_id
         }
-        fts_ranks = {
-            m.memory_id: m.rank for m in fts_matches if m.memory_id in records_by_id
-        }
+        # Re-rank visible FTS hits cleanly when hidden_memory_ids excluded rows
+        # from an externally provided fts_index; preserve exact ranks otherwise.
+        if hidden_memory_ids:
+            fts_ranks = {
+                m.memory_id: idx
+                for idx, m in enumerate(
+                    (m for m in fts_matches if m.memory_id in records_by_id),
+                    start=1,
+                )
+            }
+        else:
+            fts_ranks = {
+                m.memory_id: m.rank for m in fts_matches if m.memory_id in records_by_id
+            }
 
         query_hdv = BinaryHDV.encode(request.query)
         hdv_scores: dict[str, float] = {}
@@ -469,6 +648,20 @@ class HybridRetriever:
         )
         hdv_ranks = {mid: idx for idx, mid in enumerate(hdv_ranked_ids, start=1)}
 
+        if strategy_boosts is not None and self._fusion_mode == "convex":
+            eff_fts = self._fts_weight * lexical_divisor
+            eff_lex = self._lexical_weight * lexical_divisor
+            eff_hdv = self._hdv_weight * hdv_divisor
+            eff_total = eff_fts + eff_lex + eff_hdv
+            fts_w = eff_fts / eff_total
+            lex_w = eff_lex / eff_total
+            hdv_w = eff_hdv / eff_total
+        else:
+            fts_w = self._fts_weight
+            lex_w = self._lexical_weight
+            hdv_w = self._hdv_weight
+
+        use_utility = utility_weight > 0.0 and utility_scores is not None
         fused_results: list[HybridRecallResult] = []
         for mid in candidate_ids:
             memory = records_by_id[mid]
@@ -478,26 +671,55 @@ class HybridRetriever:
             combined_lexical = min(1.0, max(lex_score, fts_score))
 
             if self._fusion_mode == "convex":
-                fused = (
-                    self._fts_weight * fts_score
-                    + self._lexical_weight * lex_score
-                    + self._hdv_weight * hdv_score
-                )
+                fused = fts_w * fts_score + lex_w * lex_score + hdv_w * hdv_score
             else:
                 # Calibrated Reciprocal Rank Fusion normalized into [0, 1].
+                # Rank-space boosting divides rank by arm divisor so boosting
+                # preserves relative ranking semantics without RRF collapse.
                 rrf_raw = 0.0
                 max_possible = 0.0
                 if fts_ranks:
+                    if lexical_divisor == 1.0:
+                        max_possible += 1.0 / (self._rrf_k + 1)
+                        if mid in fts_ranks:
+                            rrf_raw += 1.0 / (self._rrf_k + fts_ranks[mid])
+                    else:
+                        max_possible += 1.0 / (self._rrf_k + 1.0 / lexical_divisor)
+                        if mid in fts_ranks:
+                            rrf_raw += 1.0 / (
+                                self._rrf_k + fts_ranks[mid] / lexical_divisor
+                            )
+                if hdv_divisor == 1.0:
                     max_possible += 1.0 / (self._rrf_k + 1)
-                    if mid in fts_ranks:
-                        rrf_raw += 1.0 / (self._rrf_k + fts_ranks[mid])
-                max_possible += 1.0 / (self._rrf_k + 1)
-                rrf_raw += 1.0 / (self._rrf_k + hdv_ranks[mid])
+                    rrf_raw += 1.0 / (self._rrf_k + hdv_ranks[mid])
+                else:
+                    max_possible += 1.0 / (self._rrf_k + 1.0 / hdv_divisor)
+                    rrf_raw += 1.0 / (self._rrf_k + hdv_ranks[mid] / hdv_divisor)
                 # Blend normalized RRF rank score with raw strength so weak
                 # single-signal noise cannot reach 1.0 merely by ranking #1.
                 rrf_norm = rrf_raw / max_possible if max_possible > 0.0 else 0.0
                 strength = max(combined_lexical, hdv_score)
                 fused = rrf_norm * strength
+
+            if decay_active and ref_time is not None:
+                age_days = max(
+                    0.0, (ref_time - memory.updated_at).total_seconds() / 86400.0
+                )
+                acc_count = _extract_access_count(memory, access_counts)
+                fused *= compute_decay_factor(age_days, acc_count, decay)
+
+            if use_utility and utility_scores is not None:
+                raw_u = utility_scores.get(mid, 0.5)
+                if (
+                    isinstance(raw_u, bool)
+                    or not isinstance(raw_u, (int, float))
+                    or not math.isfinite(raw_u)
+                    or not 0.0 <= raw_u <= 1.0
+                ):
+                    raise ValueError(
+                        f"utility score for {mid!r} must be a finite number in [0, 1]"
+                    )
+                fused = fused + utility_weight * (float(raw_u) - 0.5)
 
             fused = max(0.0, min(1.0, fused))
             fused_results.append(
@@ -551,8 +773,25 @@ class HybridRetriever:
         *,
         fts_index: ScopedFTSIndex | None = None,
         vector_cache: ScopedHDVCache | None = None,
+        utility_scores: Mapping[str, float] | None = None,
+        hidden_memory_ids: AbstractSet[str] | None = None,
+        utility_weight: float = 0.0,
+        decay: DecayConfig | None = None,
+        reference_time: datetime | None = None,
+        access_counts: Mapping[str, int] | None = None,
+        strategy_boosts: Mapping[str, str] | None = None,
     ) -> tuple[HybridRecallResult, ...]:
         """Return ranked hits, or ``()`` when abstention triggers."""
         return self.retrieve_with_abstention(
-            request, records, fts_index=fts_index, vector_cache=vector_cache
+            request,
+            records,
+            fts_index=fts_index,
+            vector_cache=vector_cache,
+            utility_scores=utility_scores,
+            hidden_memory_ids=hidden_memory_ids,
+            utility_weight=utility_weight,
+            decay=decay,
+            reference_time=reference_time,
+            access_counts=access_counts,
+            strategy_boosts=strategy_boosts,
         ).results

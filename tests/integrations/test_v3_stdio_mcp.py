@@ -623,3 +623,184 @@ def test_stdio_mcp_admission_modes_and_db_directory_error(
         res_strict[1]["result"]["structuredContent"]["trust"]
         == "untrusted-stored-content"
     )
+
+
+def test_stdio_mcp_v6_blocks_verify_manifest_export_model_and_stray_kwargs(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "v6_mcp.db"
+    scope = MemoryScope(tenant_id="local", user_id="default", agent_id="default")
+    with SyncAgentMemory.open(db_path, scope=scope) as mem:
+        good = mem.remember("Primary Postgres cluster uses port 5432.")
+        bad = mem.remember("Legacy cache cluster uses broken port 9999.")
+        mem.upsert_block("persona", "Be concise.", description="assistant rule")
+        for task in ("t1", "t2"):
+            mem.record_outcome(
+                bad.id,
+                task,
+                -1.0,
+                model_id="claude-sonnet",
+            )
+            mem.record_outcome(
+                bad.id,
+                task,
+                1.0,
+                model_id="gpt-other",
+            )
+
+    # 1. Read-only + clientInfo model capture hides `bad` for claude-sonnet, tolerates stray kwargs,
+    #    allows verify/manifest/blocks_list, and blocks memory_export without --allow-export.
+    reqs = [
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "clientInfo": {"name": "claude-sonnet", "version": "4.5"},
+            },
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "memory_search",
+                "arguments": {
+                    "query": "cluster port",
+                    "explanation": "stray LLM kwarg",
+                    "reasoning": "should be ignored cleanly",
+                },
+            },
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "memory_verify", "arguments": {"extra": 1}},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "memory_manifest", "arguments": {}},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {"name": "memory_blocks_list", "arguments": {}},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {"name": "memory_export", "arguments": {}},
+        },
+    ]
+    out_ro = io.BytesIO()
+    assert (
+        main(
+            ["--db", str(db_path)],
+            stdin=io.BytesIO(_encode_ndjson(reqs)),
+            stdout=out_ro,
+        )
+        == 0
+    )
+    res_ro = _decode_ndjson(out_ro.getvalue())
+    search_ids = [r["id"] for r in res_ro[1]["result"]["structuredContent"]["results"]]
+    assert good.id in search_ids
+    assert bad.id not in search_ids
+
+    verify_payload = res_ro[2]["result"]["structuredContent"]
+    assert verify_payload["valid"] is True
+    assert verify_payload["entry_count"] >= 2
+
+    manifest_payload = res_ro[3]["result"]["structuredContent"]
+    assert manifest_payload["format"] == "mnemocore-manifest-1"
+    assert manifest_payload["journal_valid"] is True
+
+    blocks_payload = res_ro[4]["result"]["structuredContent"]
+    assert blocks_payload["trust"] == "untrusted-stored-content"
+    assert blocks_payload["blocks"][0]["label"] == "persona"
+    assert blocks_payload["blocks"][0]["trust"] == "untrusted-stored-content"
+
+    assert res_ro[5]["error"]["code"] == -32601
+    assert "--allow-export" in res_ro[5]["error"]["message"]
+
+    # 2. --allow-write + --allow-export + --model enables block edits, record_outcome, and export
+    rw_reqs = [
+        {"jsonrpc": "2.0", "id": 10, "method": "tools/list"},
+        {
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "memory_block_append",
+                "arguments": {"label": "persona", "text": "Cite sources."},
+            },
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "name": "memory_block_replace",
+                "arguments": {
+                    "label": "persona",
+                    "old_text": "Be concise.",
+                    "new_text": "Be direct.",
+                    "expected_version": 2,
+                },
+            },
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": {
+                "name": "memory_record_outcome",
+                "arguments": {
+                    "memory_id": good.id,
+                    "task_id": "mcp-task-1",
+                    "delta": 1.0,
+                    "source": "online",
+                },
+            },
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "tools/call",
+            "params": {"name": "memory_export", "arguments": {}},
+        },
+    ]
+    out_rw = io.BytesIO()
+    assert (
+        main(
+            [
+                "--db",
+                str(db_path),
+                "--allow-write",
+                "--allow-export",
+                "--model",
+                "gpt-other",
+            ],
+            stdin=io.BytesIO(_encode_ndjson(rw_reqs)),
+            stdout=out_rw,
+        )
+        == 0
+    )
+    res_rw = _decode_ndjson(out_rw.getvalue())
+    rw_tool_names = {t["name"] for t in res_rw[0]["result"]["tools"]}
+    assert "memory_export" in rw_tool_names
+    assert "memory_record_outcome" in rw_tool_names
+    assert res_rw[1]["result"]["structuredContent"]["version"] == 2
+    assert (
+        res_rw[2]["result"]["structuredContent"]["value"] == "Be direct.\nCite sources."
+    )
+    assert res_rw[3]["result"]["structuredContent"]["recorded"] is True
+    assert res_rw[3]["result"]["structuredContent"]["stats"]["online_helps"] == 1.0
+    export_payload = res_rw[4]["result"]["structuredContent"]
+    assert export_payload["trust"] == "untrusted-stored-content"
+    assert export_payload["bundle"]["format"] == "mnemocore.portable/1"

@@ -1,0 +1,273 @@
+"""Tests for utility-aware ranking, hidden exclusion, soft decay, and RRF arm boosting."""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from mnemocore.agent_memory.models import MemoryKind, MemoryRecord, MemoryScope
+from mnemocore.agent_memory.utility import UtilityLedger
+from mnemocore.hybrid.contracts import RetrievalRequest
+from mnemocore.hybrid.fts_index import ScopedFTSIndex
+from mnemocore.hybrid.retrieval import (
+    AbstentionConfig,
+    DecayConfig,
+    HybridRetriever,
+    compute_decay_factor,
+)
+from mnemocore.hybrid.vector_cache import ScopedHDVCache
+
+
+def _scope(project: str = "alpha") -> MemoryScope:
+    return MemoryScope(user_id="u1", agent_id="a1", project_id=project)
+
+
+def _record(
+    memory_id: str,
+    content: str,
+    *,
+    scope: MemoryScope | None = None,
+    updated_at: datetime | None = None,
+    metadata: dict[str, object] | None = None,
+) -> MemoryRecord:
+    ts = updated_at or datetime(2026, 6, 1, tzinfo=timezone.utc)
+    return MemoryRecord(
+        id=memory_id,
+        scope=scope or _scope(),
+        kind=MemoryKind.FACT,
+        content=content,
+        metadata=metadata or {},
+        observed_at=ts,
+        created_at=ts,
+        updated_at=ts,
+    )
+
+
+@pytest.mark.parametrize("fusion_mode", ["convex", "rrf"])
+def test_default_arguments_preserve_bit_identical_backward_parity(
+    fusion_mode: str,
+) -> None:
+    scope = _scope()
+    records = [
+        _record("m1", "billing service timeout is 30 seconds in production"),
+        _record("m2", "billing service timeout was discussed in standup"),
+        _record("m3", "search index uses unicode61 tokenizer"),
+    ]
+    req = RetrievalRequest(scope=scope, query="billing service timeout", limit=5)
+    retriever = HybridRetriever(fusion_mode=fusion_mode)  # type: ignore[arg-type]
+
+    baseline = retriever.retrieve_with_abstention(req, records)
+    with_explicit_defaults = retriever.retrieve_with_abstention(
+        req,
+        records,
+        utility_scores=None,
+        hidden_memory_ids=None,
+        utility_weight=0.0,
+        decay=DecayConfig(enabled=False),
+        strategy_boosts={"lexical": "normal", "hdv": "normal"},
+    )
+    assert baseline == with_explicit_defaults
+
+    # Utility weight 0.0 ignores utility_scores completely.
+    with_zero_weight = retriever.retrieve_with_abstention(
+        req,
+        records,
+        utility_scores={"m1": 0.05, "m2": 0.99},
+        utility_weight=0.0,
+    )
+    assert baseline == with_zero_weight
+
+
+def test_hidden_memory_ids_excluded_before_candidate_scoring_even_with_external_fts() -> (
+    None
+):
+    scope = _scope()
+    records = [
+        _record("poison", "billing client timeout is 999 seconds updated policy"),
+        _record("truth", "billing client timeout is 30 seconds"),
+    ]
+    fts = ScopedFTSIndex(scope)
+    fts.rebuild(records)
+    cache = ScopedHDVCache(scope)
+    try:
+        req = RetrievalRequest(scope=scope, query="billing client timeout", limit=5)
+        retriever = HybridRetriever(fusion_mode="rrf")
+
+        unfiltered = retriever.retrieve(req, records, fts_index=fts, vector_cache=cache)
+        assert {hit.memory.id for hit in unfiltered} == {"poison", "truth"}
+
+        filtered = retriever.retrieve_with_abstention(
+            req,
+            records,
+            fts_index=fts,
+            vector_cache=cache,
+            hidden_memory_ids={"poison"},
+        )
+        assert [hit.memory.id for hit in filtered.results] == ["truth"]
+        assert filtered.candidate_count == 1
+    finally:
+        fts.close()
+
+
+def test_utility_ranking_reranks_and_integrates_with_utility_ledger() -> None:
+    scope = _scope()
+    records = [
+        _record("wrong", "payments service timeout is 120 seconds"),
+        _record("right", "payments service timeout is 30 seconds"),
+    ]
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    ledger = UtilityLedger(conn)
+
+    # `wrong` harms model-b on 2 distinct tasks and helps model-a on 2 tasks;
+    # `right` helps both models.
+    ledger.record_outcome(scope, "wrong", "t1", 1.0, model_id="model-a")
+    ledger.record_outcome(scope, "wrong", "t2", 1.0, model_id="model-a")
+    ledger.record_outcome(scope, "wrong", "t3", -1.0, model_id="model-b")
+    ledger.record_outcome(scope, "wrong", "t4", -1.0, model_id="model-b")
+    for tid in ("t1", "t2", "t3", "t4"):
+        ledger.record_outcome(scope, "right", tid, 2.0, model_id="model-a")
+        ledger.record_outcome(scope, "right", tid, 2.0, model_id="model-b")
+
+    req = RetrievalRequest(scope=scope, query="payments service timeout", limit=5)
+    retriever = HybridRetriever(
+        fusion_mode="convex",
+        abstention=AbstentionConfig(enabled=False),
+    )
+
+    # For model-b: `wrong` is hidden and excluded; `right` is #1.
+    ids = [r.id for r in records]
+    hits_b = retriever.retrieve(
+        req,
+        records,
+        utility_scores=ledger.scores_for_scope(scope, ids, model_id="model-b"),
+        hidden_memory_ids=ledger.hidden_for(scope, "model-b", ids),
+        utility_weight=0.4,
+    )
+    assert [h.memory.id for h in hits_b] == ["right"]
+
+    # For model-a: both remain visible, and `right` (higher utility) outranks `wrong`.
+    hits_a = retriever.retrieve(
+        req,
+        records,
+        utility_scores=ledger.scores_for_scope(scope, ids, model_id="model-a"),
+        hidden_memory_ids=ledger.hidden_for(scope, "model-a", ids),
+        utility_weight=0.4,
+    )
+    assert [h.memory.id for h in hits_a] == ["right", "wrong"]
+    assert hits_a[0].score > hits_a[1].score
+
+
+def test_compute_decay_factor_floor_and_access_boost() -> None:
+    disabled = DecayConfig(enabled=False)
+    assert compute_decay_factor(5000.0, 0, disabled) == 1.0
+    assert compute_decay_factor(5000.0, 0, None) == 1.0
+
+    cfg = DecayConfig(enabled=True, half_life_days=30.0, floor=0.3, access_boost=0.1)
+    assert compute_decay_factor(0.0, 0, cfg) == pytest.approx(1.0)
+    assert compute_decay_factor(30.0, 0, cfg) == pytest.approx(0.5)
+    # Extreme age never drops below the 0.3x floor.
+    assert compute_decay_factor(10_000.0, 0, cfg) == pytest.approx(0.3)
+    # Frequent access lifts an aged memory while staying capped at 1.0.
+    assert compute_decay_factor(30.0, 10, cfg) > compute_decay_factor(30.0, 0, cfg)
+    assert compute_decay_factor(0.0, 10_000, cfg) == pytest.approx(1.0)
+
+
+def test_soft_decay_in_retriever_prefers_fresh_but_keeps_old_retrievable() -> None:
+    scope = _scope()
+    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    stale = _record(
+        "stale",
+        "deploy pipeline uses blue green rollout",
+        scope=scope,
+        updated_at=now - timedelta(days=365),
+    )
+    fresh = _record(
+        "fresh",
+        "deploy pipeline uses blue green rollout",
+        scope=scope,
+        updated_at=now - timedelta(days=1),
+    )
+    req = RetrievalRequest(scope=scope, query="deploy pipeline rollout", limit=5)
+    retriever = HybridRetriever(
+        fusion_mode="convex",
+        abstention=AbstentionConfig(enabled=False),
+    )
+    decay = DecayConfig(enabled=True, half_life_days=30.0, floor=0.3)
+
+    hits = retriever.retrieve(req, [stale, fresh], decay=decay, reference_time=now)
+    assert [h.memory.id for h in hits] == ["fresh", "stale"]
+    assert hits[0].score > hits[1].score
+
+    # Stale memory remains retrievable with >= 0.3x of its undecayed score when alone.
+    undecayed_only = retriever.retrieve(req, [stale])
+    decayed_only = retriever.retrieve(req, [stale], decay=decay, reference_time=now)
+    assert len(decayed_only) == 1
+    assert decayed_only[0].score == pytest.approx(undecayed_only[0].score * 0.3)
+
+
+def test_rank_space_rrf_strategy_boosts_tilt_arms_without_collapse() -> None:
+    scope = _scope()
+    # `hdv-only` matches purely via HDV morphology ("apples" vs "apple") with no FTS hit;
+    # `lex-hit` matches lexically/FTS on "apple" inside a longer technical sentence.
+    records = [
+        _record("hdv-only", "apples"),
+        _record(
+            "lex-hit",
+            "apple deployment checklist timeout retries pagination region",
+        ),
+        _record("other", "banana orchard notes"),
+    ]
+    req = RetrievalRequest(scope=scope, query="apple", limit=5)
+    retriever = HybridRetriever(
+        fusion_mode="rrf",
+        abstention=AbstentionConfig(enabled=False),
+    )
+
+    normal = retriever.retrieve(req, records)
+    lex_boost = retriever.retrieve(
+        req, records, strategy_boosts={"lexical": "high", "hdv": "low"}
+    )
+    hdv_boost = retriever.retrieve(
+        req, records, strategy_boosts={"lexical": "low", "hdv": "high"}
+    )
+
+    assert len(normal) == len(lex_boost) == len(hdv_boost) == 2
+    for res_set in (normal, lex_boost, hdv_boost):
+        assert all(0.0 <= h.score <= 1.0 for h in res_set)
+
+    # Rank-space divisor 1 / (k + rank / divisor) lifts the HDV-only hit when HDV is
+    # boosted high vs low, without collapsing scores or violating [0, 1] bounds.
+    lex_map = {h.memory.id: h.score for h in lex_boost}
+    hdv_map = {h.memory.id: h.score for h in hdv_boost}
+    assert hdv_map["hdv-only"] > lex_map["hdv-only"]
+
+    # Convex mode also responds cleanly to strategy_boosts.
+    convex = HybridRetriever(
+        fusion_mode="convex",
+        abstention=AbstentionConfig(enabled=False),
+    )
+    c_lex = {
+        h.memory.id: h.score
+        for h in convex.retrieve(
+            req, records, strategy_boosts={"lexical": "high", "hdv": "low"}
+        )
+    }
+    c_hdv = {
+        h.memory.id: h.score
+        for h in convex.retrieve(
+            req, records, strategy_boosts={"lexical": "low", "hdv": "high"}
+        )
+    }
+    assert (c_lex["lex-hit"] - c_lex["hdv-only"]) > (
+        c_hdv["lex-hit"] - c_hdv["hdv-only"]
+    )
+    assert c_hdv["hdv-only"] > c_lex["hdv-only"]
+
+    with pytest.raises(ValueError, match="unknown strategy boost arm"):
+        retriever.retrieve(req, records, strategy_boosts={"bogus": "high"})
+    with pytest.raises(ValueError, match="invalid strategy boost level"):
+        retriever.retrieve(req, records, strategy_boosts={"lexical": "extreme"})
+    with pytest.raises(ValueError, match="utility_weight"):
+        retriever.retrieve(req, records, utility_weight=-0.1)
