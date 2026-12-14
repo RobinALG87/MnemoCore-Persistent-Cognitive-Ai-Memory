@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import closing
 from pathlib import Path
 from typing import Any, Optional
 
@@ -21,7 +20,7 @@ from .sqlite_explain import (
     _load_evidence_lineages,
     _timeline_validity_value_sql,
 )
-from .sqlite_writes import _connect
+from .sqlite_writes import _connection_scope
 from .timeline import normalize_timeline_query
 
 
@@ -112,7 +111,7 @@ def _recall_evidence_ids_for_scopes(
         roots_by_scope.setdefault(row_scope, {})[row["id"]] = row["lifecycle_event_id"]
     evidence_ids: dict[str, tuple[str, ...]] = {}
     try:
-        with closing(_connect(path)) as connection:
+        with _connection_scope(path) as connection:
             connection.row_factory = sqlite3.Row
             for row_scope, root_event_ids in roots_by_scope.items():
                 lineages = _load_evidence_lineages(
@@ -257,7 +256,7 @@ def _fts_candidate_provider(
     parameters.append(fetch_limit)
 
     try:
-        with closing(_connect(path)) as connection:
+        with _connection_scope(path) as connection:
             connection.row_factory = sqlite3.Row
             rows = connection.execute(sql, parameters).fetchall()
     except sqlite3.Error as error:

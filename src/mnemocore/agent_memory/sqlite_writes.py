@@ -8,8 +8,9 @@ import os
 import sqlite3
 import stat
 import threading
-from collections.abc import Mapping, Sequence
-from contextlib import closing
+import weakref
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -57,6 +58,142 @@ _CACHE_LOCK = threading.Lock()
 _MAX_PATH_CACHE_ENTRIES = 4096
 _WAL_VERIFIED_FILES: dict[str, tuple[int, int]] = {}
 _RESTRICTED_FILE_CACHE: dict[str, tuple[int, int, int]] = {}
+_THREAD_ACTIVE_CONNS = threading.local()
+_CONNECTION_HOLDERS_BY_PATH: dict[str, list[weakref.ref[Any]]] = {}
+
+
+class _ConnectionHolder:
+    """Mutable container owning one reusable SQLite connection for a store."""
+
+    __slots__ = ("path", "path_key", "conn", "__weakref__")
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.path_key = _canonical_path_key(path)
+        self.conn: sqlite3.Connection | None = None
+
+    def get_or_open(self) -> sqlite3.Connection:
+        if self.conn is None:
+            self.conn = _connect(self.path, check_same_thread=False)
+        return self.conn
+
+    def close(self) -> None:
+        conn, self.conn = self.conn, None
+        if conn is not None:
+            try:
+                if conn.in_transaction:
+                    conn.rollback()
+            except sqlite3.Error:
+                pass
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+
+
+def _register_connection_holder(holder: _ConnectionHolder) -> None:
+    if str(holder.path) == ":memory:":
+        return
+    with _CACHE_LOCK:
+        bucket = _CONNECTION_HOLDERS_BY_PATH.setdefault(holder.path_key, [])
+        bucket[:] = [ref for ref in bucket if ref() is not None]
+        bucket.append(weakref.ref(holder))
+
+
+def _unregister_connection_holder(holder: _ConnectionHolder) -> None:
+    if str(holder.path) == ":memory:":
+        return
+    with _CACHE_LOCK:
+        bucket = _CONNECTION_HOLDERS_BY_PATH.get(holder.path_key)
+        if not bucket:
+            return
+        remaining = [
+            ref for ref in bucket if (obj := ref()) is not None and obj is not holder
+        ]
+        if remaining:
+            _CONNECTION_HOLDERS_BY_PATH[holder.path_key] = remaining
+        else:
+            _CONNECTION_HOLDERS_BY_PATH.pop(holder.path_key, None)
+
+
+def _close_cached_connections(path: Path) -> None:
+    """Close any open pooled connections targeting *path* (safe before os.replace)."""
+    if str(path) == ":memory:":
+        return
+    key = _canonical_path_key(path)
+    with _CACHE_LOCK:
+        refs = list(_CONNECTION_HOLDERS_BY_PATH.get(key, ()))
+    for ref in refs:
+        holder = ref()
+        if holder is not None:
+            holder.close()
+
+
+@contextmanager
+def _bind_connection(
+    path: Path, connection: sqlite3.Connection
+) -> Iterator[sqlite3.Connection]:
+    key = _canonical_path_key(path) if str(path) != ":memory:" else ":memory:"
+    by_path: dict[str, sqlite3.Connection] | None = getattr(
+        _THREAD_ACTIVE_CONNS, "by_path", None
+    )
+    if by_path is None:
+        by_path = {}
+        _THREAD_ACTIVE_CONNS.by_path = by_path
+    previous = by_path.get(key)
+    by_path[key] = connection
+    try:
+        yield connection
+    finally:
+        if previous is None:
+            by_path.pop(key, None)
+        else:
+            by_path[key] = previous
+
+
+@contextmanager
+def _connection_scope(
+    path: Path,
+    *,
+    connect_fn: Callable[[Path], sqlite3.Connection] | None = None,
+) -> Iterator[sqlite3.Connection]:
+    """Yield a thread-bound reusable SQLite connection or open a short-lived one."""
+    if connect_fn is not None and connect_fn is not _connect:
+        connection = connect_fn(path)
+        try:
+            yield connection
+        finally:
+            connection.close()
+        return
+
+    key = _canonical_path_key(path) if str(path) != ":memory:" else ":memory:"
+    by_path: dict[str, sqlite3.Connection] | None = getattr(
+        _THREAD_ACTIVE_CONNS, "by_path", None
+    )
+    reused = by_path.get(key) if by_path is not None else None
+    if reused is not None:
+        prev_row_factory = reused.row_factory
+        try:
+            yield reused
+        except BaseException:
+            if reused.in_transaction:
+                try:
+                    reused.rollback()
+                except sqlite3.Error:
+                    pass
+            raise
+        finally:
+            try:
+                reused.row_factory = prev_row_factory
+            except sqlite3.Error:
+                pass
+        return
+
+    connection = _connect(path)
+    try:
+        yield connection
+    finally:
+        connection.close()
 
 
 def _canonical_path_key(path: Path) -> str:
@@ -74,9 +211,10 @@ def _stat_identity(path: Path) -> tuple[int, int] | None:
 
 
 def _invalidate_connection_caches(path: Path) -> None:
-    """Drop cached WAL and permission state for *path* and its WAL/SHM sidecars."""
+    """Drop cached WAL, permission state, and pooled connections for *path*."""
     if str(path) == ":memory:":
         return
+    _close_cached_connections(path)
     keys = (
         _canonical_path_key(path),
         _canonical_path_key(Path(f"{path}-wal")),
@@ -121,7 +259,7 @@ def _restrict_database_files(path: Path) -> None:
                 )
 
 
-def _connect(path: Path) -> sqlite3.Connection:
+def _connect(path: Path, *, check_same_thread: bool = True) -> sqlite3.Connection:
     is_memory = str(path) == ":memory:"
     path_key: str | None = None
     needs_wal = True
@@ -133,7 +271,7 @@ def _connect(path: Path) -> sqlite3.Connection:
                 if _WAL_VERIFIED_FILES.get(path_key) == identity:
                     needs_wal = False
 
-    connection = sqlite3.connect(path, timeout=10)
+    connection = sqlite3.connect(path, timeout=10, check_same_thread=check_same_thread)
     try:
         if needs_wal:
             row = connection.execute("PRAGMA journal_mode=WAL").fetchone()
@@ -149,6 +287,10 @@ def _connect(path: Path) -> sqlite3.Connection:
                         if len(_WAL_VERIFIED_FILES) >= _MAX_PATH_CACHE_ENTRIES:
                             _WAL_VERIFIED_FILES.clear()
                         _WAL_VERIFIED_FILES[path_key] = post_identity
+        if not is_memory:
+            connection.execute("PRAGMA synchronous=NORMAL")
+        connection.execute("PRAGMA temp_store=MEMORY")
+        connection.execute("PRAGMA cache_size=-16384")
         connection.execute("PRAGMA foreign_keys=ON")
         connection.execute("PRAGMA busy_timeout=10000")
     except sqlite3.Error:
@@ -503,7 +645,7 @@ def _remember(
     valid_to: Optional[str],
 ) -> MemoryRecord:
     try:
-        with closing(_connect(path)) as connection:
+        with _connection_scope(path) as connection:
             try:
                 connection.execute("BEGIN IMMEDIATE")
                 record = _remember_on_conn(
@@ -549,7 +691,7 @@ def _remember_many(
     ):
         raise ValidationError("source_memory_ids must contain non-blank strings")
     try:
-        with closing(_connect(path)) as connection:
+        with _connection_scope(path) as connection:
             connection.row_factory = sqlite3.Row
             try:
                 connection.execute("BEGIN IMMEDIATE")
@@ -730,7 +872,7 @@ def _get(
         sql += " AND m.status != ?"
         parameters.append(MemoryStatus.FORGOTTEN.value)
     try:
-        with closing(_connect(path)) as connection:
+        with _connection_scope(path) as connection:
             connection.row_factory = sqlite3.Row
             row = connection.execute(sql, parameters).fetchone()
     except sqlite3.Error as error:
@@ -748,7 +890,7 @@ def _forget(
     reason: Optional[str],
 ) -> MemoryRecord:
     try:
-        with closing(_connect(path)) as connection:
+        with _connection_scope(path) as connection:
             connection.row_factory = sqlite3.Row
             try:
                 connection.execute("BEGIN IMMEDIATE")
@@ -995,7 +1137,7 @@ def _supersede(
 ) -> MemoryRecord:
     """Atomically supersede one active fact in one exact scope."""
     try:
-        with closing(_connect(path)) as connection:
+        with _connection_scope(path) as connection:
             connection.row_factory = sqlite3.Row
             try:
                 connection.execute("BEGIN IMMEDIATE")
@@ -1414,7 +1556,7 @@ def _list(
     sql += " ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?"
     parameters.extend((limit, offset))
     try:
-        with closing(_connect(path)) as connection:
+        with _connection_scope(path) as connection:
             connection.row_factory = sqlite3.Row
             rows = connection.execute(sql, parameters).fetchall()
     except sqlite3.Error as error:
@@ -1428,7 +1570,7 @@ def _history(
     memory_id: str,
 ) -> list[MemoryHistoryEntry]:
     try:
-        with closing(_connect(path)) as connection:
+        with _connection_scope(path) as connection:
             connection.row_factory = sqlite3.Row
             exists = connection.execute(
                 "SELECT 1 FROM memories WHERE scope_key = ? AND id = ?",

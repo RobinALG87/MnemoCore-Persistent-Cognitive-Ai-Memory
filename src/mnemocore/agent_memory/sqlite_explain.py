@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Mapping, Sequence
-from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -32,7 +31,7 @@ from .sqlite_codecs import (
     _timestamp_to_storage,
 )
 from .sqlite_rebuild import _record_from_remembered_event
-from .sqlite_writes import _connect
+from .sqlite_writes import _connection_scope
 from .timeline import normalize_timeline_query, parse_superseded_payload
 
 
@@ -367,7 +366,7 @@ def _explain(
     valid_to_sql = _legacy_compatible_timestamp_sql(validity_to_value_sql)
 
     try:
-        with closing(_connect(path)) as connection:
+        with _connection_scope(path) as connection:
             connection.row_factory = sqlite3.Row
             try:
                 connection.execute("BEGIN")

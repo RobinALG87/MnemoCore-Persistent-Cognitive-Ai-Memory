@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import builtins
 import sqlite3
+import weakref
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, TypeVar
 
@@ -50,18 +50,24 @@ from .sqlite_recall import _apply_hdv_rerank as _recall_apply_hdv_rerank
 from .sqlite_recall import _recall
 from .sqlite_recall import _rows_to_recall_results as _recall_rows_to_recall_results
 from .sqlite_writes import (
+    _bind_connection,
     _canonical_json,
+    _close_cached_connections,
     _connect,
+    _connection_scope,
+    _ConnectionHolder,
     _forget,
     _get,
     _history,
     _initialize_schema,
     _invalidate_connection_caches,
     _list,
+    _register_connection_holder,
     _remember,
     _remember_many,
     _supersede,
     _thaw_json,
+    _unregister_connection_holder,
 )
 from .store import MemoryWrite
 from .utility import OutcomeSource, PrunePolicy, UtilityLedger, UtilityStats
@@ -77,8 +83,28 @@ def _with_conn(
     path: Path,
     operation: Callable[[sqlite3.Connection], _T],
 ) -> _T:
-    with closing(_connect(path)) as connection:
+    with _connection_scope(path) as connection:
         return operation(connection)
+
+
+def _scope_watermark(
+    conn: sqlite3.Connection, scope: MemoryScope
+) -> tuple[int, int, str]:
+    row = conn.execute(
+        """
+        SELECT
+            COALESCE((SELECT MAX(rowid) FROM memory_events WHERE scope_key = ?), 0),
+            (SELECT COUNT(*) FROM memories WHERE scope_key = ? AND status = ?),
+            COALESCE((SELECT MAX(updated_at) FROM memories WHERE scope_key = ?), '')
+        """,
+        (
+            scope.scope_key,
+            scope.scope_key,
+            MemoryStatus.ACTIVE.value,
+            scope.scope_key,
+        ),
+    ).fetchone()
+    return (int(row[0]), int(row[1]), str(row[2]))
 
 
 def _apply_hdv_rerank(
@@ -120,6 +146,11 @@ class SQLiteMemoryStore:
         self._path = path
         self._closed = False
         self._lifecycle_lock = asyncio.Lock()
+        self._conn_holder = _ConnectionHolder(path)
+        _register_connection_holder(self._conn_holder)
+        self._conn_finalizer = weakref.finalize(
+            self, _ConnectionHolder.close, self._conn_holder
+        )
 
     @classmethod
     async def open(cls, path: str | Path) -> SQLiteMemoryStore:
@@ -137,6 +168,9 @@ class SQLiteMemoryStore:
     async def close(self) -> None:
         async with self._lifecycle_lock:
             self._closed = True
+            _unregister_connection_holder(self._conn_holder)
+            await asyncio.to_thread(self._conn_holder.close)
+            self._conn_finalizer.detach()
 
     async def _run(
         self,
@@ -151,7 +185,20 @@ class SQLiteMemoryStore:
 
             def run_locked() -> _T:
                 with database_operation_lock(self._path):
-                    return worker(self._path, *args, **kwargs)
+                    conn = self._conn_holder.get_or_open()
+                    before_changes = conn.total_changes
+                    with _bind_connection(self._path, conn):
+                        result = worker(self._path, *args, **kwargs)
+                    if (
+                        self._conn_holder.conn is conn
+                        and conn.total_changes != before_changes
+                        and not conn.in_transaction
+                    ):
+                        try:
+                            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                        except sqlite3.Error:
+                            pass
+                    return result
 
             worker_task = asyncio.create_task(asyncio.to_thread(run_locked))
             try:
@@ -366,6 +413,10 @@ class SQLiteMemoryStore:
     async def rebuild(self, scope: MemoryScope) -> int:
         return await self._run(_rebuild, scope)
 
+    async def scope_watermark(self, scope: MemoryScope) -> tuple[int, int, str]:
+        """Return a monotonic content-free change marker for *scope*."""
+        return await self._run(_with_conn, lambda conn: _scope_watermark(conn, scope))
+
     async def erase(
         self,
         scope: MemoryScope,
@@ -380,6 +431,7 @@ class SQLiteMemoryStore:
             *,
             cascade: bool,
         ) -> ErasureReceipt:
+            _close_cached_connections(path)
             try:
                 return physically_erase(
                     path,

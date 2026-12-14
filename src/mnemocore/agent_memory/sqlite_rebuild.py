@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Mapping
-from contextlib import closing
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -24,7 +23,7 @@ from .sqlite_codecs import (
     _timestamp_from_storage,
     _timestamp_to_storage,
 )
-from .sqlite_writes import _canonical_json, _connect
+from .sqlite_writes import _canonical_json, _connection_scope
 from .timeline import parse_superseded_payload
 
 
@@ -691,7 +690,7 @@ def _validate_rebuild_ownership(
 def _rebuild(path: Path, scope: MemoryScope) -> int:
     """Atomically rebuild one exact scope's projections from immutable events."""
     try:
-        with closing(_connect(path)) as connection:
+        with _connection_scope(path) as connection:
             connection.row_factory = sqlite3.Row
             try:
                 connection.execute("BEGIN IMMEDIATE")

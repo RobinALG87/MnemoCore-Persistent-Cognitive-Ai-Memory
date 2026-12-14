@@ -17,7 +17,6 @@ import sqlite3
 import unicodedata
 from collections import deque
 from collections.abc import Mapping, Sequence
-from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from enum import Enum
@@ -43,7 +42,12 @@ from .models import (
     utc_now,
 )
 from .sqlite_codecs import _row_to_record, _timestamp_to_storage
-from .sqlite_writes import _canonical_json, _connect, _remember_on_conn
+from .sqlite_writes import (
+    _canonical_json,
+    _connect,
+    _connection_scope,
+    _remember_on_conn,
+)
 
 
 class SourceTrust(str, Enum):
@@ -446,7 +450,7 @@ def _quarantine(
         raise ValidationError("reason must be a non-empty string")
 
     try:
-        with closing(_connect(path)) as connection:
+        with _connection_scope(path, connect_fn=_connect) as connection:
             connection.row_factory = sqlite3.Row
             try:
                 connection.execute("BEGIN IMMEDIATE")
@@ -653,7 +657,7 @@ def _restore(
     clean_reason = _sanitize_quarantine_reason(reason)
 
     try:
-        with closing(_connect(path)) as connection:
+        with _connection_scope(path, connect_fn=_connect) as connection:
             connection.row_factory = sqlite3.Row
             try:
                 connection.execute("BEGIN IMMEDIATE")
@@ -901,7 +905,7 @@ def _remember_derived_sqlite(
         raise ValidationError("requested_trust must be a SourceTrust")
 
     try:
-        with closing(_connect(path)) as connection:
+        with _connection_scope(path, connect_fn=_connect) as connection:
             connection.row_factory = sqlite3.Row
             try:
                 connection.execute("BEGIN IMMEDIATE")
@@ -1052,7 +1056,7 @@ def _trace_downstream_sqlite(
     if not isinstance(memory_id, str) or not memory_id.strip():
         raise ValidationError("memory_id must be a non-empty string")
     try:
-        with closing(_connect(path)) as connection:
+        with _connection_scope(path, connect_fn=_connect) as connection:
             connection.row_factory = sqlite3.Row
             exists = connection.execute(
                 "SELECT 1 FROM memories WHERE scope_key = ? AND id = ?",

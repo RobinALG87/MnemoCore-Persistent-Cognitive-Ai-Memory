@@ -724,6 +724,7 @@ class HybridRetriever:
         embedder: SemanticEmbedder | None = None,
         embedding_cache: ScopedEmbeddingCache | None = None,
         semantic_weight: float | None = None,
+        historical: bool = False,
     ) -> HybridRetrievalResponse:
         """Retrieve scoped records with FTS5/BM25 + HDV fusion and abstention.
 
@@ -779,7 +780,7 @@ class HybridRetriever:
             memory
             for memory in records
             if memory.scope == request.scope
-            and is_retrievable(memory)
+            and is_retrievable(memory, historical=historical)
             and (not hidden_memory_ids or memory.id not in hidden_memory_ids)
         ]
         if not scoped_records:
@@ -805,7 +806,7 @@ class HybridRetriever:
         owned_index: ScopedFTSIndex | None = None
         if fts_index is None:
             owned_index = ScopedFTSIndex(request.scope, use_fts5=self._use_fts5)
-            owned_index.rebuild(scoped_records)
+            owned_index.rebuild(scoped_records, historical=historical)
             active_index = owned_index
         else:
             active_index = fts_index

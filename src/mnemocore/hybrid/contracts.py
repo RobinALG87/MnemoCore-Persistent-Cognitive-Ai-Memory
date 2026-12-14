@@ -21,6 +21,11 @@ class RetrievalObservability:
 
     candidate_count: int
     scoring_version: str = SCORING_VERSION
+    abstained: bool | None = None
+    abstention_reason: str | None = None
+    intent: str | None = None
+    ppr_used: bool = False
+    fts_backend: str | None = None
 
     def __post_init__(self) -> None:
         if (
