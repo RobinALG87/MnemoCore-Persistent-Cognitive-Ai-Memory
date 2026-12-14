@@ -55,6 +55,11 @@ This guide configures an **opt-in, explicit, proposal-only** memory review subag
    Use the @memory-reviewer subagent to review approved project memory notes and summarize any suggested cleanups.
    ```
 
+## When Host Delegation Is Unavailable
+
+- **No silent provider fallback:** MnemoCore never falls back to external LLM APIs or background network calls when subagent delegation is unavailable or disabled.
+- Report delegation as unavailable clearly to the user and fall back to manual inspection via `mnemocore-v3 --db <path> --workspace <project> stats` / `recall`, or an explicit local `memory_review_next` batch review in your active session.
+
 ## Disable
 
 1. Set `--memory-review off` (or remove `--memory-review`) or delete the `mnemocore_review` entry from the project `.mcp.json`.

@@ -1191,3 +1191,244 @@ def test_stdio_mcp_memory_review_assisted_end_to_end_and_isolated(
             proc_mut.stdin.close()
         proc_mut.wait(timeout=10)
         assert proc_mut.returncode == 0
+
+
+def test_stdio_mcp_memory_review_cancellation_empty_limits_and_offline(
+    tmp_path: Path,
+) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "review_cancel_limits.db"
+    target_scope = MemoryScope(
+        tenant_id="local",
+        user_id="developer",
+        agent_id="memory-reviewer",
+        project_id="proj-c",
+    )
+    offline_env = {
+        **os.environ,
+        "PYTHONPATH": str(Path(__file__).parents[2] / "src"),
+        "OPENAI_API_KEY": "",
+        "ANTHROPIC_API_KEY": "",
+        "GEMINI_API_KEY": "",
+    }
+
+    def _spawn_assisted(*extra_args: str) -> subprocess.Popen[bytes]:
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "mnemocore.mcp.v3_stdio",
+                "--db",
+                str(db_path),
+                "--tenant",
+                "local",
+                "--user",
+                "developer",
+                "--agent",
+                "memory-reviewer",
+                "--workspace",
+                "proj-c",
+                "--memory-review",
+                "assisted",
+                *extra_args,
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=offline_env,
+        )
+        assert proc.stdin is not None and proc.stdout is not None
+        return proc
+
+    def _rpc(proc: subprocess.Popen[bytes], msg: dict[str, Any]) -> dict[str, Any]:
+        assert proc.stdin is not None and proc.stdout is not None
+        write_framed_message(proc.stdin, msg, framing="ndjson")
+        proc.stdin.flush()
+        raw = proc.stdout.readline()
+        assert raw, "Expected JSON-RPC response from stdio server"
+        return json.loads(raw.decode("utf-8"))
+
+    # 1. Empty work + offline env: returns empty=True without consuming a review slot.
+    with SyncAgentMemory.open(db_path, scope=target_scope):
+        pass
+    proc_empty = _spawn_assisted("--review-max-per-session", "2")
+    try:
+        empty_next = _rpc(
+            proc_empty,
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "memory_review_next", "arguments": {}},
+            },
+        )["result"]["structuredContent"]
+        assert empty_next["empty"] is True
+        assert empty_next["review_id"] is None
+        assert empty_next["item_count"] == 0
+
+        status_empty = _rpc(
+            proc_empty,
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "memory_maintenance_status", "arguments": {}},
+            },
+        )["result"]["structuredContent"]
+        assert status_empty["remaining_reviews"] == 2
+        assert status_empty["reviews_issued"] == 0
+        assert status_empty["pending_approved_count"] == 0
+    finally:
+        assert proc_empty.stdin is not None
+        proc_empty.stdin.close()
+        proc_empty.wait(timeout=10)
+        assert proc_empty.returncode == 0
+
+    # Seed approved notes and snapshot database tables.
+    with SyncAgentMemory.open(db_path, scope=target_scope) as mem:
+        for idx in range(3):
+            mem.remember(
+                f"Service note {idx}: verify deterministic config handling.",
+                kind=MemoryKind.FACT,
+                metadata={"review_approved": True},
+            )
+
+    def _snapshot() -> tuple[list[Any], list[Any], int]:
+        with sqlite3.connect(db_path) as conn:
+            memories = conn.execute(
+                "SELECT id, content, status, updated_at FROM memories ORDER BY id"
+            ).fetchall()
+            utility = conn.execute(
+                "SELECT memory_id, alpha, beta, helped_count, harmed_count, retired "
+                "FROM memory_utility ORDER BY memory_id"
+            ).fetchall()
+            journal = conn.execute("SELECT count(*) FROM audit_journal").fetchone()[0]
+        return memories, utility, journal
+
+    before_snapshot = _snapshot()
+
+    # 2. Cancellation mid-review: request batch, send notifications/cancelled, close without submit.
+    proc_cancel = _spawn_assisted("--review-max-per-session", "2")
+    try:
+        batch_cancel = _rpc(
+            proc_cancel,
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "memory_review_next", "arguments": {}},
+            },
+        )["result"]["structuredContent"]
+        cancelled_rev_id = batch_cancel["review_id"]
+        assert cancelled_rev_id.startswith("rev_")
+        assert batch_cancel["item_count"] == 3
+
+        assert proc_cancel.stdin is not None
+        write_framed_message(
+            proc_cancel.stdin,
+            {
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": {"requestId": 1, "reason": "user_cancelled"},
+            },
+            framing="ndjson",
+        )
+        proc_cancel.stdin.flush()
+    finally:
+        assert proc_cancel.stdin is not None
+        proc_cancel.stdin.close()
+        proc_cancel.wait(timeout=10)
+        assert proc_cancel.returncode == 0
+
+    assert _snapshot() == before_snapshot
+
+    # 3. Fresh session after cancellation + oversized payload + session limit enforcement.
+    proc_fresh = _spawn_assisted(
+        "--review-max-notes",
+        "1",
+        "--review-max-per-session",
+        "2",
+        "--max-payload-bytes",
+        "512",
+    )
+    try:
+        status_fresh = _rpc(
+            proc_fresh,
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "memory_maintenance_status", "arguments": {}},
+            },
+        )["result"]["structuredContent"]
+        assert status_fresh["remaining_reviews"] == 2
+        assert status_fresh["reviews_issued"] == 0
+
+        batch1 = _rpc(
+            proc_fresh,
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "memory_review_next", "arguments": {}},
+            },
+        )["result"]["structuredContent"]
+        assert batch1["review_id"].startswith("rev_")
+        assert batch1["review_id"] != cancelled_rev_id
+        assert batch1["item_count"] == 1
+
+        oversized_resp = _rpc(
+            proc_fresh,
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_review_submit",
+                    "arguments": {
+                        "review_id": batch1["review_id"],
+                        "findings": [
+                            {
+                                "type": "clarification_needed",
+                                "evidence_ids": [batch1["items"][0]["memory_id"]],
+                                "summary": "x" * 600,
+                                "suggestion": "Shorten summary.",
+                            }
+                        ],
+                    },
+                },
+            },
+        )
+        assert oversized_resp["error"]["code"] == -32600
+
+        batch2 = _rpc(
+            proc_fresh,
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {"name": "memory_review_next", "arguments": {}},
+            },
+        )["result"]["structuredContent"]
+        assert batch2["review_id"].startswith("rev_")
+        assert batch2["item_count"] == 1
+
+        limit_resp = _rpc(
+            proc_fresh,
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {"name": "memory_review_next", "arguments": {}},
+            },
+        )["result"]
+        assert limit_resp["isError"] is True
+        assert "Session review limit" in limit_resp["content"][0]["text"]
+    finally:
+        assert proc_fresh.stdin is not None
+        proc_fresh.stdin.close()
+        proc_fresh.wait(timeout=10)
+        assert proc_fresh.returncode == 0
+
+    assert _snapshot() == before_snapshot

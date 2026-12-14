@@ -46,6 +46,11 @@ To keep assisted memory review strictly bounded:
    Spawn memory-reviewer to run a proposal-only review of approved project memory notes using mnemocore_review.
    ```
 
+## When Host Delegation Is Unavailable
+
+- **No silent provider fallback:** MnemoCore never falls back to external LLM APIs or background network calls when subagent delegation is unavailable or disabled.
+- Report delegation as unavailable clearly to the user and fall back to manual inspection via `mnemocore-v3 --db <path> --workspace <project> stats` / `recall`, or an explicit local `memory_review_next` batch review in your active session.
+
 ## Disable
 
 1. Set `--memory-review off` (or remove the `[mcp_servers.mnemocore_review]` block from `.codex/config.toml`).
