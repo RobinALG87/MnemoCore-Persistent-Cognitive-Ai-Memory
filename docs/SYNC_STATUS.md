@@ -31,10 +31,17 @@ Last update: 14 December 2026, ~17:30 (Europe/Stockholm) — v6.1.2 integrity ba
 | P3-4 graph df-cap scales with corpus (0 edges → thousands at 2k+), P3-5 API lifespan schema init (37→22 ms/req), P3-7 README timings refreshed | `agent-f-perf-docs` @ `38d3eb0` |
 | P4-1 dead v2 `integrations/` purged + README repointed, P4-2 export surface (`__all__`, clean `dir()`), P4-5 packaging-smoke CI, P4-7 ROADMAP/status refresh | `38d3eb0` |
 
+## In flight
+
+| Owner | Branch | Scope | State |
+|---|---|---|---|
+| Gemini | `gemini/p1-9-p3-6` (from `93d376b`) | P1-9 (`portable.py`) + P3-6 (`sqlite_writes.py`, `sqlite_store.py` connect path) + owned tests | assigned 14 Dec ~18:00 — see `docs/GEMINI_HANDOVER_v6.1.2.md` |
+| Vibe (orchestrator) | `fix/v6-1-2-integrity-batch` @ `93d376b` | integration + docs | idle; merges Gemini's branch when reported; push/PR awaits Robin |
+
 ## Next open work (from the 55-item backlog)
 
-1. **P1-9** bundle hardening (`portable.py`): depth cap ≤64 + `RecursionError`→`BundleError`, `_milli_to_float` `OverflowError`→`BundleError`, body-stable timestamps (`+00:00` vs `Z`), report skipped ledger rows when `trust_ledger=False`, self-import ledger idempotency.
-2. **P3-6** per-connection overhead in `sqlite_writes.py` (WAL + chmods + sidecar lock per op) — measure and cache safely.
+1. **P1-9** bundle hardening (`portable.py`): depth cap ≤64 + `RecursionError`→`BundleError`, `_milli_to_float` `OverflowError`→`BundleError`, body-stable timestamps (`+00:00` vs `Z`), report skipped ledger rows when `trust_ledger=False`, self-import ledger idempotency. → assigned to Gemini
+2. **P3-6** per-connection overhead in `sqlite_writes.py` (WAL + chmods + sidecar lock per op) — measure and cache safely. → assigned to Gemini
 3. **P4-3** coverage gaps (integrations adapters, `store.py`, `mcp/v3_stdio.py`, `portable.py`, `api/routes`, `context.py`) — re-measure baseline first.
 4. **P4-4** formatter baseline: pick ruff-format vs black + one line length, format once.
 5. **P4-6** external benchmarks (LongMemEval / LoCoMo / BEAM adapters) for honest competitor claims.
