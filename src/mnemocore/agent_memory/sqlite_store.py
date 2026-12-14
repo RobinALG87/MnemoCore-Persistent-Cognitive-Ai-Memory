@@ -347,6 +347,7 @@ class SQLiteMemoryStore:
             scope,
             memory_id,
             reason=reason,
+            hmac_key=self._hmac_key,
         )
 
     async def restore(
@@ -361,6 +362,7 @@ class SQLiteMemoryStore:
             scope,
             memory_id,
             reason=reason,
+            hmac_key=self._hmac_key,
         )
 
     async def remember_derived(
@@ -389,6 +391,7 @@ class SQLiteMemoryStore:
             metadata=metadata,
             confidence=confidence,
             idempotency_key=idempotency_key,
+            hmac_key=self._hmac_key,
         )
 
     async def trace_downstream(

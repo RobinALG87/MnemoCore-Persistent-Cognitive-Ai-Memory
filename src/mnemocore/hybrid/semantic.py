@@ -318,7 +318,7 @@ class FastEmbedAdapter:
         if not isinstance(model_name, str) or not model_name.strip():
             raise ValueError("model_name must be a non-empty string")
         try:
-            from fastembed import TextEmbedding
+            from fastembed import TextEmbedding  # type: ignore[import-not-found]
         except ImportError as exc:
             raise ImportError(
                 "FastEmbedAdapter requires optional dependency 'fastembed'. "

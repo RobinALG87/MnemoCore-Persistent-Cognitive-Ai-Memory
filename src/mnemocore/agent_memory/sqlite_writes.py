@@ -28,6 +28,7 @@ from .errors import (
     StorageError,
     ValidationError,
 )
+from .fts_rows import delete_fts_rows, insert_fts_row
 from .hashchain import append_journal_entry, generate_salt, salted_commitment
 from .models import (
     MAX_IDENTIFIER_LENGTH,
@@ -659,10 +660,7 @@ def _remember_on_conn(
             timestamp,
         ),
     )
-    connection.execute(
-        "INSERT INTO memory_fts (memory_id, content) VALUES (?, ?)",
-        (memory_id, record.content),
-    )
+    insert_fts_row(connection, memory_id, record.content)
     content_hash, metadata_hash = _record_commitment(
         connection,
         memory_id=memory_id,
@@ -876,10 +874,7 @@ def _remember_many(
                             timestamp,
                         ),
                     )
-                    connection.execute(
-                        "INSERT INTO memory_fts (memory_id, content) VALUES (?, ?)",
-                        (memory_id, record.content),
-                    )
+                    insert_fts_row(connection, memory_id, record.content)
                     content_hash, metadata_hash = _record_commitment(
                         connection,
                         memory_id=memory_id,
@@ -1101,21 +1096,7 @@ def _forget(
                 # memory_fts has no scope_key column (SCHEMA_VERSION 3 is frozen),
                 # so gate the delete on this exact scope and on cross-scope id
                 # uniqueness (defense-in-depth).
-                connection.execute(
-                    """
-                    DELETE FROM memory_fts
-                    WHERE memory_id = ?
-                      AND EXISTS (
-                        SELECT 1 FROM memories AS m
-                        WHERE m.scope_key = ? AND m.id = memory_fts.memory_id
-                      )
-                      AND (
-                        SELECT COUNT(DISTINCT m2.scope_key) FROM memories AS m2
-                        WHERE m2.id = memory_fts.memory_id
-                      ) = 1
-                    """,
-                    (memory_id, scope.scope_key),
-                )
+                delete_fts_rows(connection, memory_id, scope_key=scope.scope_key)
                 commitment_row = connection.execute(
                     "SELECT content_hash FROM memory_commitments WHERE scope_key = ? AND memory_id = ?",
                     (scope.scope_key, memory_id),
@@ -1554,10 +1535,7 @@ def _supersede(
                         timestamp,
                     ),
                 )
-                connection.execute(
-                    "INSERT INTO memory_fts (memory_id, content) VALUES (?, ?)",
-                    (replacement.id, replacement.content),
-                )
+                insert_fts_row(connection, replacement.id, replacement.content)
                 replacement_hash, replacement_meta_hash = _record_commitment(
                     connection,
                     memory_id=replacement.id,

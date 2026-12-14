@@ -154,7 +154,9 @@ _FILE_PATH_RE = re.compile(
 _CAMEL_CASE_RE = re.compile(
     r"\b(?:[a-z]+[A-Z][A-Za-z0-9]*|[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*|[A-Z]{2,}[a-z][A-Za-z0-9]*)\b"
 )
-_SNAKE_CASE_RE = re.compile(r"\b[^\W\d_][\w]*(?:_[^\W_]+)+\b", re.UNICODE)
+# Unambiguous form (letter/digit runs separated by underscore runs) so the
+# engine cannot backtrack quadratically on inputs like "a_a_a..._".
+_SNAKE_CASE_RE = re.compile(r"\b[^\W\d_][^\W_]*(?:_+[^\W_]+)+\b", re.UNICODE)
 _KEBAB_CASE_RE = re.compile(r"\b[^\W\d_][\w]*(?:-[^\W_]+)+\b", re.UNICODE)
 _ACRONYM_RE = re.compile(r"\b[A-Z][A-Z0-9]{1,7}\b")
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)

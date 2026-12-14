@@ -28,6 +28,7 @@ from .blocks import (
 )
 from .canonical import canonical_dumps, canonical_sha256
 from .errors import ValidationError
+from .fts_rows import insert_fts_row
 from .hashchain import append_journal_entry, generate_salt, salted_commitment
 from .models import (
     MAX_CONTENT_LENGTH,
@@ -1551,10 +1552,7 @@ def import_bundle(
                     now_str,
                 ),
             )
-            conn.execute(
-                "INSERT INTO memory_fts (memory_id, content) VALUES (?, ?)",
-                (record.id, record.content),
-            )
+            insert_fts_row(conn, record.id, record.content)
             if has_commitments:
                 salt = generate_salt()
                 conn.execute(
