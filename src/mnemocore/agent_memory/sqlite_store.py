@@ -20,7 +20,7 @@ from .blocks import list_blocks as _list_blocks
 from .blocks import replace_block as _replace_block
 from .blocks import upsert_block as _upsert_block
 from .erasure import ErasureReceipt, database_operation_lock, physically_erase
-from .errors import ClosedStoreError, MemoryNotFoundError
+from .errors import ClosedStoreError, MemoryNotFoundError, ValidationError
 from .fingerprint import fingerprint_similarity
 from .hashchain import ChainVerificationResult
 from .hashchain import verify_chain as _verify_chain
@@ -122,6 +122,12 @@ class SQLiteMemoryStore:
 
     @classmethod
     async def open(cls, path: str | Path) -> SQLiteMemoryStore:
+        if str(path) == ":memory:":
+            raise ValidationError(
+                "':memory:' is not a supported database path for SQLiteMemoryStore; "
+                "use a persistent filesystem path (an in-memory database cannot "
+                "be sidecar-locked or reopened)"
+            )
         resolved_path = Path(path).expanduser().resolve()
         await asyncio.to_thread(_initialize_schema, resolved_path)
         return cls(resolved_path)

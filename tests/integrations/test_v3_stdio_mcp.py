@@ -629,6 +629,18 @@ def test_stdio_mcp_admission_modes_and_db_directory_error(
     )
 
 
+def test_stdio_mcp_rejects_memory_db_path_cleanly(capsys: Any) -> None:
+    # P2-15: --db :memory: is rejected with a clear message and non-zero exit,
+    # no traceback, no CWD-relative lock file.
+    rc = main(["--db", ":memory:"], stdin=io.BytesIO(b""), stdout=io.BytesIO())
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert ":memory:" in captured.err
+    assert "persistent SQLite file path" in captured.err
+    assert "Traceback" not in captured.err
+    assert not Path(":memory:.lock").exists()
+
+
 def test_stdio_mcp_v6_blocks_verify_manifest_export_model_and_stray_kwargs(
     tmp_path: Path,
 ) -> None:

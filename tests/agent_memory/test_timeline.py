@@ -14,7 +14,6 @@ from mnemocore.agent_memory import (
     ValidationError,
 )
 from mnemocore.agent_memory.timeline import (
-    _contains_half_open,
     build_superseded_payload,
     normalize_timeline_query,
     parse_superseded_payload,
@@ -141,12 +140,38 @@ def test_supersede_timeline_query_rejects_naive_or_non_string_inputs(field):
         normalize_timeline_query(**values)
 
 
-def test_supersede_half_open_boundaries_select_the_replacement_at_exact_microsecond():
-    before = BOUNDARY - timedelta(microseconds=1)
+def test_known_at_only_defaults_valid_time_to_now_and_both_axes_intersect():
+    # P2-13 pinned semantics: known_at-only means "known by known_at AND valid at
+    # now" — the valid-time boundary explicitly defaults to now.
+    valid_at, known_at = normalize_timeline_query(
+        as_of=None,
+        valid_at=None,
+        known_at="2026-07-01T00:00:00Z",
+        now=NOW,
+    )
+    assert valid_at == "2026-07-10T12:00:00.123456Z"  # == now, NOT known_at
+    assert known_at == "2026-07-01T00:00:00.000000Z"
 
-    assert _contains_half_open(before, NOW - timedelta(days=10), BOUNDARY)
-    assert not _contains_half_open(BOUNDARY, NOW - timedelta(days=10), BOUNDARY)
-    assert _contains_half_open(BOUNDARY, BOUNDARY, None)
+    # known_at < as_of is allowed (the two axes simply intersect); it does not
+    # raise and the returned boundaries are exactly the supplied points — an
+    # empty recall result in this case is legitimate and documented.
+    valid_at, known_at = normalize_timeline_query(
+        as_of="2026-07-09T00:00:00Z",
+        valid_at=None,
+        known_at="2026-07-01T00:00:00Z",
+        now=NOW,
+    )
+    assert valid_at == "2026-07-09T00:00:00.000000Z"
+    assert known_at == "2026-07-01T00:00:00.000000Z"
+
+    # valid_at (not as_of) behaves identically for the inverted ordering.
+    valid_at2, known_at2 = normalize_timeline_query(
+        as_of=None,
+        valid_at="2026-07-09T00:00:00Z",
+        known_at="2026-07-01T00:00:00Z",
+        now=NOW,
+    )
+    assert (valid_at2, known_at2) == (valid_at, known_at)
 
 
 @pytest.mark.parametrize(
