@@ -122,7 +122,10 @@ def test_filter_records_by_temporal_plan_handles_windows_and_superseded() -> Non
     yest_filtered = filter_records_by_temporal_plan(
         [old_fact, new_fact, obs_yesterday], plan_yest.temporal
     )
-    assert [r.id for r in yest_filtered] == ["obs-yest"]
+    # Interval-overlap semantics: still-valid stateful records (fact-v2, open
+    # ended since June 1) overlap yesterday's window; the superseded fact-v1
+    # ended before it. Point-in-time observations match on their start.
+    assert [r.id for r in yest_filtered] == ["fact-v2", "obs-yest"]
 
 
 @pytest.mark.asyncio

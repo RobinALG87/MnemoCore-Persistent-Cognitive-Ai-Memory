@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import sqlite3
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
@@ -12,6 +13,7 @@ from pathlib import Path
 
 from mnemocore.agent_memory import (
     AgentMemory,
+    MemoryEventType,
     MemoryKind,
     MemoryRecord,
     MemoryScope,
@@ -19,6 +21,7 @@ from mnemocore.agent_memory import (
     MemoryWrite,
     SyncAgentMemory,
 )
+from mnemocore.agent_memory.sqlite_writes import _connection_scope
 
 from .associative import AssociativeHit, RelationEdge, bitemporal_ppr
 from .contracts import (
@@ -38,6 +41,7 @@ from .planner import (
 from .plans import (
     MINIMUM_APPLY_CONFIDENCE,
     CognitivePlan,
+    ProposedMemory,
     ValidatedPlan,
     validate_plan,
 )
@@ -151,6 +155,72 @@ def _plan_source_ids(validated_plan: ValidatedPlan) -> tuple[str, ...]:
             for source_id in proposal.source_memory_ids
         )
     )
+
+
+def _persist_plan_derived_relations(
+    path: Path,
+    scope: MemoryScope,
+    records: Sequence[MemoryRecord],
+    proposals: Sequence[ProposedMemory],
+) -> None:
+    """Persist ``derived_from`` lineage relations for plan proposals with sources."""
+    with _connection_scope(path) as connection:
+        connection.row_factory = sqlite3.Row
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            for record, proposal in zip(records, proposals, strict=True):
+                if not proposal.source_memory_ids:
+                    continue
+                ev_row = connection.execute(
+                    "SELECT id, created_at FROM memory_events "
+                    "WHERE scope_key = ? AND memory_id = ? AND event_type = ? "
+                    "ORDER BY created_at ASC, id ASC LIMIT 1",
+                    (scope.scope_key, record.id, MemoryEventType.REMEMBERED.value),
+                ).fetchone()
+                if ev_row is None:
+                    continue
+                event_id = str(ev_row["id"])
+                created_ts = str(ev_row["created_at"])
+                for source_id in dict.fromkeys(proposal.source_memory_ids):
+                    relation_id = f"{record.id}:derived_from:{source_id}"
+                    connection.execute(
+                        """
+                        INSERT OR IGNORE INTO memory_relations (
+                            id, scope_key, source_id, target_id, relation_type,
+                            valid_from, valid_to, confidence, event_id, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            relation_id,
+                            scope.scope_key,
+                            record.id,
+                            source_id,
+                            "derived_from",
+                            None,
+                            None,
+                            record.confidence,
+                            event_id,
+                            created_ts,
+                        ),
+                    )
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+
+
+async def _record_plan_lineage_async(
+    memory: AgentMemory,
+    scope: MemoryScope,
+    records: Sequence[MemoryRecord],
+    proposals: Sequence[ProposedMemory],
+) -> None:
+    if not any(proposal.source_memory_ids for proposal in proposals):
+        return
+    store = getattr(memory, "_store", None)
+    run_op = getattr(store, "_run", None)
+    if callable(run_op) and getattr(store, "_path", None) is not None:
+        await run_op(_persist_plan_derived_relations, scope, records, proposals)
 
 
 def _require_client_scope(memory: AgentMemory, scope: MemoryScope) -> None:
@@ -279,6 +349,7 @@ def _execute_planned_retrieval(
     limit: int,
     hidden_set: frozenset[str],
     kind_filter: MemoryKind | None,
+    candidate_budget: int,
     active_records: tuple[MemoryRecord, ...],
     superseded_records: tuple[MemoryRecord, ...],
     fts_index: ScopedFTSIndex,
@@ -326,6 +397,8 @@ def _execute_planned_retrieval(
             continue
         visible_records.append(record)
 
+    # Candidate count reflects the full visible scope-budgeted pool before
+    # query-specific pruning.
     candidate_count = len(visible_records)
     effective_query = plan.effective_query if enable_planning else query
     stage1_limit = max(limit * 3, 20) if (enable_ppr and plan.use_ppr) else limit
@@ -647,6 +720,7 @@ class HybridMemoryRuntime:
             limit=request.limit,
             hidden_set=hidden_set,
             kind_filter=kind_filter,
+            candidate_budget=self._candidate_budget,
             active_records=active_pool,
             superseded_records=self._cached_superseded_records,
             fts_index=self._fts_index,
@@ -726,6 +800,9 @@ class HybridMemoryRuntime:
     ) -> MemoryRecord:
         """Forget one record in this runtime's exact scope."""
         record = await self._memory.forget(memory_id, reason=reason)
+        self._vector_cache.invalidate(memory_id)
+        if self._embedding_cache is not None:
+            self._embedding_cache.invalidate(memory_id)
         self._invalidate_projections()
         return record
 
@@ -735,6 +812,9 @@ class HybridMemoryRuntime:
         records = await self._memory.remember_many_with_active_sources(
             _plan_writes(validated_plan),
             source_memory_ids=_plan_source_ids(validated_plan),
+        )
+        await _record_plan_lineage_async(
+            self._memory, self._scope, records, validated_plan.plan.proposals
         )
         self._invalidate_projections()
         return PlanApplyReceipt(
@@ -747,6 +827,9 @@ class HybridMemoryRuntime:
             raise ExactScopeError("requested scope does not match the runtime scope")
 
     async def close(self) -> None:
+        self._vector_cache.clear()
+        if self._embedding_cache is not None:
+            self._embedding_cache.clear()
         self._fts_index.close()
         await self._memory.close()
 
@@ -967,6 +1050,7 @@ class SyncHybridMemoryRuntime:
             limit=request.limit,
             hidden_set=hidden_set,
             kind_filter=kind_filter,
+            candidate_budget=self._candidate_budget,
             active_records=active_pool,
             superseded_records=self._cached_superseded_records,
             fts_index=self._fts_index,
@@ -1043,6 +1127,9 @@ class SyncHybridMemoryRuntime:
     def forget(self, memory_id: str, *, reason: str | None = None) -> MemoryRecord:
         """Forget one record in this runtime's exact scope."""
         record = self._memory.forget(memory_id, reason=reason)
+        self._vector_cache.invalidate(memory_id)
+        if self._embedding_cache is not None:
+            self._embedding_cache.invalidate(memory_id)
         self._invalidate_projections()
         return record
 
@@ -1052,6 +1139,14 @@ class SyncHybridMemoryRuntime:
         records = self._memory.remember_many_with_active_sources(
             _plan_writes(validated_plan),
             source_memory_ids=_plan_source_ids(validated_plan),
+        )
+        self._memory._run(
+            lambda: _record_plan_lineage_async(
+                self._memory._client,
+                self._scope,
+                records,
+                validated_plan.plan.proposals,
+            )
         )
         self._invalidate_projections()
         return PlanApplyReceipt(
@@ -1064,6 +1159,9 @@ class SyncHybridMemoryRuntime:
             raise ExactScopeError("requested scope does not match the runtime scope")
 
     def close(self) -> None:
+        self._vector_cache.clear()
+        if self._embedding_cache is not None:
+            self._embedding_cache.clear()
         self._fts_index.close()
         self._memory.close()
 

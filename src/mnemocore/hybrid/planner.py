@@ -42,7 +42,7 @@ _TECH_IDENT_RE = re.compile(
     r"\b(?:CVE-\d{4}-\d{4,7}|(?:PR|GH|ISSUE|RFC|ADR|INC|BUG|TICKET|JIRA|[A-Z]{2,8})(?:-|#[ ]?)\d+)\b|"
     r"\b[^\W\d_][\w]*(?:_[^\W_]+)+\b|"
     r"\b[^\W\d_][\w]*(?:-[^\W_]+)+\b|"
-    r"(?<![A-Za-z0-9:/])(?:\.{1,2}/)?(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,10}\b)",
+    r"(?<![A-Za-z0-9_.:/-])(?:\.{1,2}/)?(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,10}\b)",
     re.UNICODE,
 )
 
@@ -186,6 +186,11 @@ def record_matches_temporal_plan(
         if win_start is not None and win_end is not None:
             if rec_start is None:
                 return False
+            if record.kind in _STATEFUL_KINDS and rec_end is None:
+                # Still-valid stateful records cover [rec_start, infinity), so
+                # they overlap every window that ends after they started even
+                # when they began before the window opened.
+                return record.status is MemoryStatus.ACTIVE and rec_start < win_end
             return win_start <= rec_start < win_end
         if win_start is not None:
             # "since X": either started at/after X or still active across X.
@@ -214,10 +219,14 @@ def filter_records_by_temporal_plan(
     temporal: ParsedTemporalQuery,
 ) -> tuple[MemoryRecord, ...]:
     """Filter *records* to those matching *temporal* constraints."""
+    latest_by_id: dict[str, MemoryRecord] = {}
+    for record in records:
+        latest_by_id[record.id] = record
+    deduped = tuple(latest_by_id.values())
     if not _has_temporal_constraint(temporal):
-        return tuple(r for r in records if r.status is MemoryStatus.ACTIVE)
+        return tuple(r for r in deduped if r.status is MemoryStatus.ACTIVE)
     return tuple(
-        record for record in records if record_matches_temporal_plan(record, temporal)
+        record for record in deduped if record_matches_temporal_plan(record, temporal)
     )
 
 

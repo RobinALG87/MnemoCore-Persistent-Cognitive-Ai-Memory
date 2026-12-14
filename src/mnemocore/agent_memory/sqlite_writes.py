@@ -8,6 +8,7 @@ import os
 import sqlite3
 import stat
 import threading
+import unicodedata
 import weakref
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
@@ -29,6 +30,7 @@ from .errors import (
 )
 from .hashchain import append_journal_entry, generate_salt, salted_commitment
 from .models import (
+    MAX_IDENTIFIER_LENGTH,
     MemoryEvent,
     MemoryEventType,
     MemoryHistoryEntry,
@@ -36,6 +38,7 @@ from .models import (
     MemoryRecord,
     MemoryScope,
     MemoryStatus,
+    _coerce_enum,
     utc_now,
 )
 from .schema import initialize_or_migrate
@@ -65,16 +68,25 @@ _CONNECTION_HOLDERS_BY_PATH: dict[str, list[weakref.ref[Any]]] = {}
 class _ConnectionHolder:
     """Mutable container owning one reusable SQLite connection for a store."""
 
-    __slots__ = ("path", "path_key", "conn", "__weakref__")
+    __slots__ = ("path", "path_key", "conn", "identity", "__weakref__")
 
     def __init__(self, path: Path) -> None:
         self.path = path
         self.path_key = _canonical_path_key(path)
         self.conn: sqlite3.Connection | None = None
+        self.identity: tuple[int, int] | None = None
 
     def get_or_open(self) -> sqlite3.Connection:
+        if self.conn is not None:
+            # The database file may have been atomically replaced by another
+            # process (e.g. physical erasure). Reopen on the new inode instead
+            # of serving stale reads from the old one.
+            current = _stat_identity(self.path)
+            if current is not None and current != self.identity:
+                self.close()
         if self.conn is None:
             self.conn = _connect(self.path, check_same_thread=False)
+            self.identity = _stat_identity(self.path)
         return self.conn
 
     def close(self) -> None:
@@ -210,11 +222,10 @@ def _stat_identity(path: Path) -> tuple[int, int] | None:
     return (st.st_dev, st.st_ino)
 
 
-def _invalidate_connection_caches(path: Path) -> None:
-    """Drop cached WAL, permission state, and pooled connections for *path*."""
+def _invalidate_file_caches(path: Path) -> None:
+    """Drop cached WAL and permission state for *path* (never closes connections)."""
     if str(path) == ":memory:":
         return
-    _close_cached_connections(path)
     keys = (
         _canonical_path_key(path),
         _canonical_path_key(Path(f"{path}-wal")),
@@ -224,6 +235,21 @@ def _invalidate_connection_caches(path: Path) -> None:
         _WAL_VERIFIED_FILES.pop(keys[0], None)
         for key in keys:
             _RESTRICTED_FILE_CACHE.pop(key, None)
+
+
+def _invalidate_connection_caches(path: Path) -> None:
+    """Drop cached WAL, permission state, and pooled connections for *path*.
+
+    Only call this while holding ``database_operation_lock(path)`` (e.g. during
+    physical erasure): closing pooled connections outside the lock would race
+    with other live stores using them. Outside the lock, use
+    ``_invalidate_file_caches``; ``_ConnectionHolder.get_or_open`` revalidates
+    the file identity and reopens lazily if the file was replaced.
+    """
+    if str(path) == ":memory:":
+        return
+    _close_cached_connections(path)
+    _invalidate_file_caches(path)
 
 
 def _restrict_database_files(path: Path) -> None:
@@ -293,10 +319,10 @@ def _connect(path: Path, *, check_same_thread: bool = True) -> sqlite3.Connectio
         connection.execute("PRAGMA cache_size=-16384")
         connection.execute("PRAGMA foreign_keys=ON")
         connection.execute("PRAGMA busy_timeout=10000")
-    except sqlite3.Error:
+        _restrict_database_files(path)
+    except BaseException:
         connection.close()
         raise
-    _restrict_database_files(path)
     return connection
 
 
@@ -415,6 +441,31 @@ def _reject_caller_provenance(metadata: Optional[Mapping[str, Any]]) -> None:
         )
 
 
+def _validate_idempotency_key(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValidationError("idempotency_key must be a string or None")
+    normalized = value.strip()
+    if not normalized:
+        raise ValidationError("idempotency_key must not be blank")
+    if normalized != value:
+        raise ValidationError("idempotency_key must be normalized")
+    if len(normalized) > MAX_IDENTIFIER_LENGTH:
+        raise ValidationError(
+            f"idempotency_key must be at most {MAX_IDENTIFIER_LENGTH} characters"
+        )
+    if any(unicodedata.category(ch) == "Cc" for ch in normalized):
+        raise ValidationError("idempotency_key must not contain control characters")
+    try:
+        normalized.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise ValidationError(
+            "idempotency_key must not contain lone UTF-16 surrogates"
+        ) from error
+    return normalized
+
+
 def _remember_on_conn(
     connection: sqlite3.Connection,
     path: Path,
@@ -429,6 +480,7 @@ def _remember_on_conn(
     valid_from: Optional[str],
     valid_to: Optional[str],
     minted_provenance: Optional[Mapping[str, Any]] = None,
+    hmac_key: bytes | str | None = None,
 ) -> MemoryRecord:
     """Insert one REMEMBERED event and its projections on an open transaction.
 
@@ -438,6 +490,7 @@ def _remember_on_conn(
     fail-closed with ``Provenance.from_mapping`` before persistence.
     """
     _reject_caller_provenance(metadata)
+    normalized_idempotency_key = _validate_idempotency_key(idempotency_key)
     metadata_dict: dict[str, Any] = dict(metadata) if metadata is not None else {}
     if minted_provenance is not None:
         # Lazy import: the provenance module imports this module at load time.
@@ -448,16 +501,20 @@ def _remember_on_conn(
         ).to_dict()
 
     connection.row_factory = sqlite3.Row
-    if idempotency_key is not None:
+    if normalized_idempotency_key is not None:
         existing = connection.execute(
             """
-            SELECT memory_id
+            SELECT memory_id, event_type
             FROM memory_events
             WHERE scope_key = ? AND idempotency_key = ?
             """,
-            (scope.scope_key, idempotency_key),
+            (scope.scope_key, normalized_idempotency_key),
         ).fetchone()
         if existing is not None:
+            if existing["event_type"] != MemoryEventType.REMEMBERED.value:
+                raise MemoryConflictError(
+                    "idempotency_key is already used by another memory event"
+                )
             existing_record = connection.execute(
                 "SELECT * FROM memories WHERE scope_key = ? AND id = ?",
                 (scope.scope_key, existing["memory_id"]),
@@ -495,7 +552,7 @@ def _remember_on_conn(
         scope=scope,
         event_type=MemoryEventType.REMEMBERED,
         payload=_record_observation_payload(record),
-        idempotency_key=idempotency_key,
+        idempotency_key=normalized_idempotency_key,
         occurred_at=now,
         created_at=now,
     )
@@ -532,7 +589,7 @@ def _remember_on_conn(
             scope.session_id,
             event.event_type.value,
             payload_json,
-            idempotency_key,
+            normalized_idempotency_key,
             timestamp,
             timestamp,
         ),
@@ -627,6 +684,7 @@ def _remember_on_conn(
             "status": record.status.value,
         },
         created_at=timestamp,
+        hmac_key=hmac_key,
     )
     return record
 
@@ -643,6 +701,7 @@ def _remember(
     observed_at: Optional[str],
     valid_from: Optional[str],
     valid_to: Optional[str],
+    hmac_key: bytes | str | None = None,
 ) -> MemoryRecord:
     try:
         with _connection_scope(path) as connection:
@@ -660,6 +719,7 @@ def _remember(
                     observed_at=observed_at,
                     valid_from=valid_from,
                     valid_to=valid_to,
+                    hmac_key=hmac_key,
                 )
                 connection.commit()
                 return record
@@ -676,6 +736,7 @@ def _remember_many(
     writes: Sequence[MemoryWrite],
     *,
     active_source_ids: Sequence[str] = (),
+    hmac_key: bytes | str | None = None,
 ) -> builtins.list[MemoryRecord]:
     """Persist remember-only writes in one SQLite transaction."""
     if not writes:
@@ -684,6 +745,10 @@ def _remember_many(
         raise ValidationError("writes must contain only MemoryWrite")
     for write in writes:
         _reject_caller_provenance(write.metadata)
+    if isinstance(active_source_ids, (str, bytes)) or not isinstance(
+        active_source_ids, Sequence
+    ):
+        raise ValidationError("source_memory_ids must be a sequence of strings")
     source_ids = tuple(dict.fromkeys(active_source_ids))
     if any(
         not isinstance(memory_id, str) or not memory_id.strip()
@@ -836,6 +901,7 @@ def _remember_many(
                             "status": record.status.value,
                         },
                         created_at=timestamp,
+                        hmac_key=hmac_key,
                     )
                     records.append(record)
                 connection.commit()
@@ -888,6 +954,7 @@ def _forget(
     memory_id: str,
     *,
     reason: Optional[str],
+    hmac_key: bytes | str | None = None,
 ) -> MemoryRecord:
     try:
         with _connection_scope(path) as connection:
@@ -1068,6 +1135,7 @@ def _forget(
                         "status": MemoryStatus.FORGOTTEN.value,
                     },
                     created_at=timestamp,
+                    hmac_key=hmac_key,
                 )
                 forgotten = connection.execute(
                     "SELECT * FROM memories WHERE scope_key = ? AND id = ?",
@@ -1088,16 +1156,7 @@ def _forget(
 
 
 def _validate_supersede_idempotency_key(value: Any) -> Optional[str]:
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise ValidationError("idempotency_key must be a string or None")
-    normalized = value.strip()
-    if not normalized:
-        raise ValidationError("idempotency_key must not be blank")
-    if normalized != value:
-        raise ValidationError("idempotency_key must be normalized")
-    return normalized
+    return _validate_idempotency_key(value)
 
 
 def _derive_supersede_provenance(source: MemoryRecord) -> "Provenance":
@@ -1134,6 +1193,7 @@ def _supersede(
     metadata: Optional[Mapping[str, Any]],
     confidence: float,
     idempotency_key: Optional[str],
+    hmac_key: bytes | str | None = None,
 ) -> MemoryRecord:
     """Atomically supersede one active fact in one exact scope."""
     try:
@@ -1520,6 +1580,7 @@ def _supersede(
                         "status": MemoryStatus.ACTIVE.value,
                     },
                     created_at=timestamp,
+                    hmac_key=hmac_key,
                 )
                 connection.commit()
                 return replacement
@@ -1543,16 +1604,20 @@ def _list(
         raise ValidationError("limit must be between 1 and 1000")
     if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
         raise ValidationError("offset must be a non-negative integer")
+    normalized_status = _coerce_enum(status, MemoryStatus, "status")
+    normalized_kind = (
+        _coerce_enum(kind, MemoryKind, "kind") if kind is not None else None
+    )
     sql = (
         _SELECT_WITH_PRIOR_INTERVAL
-        if status == MemoryStatus.SUPERSEDED
+        if normalized_status == MemoryStatus.SUPERSEDED
         else "SELECT m.* FROM memories AS m"
     )
     sql += " WHERE m.scope_key = ? AND m.status = ?"
-    parameters: list[Any] = [scope.scope_key, status.value]
-    if kind is not None:
+    parameters: list[Any] = [scope.scope_key, normalized_status.value]
+    if normalized_kind is not None:
         sql += " AND m.kind = ?"
-        parameters.append(kind.value)
+        parameters.append(normalized_kind.value)
     sql += " ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?"
     parameters.extend((limit, offset))
     try:
