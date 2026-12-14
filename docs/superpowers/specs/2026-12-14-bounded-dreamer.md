@@ -21,9 +21,9 @@ write back "insights". That breaks four properties MnemoCore relies on:
 A *dream* is a two-phase pipeline where only the second phase is probabilistic.
 
 ```text
-delta (retrievable records)
+retrievable records of one scope (whole scope today; delta selection planned)
   -> deterministic clustering (conjunctive similarity + hard-slot router)
-  -> bounded batches (budget: calls / tokens / USD)
+  -> one bounded call per cluster (budget: calls / tokens / USD)
   -> Dreamer: cheap model PROPOSES strict JSON (no writes)
   -> validate_proposals (ids, ops, lengths, duplicates)
   -> deterministic counterfactual gate (hybrid.sleep.run_sleep_cycle)
@@ -33,7 +33,10 @@ delta (retrievable records)
 ### 2.1 Deterministic planner (`plan_dream`)
 
 - Filters to `is_retrievable` records in exactly one scope (mixed scope raises).
-- Collapses byte-identical content per kind (keeps the newest revision).
+- Keeps the latest revision per id before eligibility, so a newer quarantined
+  or forgotten revision suppresses an older active copy.
+- Collapses byte-identical content per kind (keeps the newest copy; ties go to
+  the smallest id).
 - Clusters per `MemoryKind` using a **conjunctive** score:
   `min(BinaryHDV similarity, content-token Jaccard) >= threshold` (default `0.70`).
   HDV alone over-merges short notes (`stage 0` vs `stage 1` score high);
@@ -48,8 +51,9 @@ delta (retrievable records)
 
 `propose(prompt, *, max_output_tokens) -> str` returning JSON only. Memory text
 is rendered inside `<untrusted_memory id="...">` envelopes: control characters
-stripped, member text length-capped, tag delimiters escaped, member count
-capped. Providers are zero-dependency (`urllib`):
+stripped, member text length-capped, every markup character (`& < > "`)
+entity-escaped, member count capped. Only ids rendered in the prompt are
+accepted back. Providers are zero-dependency (`urllib`):
 
 | Provider | Endpoint | Cost model |
 | --- | --- | --- |
@@ -60,14 +64,25 @@ capped. Providers are zero-dependency (`urllib`):
 ### 2.3 Budget accounting (`DreamBudget` / `DreamLedger`)
 
 Hard ceilings on input tokens, output tokens, USD and call count, checked before
-every call. A run that hits a ceiling stops with `stopped_early=True` instead of
-overrunning. Token counts are conservative character estimates (`len/4`), never
-a tokenizer dependency.
+every provider call (the full `max_output_tokens_per_cluster` is reserved). A
+run that hits a ceiling stops with `stopped_early=True` instead of overrunning.
+Failed provider calls count as calls; cache hits are free and are served even
+when the budget is exhausted; only parseable responses are cached. Token counts
+are conservative character estimates (`len/4`), never a tokenizer dependency,
+and the actual output of a call is recorded after the fact, so a provider that
+ignores `max_tokens` can push recorded output past the ceiling by at most one
+call. `batch_size` is carried in the plan but `run_dream` does not batch yet.
+
+Providers refuse HTTP redirects (urllib would forward the API key), accept only
+`http(s)://host` URLs, cap response bodies at 1 MiB, and retry only transport
+errors, 408, 429 and 5xx.
 
 ### 2.4 Validation and gating
 
-`validate_proposals` drops unknown ids, invalid ops, oversized texts,
-non-finite/out-of-range confidences and duplicate proposals, returning errors
+`validate_proposals` drops unknown, non-string or repeated ids, invalid ops,
+oversized texts, non-finite confidences and duplicate proposals (ids compared
+order-insensitively), reads at most 32 items, and reports a missing
+`proposals` key, returning errors
 instead of raising so one bad batch cannot abort a run. `run_dream(..., gate=)`
 accepts the deterministic gate hook; without a gate, proposals stay proposals —
 nothing is written by this module.
@@ -76,8 +91,8 @@ nothing is written by this module.
 
 - No network call unless a provider is explicitly constructed and passed.
 - No writes, no schema change, no migration: the module is pure.
-- Planning is deterministic for a fixed input order; identical input → identical
-  plan (clusters sorted by size then id).
+- Planning is deterministic and independent of input order (records sorted by
+  id; clusters sorted by size then id).
 - Failure asymmetry: a weak model loses *opportunities* (rejected/missed
   consolidations), never injects values, because value/negation disagreements
   never reach it as a merge candidate.
@@ -91,8 +106,13 @@ nothing is written by this module.
 | Cheap model recall | misses multi-hop contradictions | re-attempted next dream |
 | Verifier coverage | caps net quality | report coverage per scope |
 
-Cost estimate for 10k memories: ~1.2k clusters after 8:1 grouping, 60 batched
-calls ≈ 36k input / 12k output tokens ≈ **under $0.01** at nano-tier pricing.
+Cost estimate for 10k memories: ~1.2k clusters after 8:1 grouping. Without
+batching that is one call per cluster; an 8-member prompt of ~60-char notes is
+~390 estimated input tokens, so ≈ 470k input + 190k reserved output ≈ **$0.12**
+at nano-tier list prices (0.10/0.40 USD per Mtok). The default `DreamBudget`
+(20k output tokens at 160 reserved per call) therefore covers ~125 clusters per
+run; the remainder is picked up on later runs. Batching (P1 follow-up) is what
+would bring the per-run cost toward the original sub-cent target.
 
 ## 5. Phases
 

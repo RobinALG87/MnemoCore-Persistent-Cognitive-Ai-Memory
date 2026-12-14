@@ -803,3 +803,63 @@ def test_provider_rejects_non_http_urls(base_url: str) -> None:
     dreamer = dream_providers.OpenAICompatibleDreamer(base_url=base_url, api_key="k")
     with pytest.raises(dream_providers.DreamProviderError, match=r"http\(s\)"):
         dreamer.propose("p", max_output_tokens=8)
+
+
+def test_cli_dream_within_budget_checks_token_ceilings(tmp_path: Path) -> None:
+    db_path = tmp_path / "dream-budget.db"
+    scope = _scope("cli-budget")
+    with SyncAgentMemory.open(db_path, scope=scope) as memory:
+        for index in range(130):
+            tag = f"w{index}a w{index}b w{index}c"
+            memory.remember(f"{tag} deploys go through the staging gateway")
+            memory.remember(f"{tag} deploys go via the staging gateway")
+
+    out = StringIO()
+    code = v3_cli.main(
+        [
+            "dream",
+            "--db",
+            str(db_path),
+            "--tenant",
+            "acme",
+            "--user",
+            "cli-budget",
+            "--agent",
+            "ops-bot",
+            "--max-usd",
+            "10",
+            "--json",
+        ],
+        stdout=out,
+    )
+    payload = json.loads(out.getvalue())
+
+    assert code == 0
+    assert payload["clusters"] == 130
+    # 130 clusters x 160 reserved output tokens > the 20k default ceiling.
+    assert payload["budget"]["within_limits"]["usd"] is True
+    assert payload["budget"]["within_limits"]["output_tokens"] is False
+    assert payload["budget"]["within_budget"] is False
+
+
+def test_cli_dream_rejects_negative_budget(tmp_path: Path) -> None:
+    err = StringIO()
+    code = v3_cli.main(
+        [
+            "dream",
+            "--db",
+            str(tmp_path / "neg.db"),
+            "--tenant",
+            "acme",
+            "--user",
+            "u",
+            "--agent",
+            "a",
+            "--max-usd",
+            "-1",
+        ],
+        stdout=StringIO(),
+        stderr=err,
+    )
+    assert code == 1
+    assert "max_usd" in err.getvalue()

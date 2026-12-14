@@ -192,13 +192,16 @@ written.**
 # Plan with defaults (0.70 similarity, $0.05 budget, gpt-4.1-nano pricing)
 mnemocore-v3 dream --db ./memory.db --json
 
-# Stricter clustering, larger plan, custom budget and model profile
+# Stricter clustering, smaller plan, custom budget and model profile
 mnemocore-v3 dream --db ./memory.db --similarity 0.8 --max-clusters 50 --max-usd 0.02 --model mistral-small-latest
 ```
 
 Fields in `--json` output: `clusters`, `conflicts`, `skipped_exact_duplicates`,
 `estimated_input_tokens`, `estimated_output_tokens`, `estimated_usd`,
-`budget.within_budget`, plus per-cluster and per-conflict summaries.
+`budget.within_budget` (true only if USD, input tokens, output tokens and call
+count all fit the run's ceilings; `budget.within_limits` shows each), plus
+per-cluster and per-conflict summaries. `--similarity` is a conjunctive
+threshold: BinaryHDV similarity and content-token Jaccard must both reach it.
 
 Providers (`OllamaDreamer`, `OpenAICompatibleDreamer`) and the gated proposer
 are library APIs for now: see

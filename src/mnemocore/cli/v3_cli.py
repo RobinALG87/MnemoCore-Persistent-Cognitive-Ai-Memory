@@ -184,13 +184,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--similarity",
         type=float,
         default=0.70,
-        help="BinaryHDV similarity threshold for near-duplicate clustering (default: 0.70).",
+        help=(
+            "Clustering threshold in (0, 1]: both BinaryHDV similarity and "
+            "content-token Jaccard must reach it (default: 0.70)."
+        ),
     )
     p_dream.add_argument(
         "--batch-size",
         type=int,
         default=16,
-        help="Clusters per dream batch (default: 16).",
+        help="Clusters per dream batch, recorded in the plan (default: 16).",
     )
     p_dream.add_argument(
         "--max-clusters",
@@ -578,7 +581,7 @@ def main(
             return 0
 
         if args.command == "dream":
-            from mnemocore.hybrid.dream import plan_dream
+            from mnemocore.hybrid.dream import DreamBudget, plan_dream
             from mnemocore.hybrid.dream_providers import resolve_model
 
             records: list[Any] = []
@@ -591,6 +594,8 @@ def main(
                     if len(page) < 500:
                         break
             model_profile = resolve_model(args.model)
+            # Validates --max-usd; token/call ceilings are the run defaults.
+            budget = DreamBudget(max_usd=args.max_usd)
             plan = plan_dream(
                 records,
                 similarity_threshold=args.similarity,
@@ -601,9 +606,22 @@ def main(
             )
             payload = plan.as_dict()
             estimated_usd = plan.estimated_usd or 0.0
+            # within_budget must reflect every ceiling run_dream enforces, not
+            # only USD: the output-token reservation usually binds first.
+            limits = {
+                "usd": estimated_usd <= budget.max_usd,
+                "input_tokens": plan.estimated_input_tokens <= budget.max_input_tokens,
+                "output_tokens": plan.estimated_output_tokens
+                <= budget.max_output_tokens,
+                "calls": len(plan.clusters) <= budget.max_calls,
+            }
             payload["budget"] = {
-                "max_usd": args.max_usd,
-                "within_budget": estimated_usd <= args.max_usd,
+                "max_usd": budget.max_usd,
+                "max_input_tokens": budget.max_input_tokens,
+                "max_output_tokens": budget.max_output_tokens,
+                "max_calls": budget.max_calls,
+                "within_limits": limits,
+                "within_budget": all(limits.values()),
             }
             lines = [
                 f"Scope: tenant={scope.tenant_id} user={scope.user_id} "
@@ -615,7 +633,15 @@ def main(
                 f"Model: {plan.model_name} | estimated tokens in/out: "
                 f"{plan.estimated_input_tokens}/{plan.estimated_output_tokens} "
                 f"| estimated cost: ${estimated_usd:.4f} "
-                f"(budget ${args.max_usd:.2f})",
+                f"(budget ${budget.max_usd:.2f})",
+                "Within budget: "
+                + (
+                    "yes"
+                    if all(limits.values())
+                    else "no (exceeds: "
+                    + ", ".join(name for name, ok in limits.items() if not ok)
+                    + ")"
+                ),
                 "Planning only: no model calls were made and nothing was written.",
             ]
             for conflict in plan.conflicts[:5]:
