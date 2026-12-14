@@ -1056,10 +1056,41 @@ def render_cluster_prompt(
     )
 
 
+_MAX_JSON_NESTING_DEPTH = 64
+
+
+def _check_json_nesting_depth(
+    text: str, *, max_depth: int = _MAX_JSON_NESTING_DEPTH
+) -> None:
+    """Fail fast in O(N) before json.loads() allocates deep nested containers."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in ("{", "["):
+            depth += 1
+            if depth > max_depth:
+                raise DreamError("dreamer response JSON nesting depth exceeded")
+        elif ch in ("}", "]"):
+            if depth > 0:
+                depth -= 1
+
+
 def _extract_json_payload(raw: str) -> Any:
     text = raw.strip()
     if not text:
         raise DreamError("empty dreamer response")
+    _check_json_nesting_depth(text)
     try:
         return json.loads(text)
     except RecursionError as error:
