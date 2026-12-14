@@ -349,8 +349,21 @@ def _sanitize_for_prompt(text: str, *, limit: int) -> str:
     cleaned = _normalize_text(text)
     if len(cleaned) > limit:
         cleaned = cleaned[: max(0, limit - 1)].rstrip() + "\u2026"
-    return cleaned.replace("<untrusted_memory", "&lt;untrusted_memory").replace(
-        "</untrusted_memory>", "&lt;/untrusted_memory&gt;"
+    return _escape_markup(cleaned)
+
+
+def _escape_markup(text: str) -> str:
+    """Escape every markup character so stored text cannot open or close tags.
+
+    Matching only the exact ``</untrusted_memory>`` spelling let case and
+    whitespace variants (``</UNTRUSTED_MEMORY>``, ``</untrusted_memory >``)
+    through, which models readily treat as the same delimiter.
+    """
+    return (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
     )
 
 
@@ -580,7 +593,7 @@ def render_cluster_prompt(
     """Render one bounded, injection-hardened prompt for *cluster*.
 
     Memory text is treated as untrusted data: it is length-capped, control
-    characters are stripped, and tag delimiters are escaped so stored content
+    characters are stripped, and all markup characters are escaped so stored content
     cannot break out of its ``<untrusted_memory>`` envelope.
     """
     members = cluster.members[:MAX_CLUSTER_MEMBERS]
@@ -591,7 +604,8 @@ def render_cluster_prompt(
     ]
     for member_id, raw_text in members:
         text = _sanitize_for_prompt(raw_text, limit=MAX_MEMBER_TEXT_CHARS)
-        lines.append(f'<untrusted_memory id="{member_id}">{text}</untrusted_memory>')
+        safe_id = _escape_markup(str(member_id))
+        lines.append(f'<untrusted_memory id="{safe_id}">{text}</untrusted_memory>')
     body = "\n".join(lines)
     return (
         "You consolidate agent memories. Reply with JSON only, no prose.\n"
