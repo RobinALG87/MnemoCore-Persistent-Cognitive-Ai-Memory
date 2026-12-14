@@ -9,7 +9,12 @@ from typing import Any
 
 import pytest
 
-from mnemocore.agent_memory import MemoryScope, SyncAgentMemory
+from mnemocore.agent_memory import (
+    MemoryKind,
+    MemoryScope,
+    MemoryStatus,
+    SyncAgentMemory,
+)
 from mnemocore.cli import v3_cli
 from mnemocore.onboarding import (
     MAX_SEED_FACTS,
@@ -288,3 +293,172 @@ def test_cli_reads_answers_from_stdin(
 
     assert payload["answers"]["project_name"] == "stdin-project"
     assert payload["plan"]["writes"] == 1
+    # Dry-run on a non-existent DB must NOT create the SQLite file or lock sidecar.
+    assert not db_path.exists()
+    assert not Path(f"{db_path}.lock").exists()
+
+
+def test_onboarding_rejects_rendered_block_char_limit_overflow() -> None:
+    huge_stack = [f"component-{idx:02d}-" + ("x" * 180) for idx in range(10)]
+    with pytest.raises(OnboardingError, match="exceeds char_limit"):
+        OnboardingAnswers.from_mapping({"project_name": "big", "stack": huge_stack})
+
+
+def test_onboarding_rejects_non_string_json_coercion_and_control_chars() -> None:
+    for bad in (
+        {"project_name": None},
+        {"project_name": 123},
+        {"project_name": "ok", "stack": [None]},
+        {"project_name": "ok", "stack": [42]},
+        {"project_name": "bad\x1b[31m"},
+        {"project_name": "ok", "conventions": ["invisible\u202ehidden"]},
+    ):
+        with pytest.raises(OnboardingError):
+            OnboardingAnswers.from_mapping(bad)
+
+
+def test_onboarding_handles_read_only_owner_and_locking_transitions() -> None:
+    answers_rw = OnboardingAnswers.from_mapping({"project_name": "MnemoCore"})
+    answers_ro = OnboardingAnswers.from_mapping(
+        {"project_name": "MnemoCore", "read_only_blocks": True}
+    )
+
+    # Existing read_only block with different content is skipped (no mid-apply crash).
+    ro_plan = plan_onboarding(
+        answers_rw,
+        existing_blocks=[
+            {"label": "project-profile", "value": "Project: Old", "read_only": True}
+        ],
+    )
+    assert ro_plan.writes == 0
+    assert ("project-profile", "read_only") in ro_plan.skipped
+    assert any("read_only" in w for w in ro_plan.warnings)
+
+    # Transitioning mutable matching block to read_only_blocks=True schedules a lock write.
+    lock_plan = plan_onboarding(
+        answers_ro,
+        existing_blocks=[
+            {
+                "label": "project-profile",
+                "value": "Project: MnemoCore",
+                "read_only": False,
+            }
+        ],
+    )
+    assert lock_plan.writes == 1
+    assert lock_plan.steps[0].payload["read_only"] is True
+
+    # Block owned by another agent is skipped cleanly.
+    foreign_plan = plan_onboarding(
+        answers_rw,
+        existing_blocks=[
+            {
+                "label": "project-profile",
+                "value": "Project: Other",
+                "read_only": False,
+                "owner_agent_id": "other-agent",
+            }
+        ],
+        caller_agent_id="ops-bot",
+    )
+    assert foreign_plan.writes == 0
+    assert ("project-profile", "owned by another agent") in foreign_plan.skipped
+
+
+def test_onboarding_apply_revalidates_tampered_plans_and_freezes_payload() -> None:
+    from mnemocore.onboarding import OnboardingPlan, OnboardingStep
+
+    step = OnboardingStep(
+        action="set_block",
+        target="project-profile",
+        payload={"value": "Project: Safe", "char_limit": 1200, "read_only": False},
+        reason="test",
+    )
+    with pytest.raises(TypeError):
+        step.payload["value"] = "mutated"  # type: ignore[index]
+
+    bad_target_plan = OnboardingPlan(
+        steps=(
+            OnboardingStep(
+                action="set_block",
+                target="arbitrary-block",
+                payload={"value": "hello", "char_limit": 100, "read_only": False},
+                reason="forged",
+            ),
+        ),
+        skipped=(),
+        warnings=(),
+    )
+    with pytest.raises(OnboardingError, match="disallowed onboarding block target"):
+        apply_onboarding(bad_target_plan, upsert_block=lambda *a, **k: None, remember=lambda *a: None)
+
+    secret_plan = OnboardingPlan(
+        steps=(
+            OnboardingStep(
+                action="remember",
+                target="seed_facts[0]",
+                payload={"content": "Use token ghp_0123456789abcdefghijklmnopqrstuvwxyz for CI"},
+                reason="forged",
+            ),
+        ),
+        skipped=(),
+        warnings=(),
+    )
+    with pytest.raises(OnboardingError, match="secret scanner"):
+        apply_onboarding(secret_plan, upsert_block=lambda *a, **k: None, remember=lambda *a: None)
+
+
+def test_cli_onboard_skips_quarantined_facts_and_bounds_answers(tmp_path: Path) -> None:
+    db_path = tmp_path / "quarantined.db"
+    scope = _scope("cli-q")
+    fact = "SQLite schema stays at version 3."
+    with SyncAgentMemory.open(db_path, scope=scope) as memory:
+        rec = memory.remember(fact, kind=MemoryKind.FACT)
+        memory.quarantine(rec.id, reason="bad test seed")
+
+    answers_path = tmp_path / "answers.json"
+    answers_path.write_text(
+        json.dumps({"project_name": "MnemoCore", "seed_facts": [fact]}),
+        encoding="utf-8",
+    )
+    applied = _run_cli(
+        tmp_path,
+        [
+            "onboard",
+            "--db",
+            str(db_path),
+            "--tenant",
+            "acme",
+            "--user",
+            "cli-q",
+            "--agent",
+            "ops-bot",
+            "--answers",
+            str(answers_path),
+            "--apply",
+            "--json",
+        ],
+    )
+    assert applied["commitments"]["valid"] is True
+    assert any(
+        entry["reason"] == "previously quarantined"
+        for entry in applied["plan"]["skipped"]
+    )
+    with SyncAgentMemory.open(db_path, scope=scope) as memory:
+        assert memory.list(status=MemoryStatus.ACTIVE, limit=10) == []
+
+    oversized = tmp_path / "huge.json"
+    oversized.write_text(" " * (300 * 1024), encoding="utf-8")
+    err = StringIO()
+    rc = v3_cli.main(
+        [
+            "onboard",
+            "--db",
+            str(db_path),
+            "--answers",
+            str(oversized),
+        ],
+        stderr=err,
+    )
+    assert rc == 1
+    assert "exceeds maximum size" in err.getvalue()

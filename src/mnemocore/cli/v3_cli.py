@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sqlite3
@@ -10,6 +11,7 @@ import stat
 import sys
 import uuid
 from collections.abc import Sequence
+from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, BinaryIO, TextIO
@@ -39,7 +41,111 @@ from mnemocore.mcp.v3_stdio import (
 )
 
 _MAX_IMPORT_BUNDLE_BYTES = 100 * 1024 * 1024
+_MAX_ONBOARD_ANSWERS_BYTES = 256 * 1024
 _MAX_LIMIT = 1000
+
+
+def _read_bounded_answers_text(answers_arg: str) -> str:
+    if answers_arg == "-":
+        raw = sys.stdin.read(_MAX_ONBOARD_ANSWERS_BYTES + 1)
+        if len(raw.encode("utf-8")) > _MAX_ONBOARD_ANSWERS_BYTES:
+            raise ValueError(
+                f"--answers stdin exceeds maximum size of {_MAX_ONBOARD_ANSWERS_BYTES} bytes"
+            )
+        return raw
+    path = Path(answers_arg)
+    try:
+        lstat_res = path.lstat()
+    except OSError as error:
+        raise FileNotFoundError(f"--answers file not found: {answers_arg}") from error
+    if stat.S_ISLNK(lstat_res.st_mode):
+        raise ValueError(f"--answers path must not be a symlink: {answers_arg}")
+    if not stat.S_ISREG(lstat_res.st_mode):
+        raise ValueError(f"--answers path must be a regular file: {answers_arg}")
+    if lstat_res.st_size > _MAX_ONBOARD_ANSWERS_BYTES:
+        raise ValueError(
+            f"--answers file exceeds maximum size of {_MAX_ONBOARD_ANSWERS_BYTES} bytes"
+        )
+    return path.read_text(encoding="utf-8")
+
+
+def _read_existing_scope_state_readonly(
+    db_path: str, scope: MemoryScope, *, candidate_budget: int = 5_000
+) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+    """Inspect existing blocks & memories strictly read-only without creating/migrating."""
+    path = Path(db_path)
+    if not path.exists():
+        return [], [], []
+    resolved = path.resolve()
+    uri = f"{resolved.as_uri()}?mode=ro"
+    blocks: list[dict[str, Any]] = []
+    active_contents: list[str] = []
+    quarantined_contents: list[str] = []
+    try:
+        with closing(sqlite3.connect(uri, uri=True, timeout=10)) as conn:
+            conn.row_factory = sqlite3.Row
+            tables = {
+                str(row[0])
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
+            }
+            if "memory_blocks" in tables:
+                if "memory_block_owners" in tables:
+                    block_rows = conn.execute(
+                        """
+                        SELECT b.label, b.value, b.read_only, o.owner_agent_id
+                        FROM memory_blocks AS b
+                        LEFT JOIN memory_block_owners AS o
+                          ON o.scope_key = b.scope_key AND o.label = b.label
+                        WHERE b.scope_key = ?
+                        """,
+                        (scope.scope_key,),
+                    ).fetchall()
+                else:
+                    block_rows = conn.execute(
+                        """
+                        SELECT label, value, read_only, NULL AS owner_agent_id
+                        FROM memory_blocks
+                        WHERE scope_key = ?
+                        """,
+                        (scope.scope_key,),
+                    ).fetchall()
+                for row in block_rows:
+                    blocks.append(
+                        {
+                            "label": row["label"],
+                            "value": row["value"],
+                            "read_only": bool(row["read_only"]),
+                            "owner_agent_id": row["owner_agent_id"],
+                        }
+                    )
+            if "memories" in tables:
+                for row in conn.execute(
+                    """
+                    SELECT content FROM memories
+                    WHERE scope_key = ? AND status = ?
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (scope.scope_key, MemoryStatus.ACTIVE.value, candidate_budget),
+                ).fetchall():
+                    active_contents.append(str(row["content"]))
+                for row in conn.execute(
+                    """
+                    SELECT content FROM memories
+                    WHERE scope_key = ? AND status = ?
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (scope.scope_key, MemoryStatus.QUARANTINED.value, candidate_budget),
+                ).fetchall():
+                    quarantined_contents.append(str(row["content"]))
+    except sqlite3.Error as error:
+        raise AgentMemoryError(
+            f"failed to inspect existing database read-only: {error}"
+        ) from error
+    return blocks, active_contents, quarantined_contents
 
 
 def _add_common_options(
@@ -734,64 +840,101 @@ def main(
 
         if args.command == "onboard":
             from mnemocore.onboarding import (
+                ONBOARDING_SCHEMA_VERSION,
                 OnboardingAnswers,
+                OnboardingReceipt,
                 apply_onboarding,
                 plan_onboarding,
             )
 
-            if args.answers == "-":
-                raw_answers = sys.stdin.read()
-            else:
-                raw_answers = Path(args.answers).read_text(encoding="utf-8")
+            raw_answers = _read_bounded_answers_text(args.answers)
             try:
                 parsed_answers = json.loads(raw_answers)
-            except json.JSONDecodeError as error:
+            except (json.JSONDecodeError, RecursionError) as error:
                 raise AgentMemoryError(
                     f"--answers is not valid JSON: {error}"
                 ) from error
             answers = OnboardingAnswers.from_mapping(parsed_answers)
 
-            with SyncAgentMemory.open(db_path, scope=scope) as memory:
-                existing_blocks = memory.list_blocks()
-                existing_contents: list[str] = []
-                offset = 0
-                while True:
-                    page = memory.list(limit=500, offset=offset)
-                    existing_contents.extend(record.content for record in page)
-                    offset += len(page)
-                    if len(page) < 500:
-                        break
+            receipt: OnboardingReceipt | None = None
+            verification: Any = None
+            commitments: Any = None
+            candidate_budget = 5_000
+
+            if not args.apply:
+                existing_blocks, existing_contents, quarantined_contents = (
+                    _read_existing_scope_state_readonly(
+                        db_path, scope, candidate_budget=candidate_budget
+                    )
+                )
                 onboarding_plan = plan_onboarding(
                     answers,
                     existing_blocks=existing_blocks,
                     existing_contents=existing_contents,
+                    quarantined_contents=quarantined_contents,
+                    caller_agent_id=scope.agent_id,
                 )
-                receipt = None
-                verification = None
-                if args.apply and onboarding_plan.steps:
-                    receipt = apply_onboarding(
-                        onboarding_plan,
-                        upsert_block=lambda label, value, **kwargs: memory.upsert_block(
-                            label,
-                            value,
-                            caller_agent_id=scope.agent_id,
-                            **kwargs,
-                        ),
-                        remember=lambda text: memory.remember(
-                            text, kind=MemoryKind.FACT
-                        ),
+            else:
+                with SyncAgentMemory.open(db_path, scope=scope) as memory:
+                    existing_blocks_live = memory.list_blocks()
+                    existing_contents = []
+                    quarantined_contents = []
+                    for status_filter, bucket in (
+                        (MemoryStatus.ACTIVE, existing_contents),
+                        (MemoryStatus.QUARANTINED, quarantined_contents),
+                    ):
+                        offset = 0
+                        while len(bucket) < candidate_budget:
+                            page_limit = min(500, candidate_budget - len(bucket))
+                            page = memory.list(
+                                status=status_filter,
+                                limit=page_limit,
+                                offset=offset,
+                            )
+                            bucket.extend(record.content for record in page)
+                            offset += len(page)
+                            if len(page) < page_limit:
+                                break
+                    onboarding_plan = plan_onboarding(
+                        answers,
+                        existing_blocks=existing_blocks_live,
+                        existing_contents=existing_contents,
+                        quarantined_contents=quarantined_contents,
+                        caller_agent_id=scope.agent_id,
                     )
-                    verification = memory.verify_chain()
+                    if onboarding_plan.steps:
+
+                        def _remember_seed_fact(text: str) -> Any:
+                            digest = hashlib.sha256(
+                                text.casefold().encode("utf-8")
+                            ).hexdigest()[:24]
+                            return memory.remember(
+                                text,
+                                kind=MemoryKind.FACT,
+                                metadata={
+                                    "source": "onboarding",
+                                    "schema_version": ONBOARDING_SCHEMA_VERSION,
+                                },
+                                idempotency_key=f"onboard:v{ONBOARDING_SCHEMA_VERSION}:{digest}",
+                            )
+
+                        receipt = apply_onboarding(
+                            onboarding_plan,
+                            upsert_block=lambda label, value, **kwargs: memory.upsert_block(
+                                label,
+                                value,
+                                caller_agent_id=scope.agent_id,
+                                **kwargs,
+                            ),
+                            remember=_remember_seed_fact,
+                        )
+                        verification = memory.verify_chain()
+                        commitments = memory.verify_commitments()
 
             payload = {
-                "scope": {
-                    "tenant_id": scope.tenant_id,
-                    "user_id": scope.user_id,
-                    "agent_id": scope.agent_id,
-                    "project_id": scope.project_id,
-                },
+                "scope": serialize_scope(scope),
                 "answers": answers.to_mapping(),
-                "applied": args.apply,
+                "applied": bool(args.apply),
                 "plan": onboarding_plan.as_dict(),
                 "receipt": None if receipt is None else receipt.as_dict(),
                 "verification": (
@@ -802,6 +945,9 @@ def main(
                         "entry_count": verification.entry_count,
                         "head_hash": verification.head_hash,
                     }
+                ),
+                "commitments": (
+                    None if commitments is None else asdict(commitments)
                 ),
             }
             lines = [
@@ -829,7 +975,17 @@ def main(
                         f"Chain valid={verification.valid} "
                         f"entries={verification.entry_count}"
                     )
+                if commitments is not None:
+                    lines.append(
+                        f"Commitments valid={commitments.valid} "
+                        f"checked={commitments.checked_count}"
+                    )
             _emit(out, payload, as_json=as_json, text_lines=lines)
+            if verification is not None and (
+                not verification.valid
+                or (commitments is not None and not commitments.valid)
+            ):
+                return 1
             return 0
 
         if args.command == "verify":

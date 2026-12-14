@@ -119,48 +119,76 @@ JSON output shape:
 
 ```json
 {
-  "scope": {"tenant_id": "acme", "user_id": "u1", "agent_id": "ops-bot", "project_id": null},
-  "answers": {"project_name": "Acme Billing", "stack": ["python 3.12"]},
+  "scope": {"tenant_id": "acme", "user_id": "u1", "agent_id": "ops-bot", "project_id": null, "session_id": null, "scope_key": "tenant=acme|user=u1|agent=ops-bot"},
+  "answers": {
+    "schema_version": 1,
+    "project_name": "Acme Billing",
+    "stack": ["python 3.12"],
+    "conventions": [],
+    "preferences": [],
+    "seed_facts": [],
+    "read_only_blocks": false
+  },
   "applied": false,
   "plan": {
     "schema_version": 1,
-    "writes": 4,
+    "writes": 1,
     "steps": [
-      {"action": "set_block", "target": "project-profile", "reason": "block is missing",
-       "payload": {"value": "Project: Acme Billing\nStack:\n- python 3.12", "char_limit": 1200, "read_only": false}}
+      {
+        "action": "set_block",
+        "target": "project-profile",
+        "reason": "block is missing",
+        "payload": {
+          "value": "Project: Acme Billing\nStack:\n- python 3.12",
+          "description": "Project name and stack, so every session starts oriented.",
+          "char_limit": 1200,
+          "read_only": false
+        }
+      }
     ],
-    "skipped": [{"target": "seed_facts[0]", "reason": "already remembered"}],
+    "skipped": [],
     "warnings": []
   },
   "receipt": null,
-  "verification": null
+  "verification": null,
+  "commitments": null
 }
 ```
 
-`--apply` fills `receipt` (`applied[]`, `applied_count`) and `verification`
-(`valid`, `entry_count`, `head_hash`).
+`--apply` fills `receipt` (`applied[]`, `applied_count`), `verification`
+(`valid`, `entry_count`, `head_hash`), and `commitments` (`valid`,
+`checked_count`, `mismatched_ids`, `missing_ids`, `unanchored_ids`), and exits
+`1` if either chain or commitment verification fails.
 
 ---
 
 ## 5. Python API
 
 ```python
+from mnemocore.agent_memory import MemoryKind
 from mnemocore.onboarding import (
     OnboardingAnswers, plan_onboarding, apply_onboarding, render_block_values,
 )
 
 answers = OnboardingAnswers.from_mapping(doc)          # strict validation + secret scan
-plan = plan_onboarding(answers, existing_blocks=..., existing_contents=...)
+plan = plan_onboarding(
+    answers,
+    existing_blocks=memory.list_blocks(),
+    existing_contents=[r.content for r in memory.list(limit=500)],
+    caller_agent_id=scope.agent_id,
+)
 receipt = apply_onboarding(
     plan,
-    upsert_block=memory.upsert_block,
-    remember=memory.remember,
+    upsert_block=lambda label, value, **kw: memory.upsert_block(
+        label, value, caller_agent_id=scope.agent_id, **kw
+    ),
+    remember=lambda text: memory.remember(text, kind=MemoryKind.FACT),
 )
 ```
 
 `plan_onboarding` accepts `MemoryBlock` instances or mappings with
-`label`/`value`. `apply_onboarding` takes callables, so it never imports the
-client and is fully testable offline.
+`label`/`value` (and optional `read_only`/`owner_agent_id`). `apply_onboarding`
+takes callables, so it never imports the client and is fully testable offline.
 
 ---
 
@@ -180,8 +208,8 @@ client and is fully testable offline.
 | `unknown answers keys: …` | typo in the JSON | remove the key; the schema is closed |
 | `project_name must not be blank` | empty value | ask the user |
 | `… was rejected by the secret scanner` | a credential slipped in | remove it; never store secrets |
-| `… accepts at most N items` | too much content | condense to durable rules |
-| `block is read_only` on apply | blocks were locked earlier | ask before unlocking; do not force |
+| `… accepts at most N items` / `exceeds char_limit` | too much content | condense to durable rules |
+| `skipped (read_only)` | blocks were locked earlier | ask before unlocking; do not force |
 | `verification.valid == false` | store integrity issue | stop, report, do not continue writing |
 
 ---
