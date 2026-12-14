@@ -367,6 +367,10 @@ class AdmissionConfig:
             raise ValidationError(
                 "contradiction_min_confidence must be a finite float in [0.0, 1.0]"
             )
+        if not isinstance(self.detect_contradictions, bool):
+            raise ValidationError("detect_contradictions must be a bool")
+        if not isinstance(self.auto_supersede, bool):
+            raise ValidationError("auto_supersede must be a bool")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1204,6 +1208,7 @@ async def admit_or_skip(
 
     contradiction_ids: tuple[str, ...] = ()
     superseded_ids: tuple[str, ...] = ()
+    supersede_conflict = False
     if check_conflicts:
         conflicts = list(
             await detect_contradictions(
@@ -1228,6 +1233,7 @@ async def admit_or_skip(
             active_filter.config.auto_supersede
             and conflicts
             and kind is MemoryKind.FACT
+            and valid_to is None
         ):
             fact_target = next(
                 (item for item in conflicts if item.target_kind is MemoryKind.FACT),
@@ -1256,7 +1262,7 @@ async def admit_or_skip(
                         record=record,
                     )
                 except MemoryConflictError:
-                    pass
+                    supersede_conflict = True
 
     record = await memory.remember(
         content,
@@ -1268,7 +1274,13 @@ async def admit_or_skip(
         valid_from=valid_from,
         valid_to=valid_to,
     )
-    if contradiction_ids:
+    if supersede_conflict:
+        decision = AdmissionDecision(
+            admitted=True,
+            reason="admitted_supersede_conflict",
+            contradiction_ids=contradiction_ids,
+        )
+    elif contradiction_ids:
         decision = AdmissionDecision(
             admitted=True,
             reason="admitted_with_contradictions",

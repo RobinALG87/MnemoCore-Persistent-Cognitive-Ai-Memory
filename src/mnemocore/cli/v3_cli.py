@@ -27,7 +27,7 @@ from mnemocore.agent_memory import (
     compile_cache_stable_context,
 )
 from mnemocore.agent_memory.erasure import _restrict_file_permissions
-from mnemocore.hybrid import SyncHybridMemoryRuntime
+from mnemocore.hybrid import DreamError, DreamProviderError, SyncHybridMemoryRuntime
 from mnemocore.mcp import v3_stdio
 from mnemocore.mcp.v3_stdio import (
     DEFAULT_DB_PATH,
@@ -183,38 +183,39 @@ def build_parser() -> argparse.ArgumentParser:
     p_dream.add_argument(
         "--similarity",
         type=float,
-        default=0.70,
+        default=None,
         help=(
             "Clustering threshold in (0, 1]: both BinaryHDV similarity and "
-            "content-token Jaccard must reach it (default: 0.70)."
+            "content-token Jaccard must reach it (default: 0.70 or MNEMOCORE_DREAM_SIMILARITY)."
         ),
     )
     p_dream.add_argument(
         "--batch-size",
         type=int,
-        default=16,
-        help="Clusters per dream batch, recorded in the plan (default: 16).",
+        default=None,
+        help="Clusters per dream batch, recorded in the plan (default: 16 or MNEMOCORE_DREAM_BATCH_SIZE).",
     )
     p_dream.add_argument(
         "--max-clusters",
         type=int,
-        default=200,
-        help="Maximum consolidated clusters per plan (default: 200).",
+        default=None,
+        help="Maximum consolidated clusters per plan (default: 200 or MNEMOCORE_DREAM_MAX_CLUSTERS).",
     )
     p_dream.add_argument(
         "--max-usd",
         type=float,
-        default=0.05,
-        help="Budget ceiling for one dream run in USD (default: 0.05).",
+        default=None,
+        help="Budget ceiling for one dream run in USD (default: 0.05 or MNEMOCORE_DREAM_MAX_USD).",
     )
     p_dream.add_argument(
         "--model",
-        default="gpt-4.1-nano",
-        help="Model profile used for cost estimation (default: gpt-4.1-nano).",
+        default=None,
+        help="Model profile used for cost estimation (default: gpt-4.1-nano or MNEMOCORE_DREAM_MODEL).",
     )
     p_dream.add_argument(
         "--include-superseded",
         action="store_true",
+        default=None,
         help="Include SUPERSEDED records as consolidation candidates.",
     )
 
@@ -584,25 +585,73 @@ def main(
             from mnemocore.hybrid.dream import DreamBudget, DreamSettings, plan_dream
             from mnemocore.hybrid.dream_providers import resolve_model
 
+            settings = DreamSettings.from_env()
+            similarity = (
+                args.similarity
+                if args.similarity is not None
+                else settings.similarity_threshold
+            )
+            batch_size = (
+                args.batch_size if args.batch_size is not None else settings.batch_size
+            )
+            max_clusters = (
+                args.max_clusters
+                if args.max_clusters is not None
+                else settings.max_clusters
+            )
+            include_superseded = (
+                bool(args.include_superseded)
+                if args.include_superseded is not None
+                else settings.include_superseded
+            )
+            model_name = (
+                args.model
+                if args.model is not None
+                else (settings.model or "gpt-4.1-nano")
+            )
+            max_usd = (
+                args.max_usd if args.max_usd is not None else settings.budget.max_usd
+            )
+
+            model_profile = resolve_model(model_name)
+            # Validates --max-usd while preserving env-configured token/call ceilings.
+            budget = DreamBudget(
+                max_input_tokens=settings.budget.max_input_tokens,
+                max_output_tokens=settings.budget.max_output_tokens,
+                max_usd=max_usd,
+                max_calls=settings.budget.max_calls,
+            )
+
+            candidate_budget = 5_000
             records: list[Any] = []
+            statuses = (
+                (MemoryStatus.ACTIVE, MemoryStatus.SUPERSEDED)
+                if include_superseded
+                else (MemoryStatus.ACTIVE,)
+            )
             with SyncAgentMemory.open(db_path, scope=scope) as memory:
-                offset = 0
-                while True:
-                    page = memory.list(limit=500, offset=offset)
-                    records.extend(page)
-                    offset += len(page)
-                    if len(page) < 500:
+                for status in statuses:
+                    offset = 0
+                    while len(records) < candidate_budget:
+                        page_limit = min(500, candidate_budget - len(records))
+                        page = memory.list(
+                            status=status, limit=page_limit, offset=offset
+                        )
+                        records.extend(page)
+                        offset += len(page)
+                        if len(page) < page_limit:
+                            break
+                    if len(records) >= candidate_budget:
                         break
-            model_profile = resolve_model(args.model)
-            # Validates --max-usd; token/call ceilings are the run defaults.
-            budget = DreamBudget(max_usd=args.max_usd)
+
             plan = plan_dream(
                 records,
-                similarity_threshold=args.similarity,
-                batch_size=args.batch_size,
-                max_clusters=args.max_clusters,
-                include_superseded=bool(args.include_superseded),
+                similarity_threshold=similarity,
+                batch_size=batch_size,
+                max_clusters=max_clusters,
+                include_superseded=include_superseded,
                 model=model_profile,
+                max_records=candidate_budget,
             )
             payload = plan.as_dict()
             estimated_usd = plan.estimated_usd or 0.0
@@ -623,7 +672,6 @@ def main(
                 "within_limits": limits,
                 "within_budget": all(limits.values()),
             }
-            settings = DreamSettings.from_env()
             payload["dreaming"] = {
                 "enabled": settings.enabled,
                 "provider": settings.provider,
@@ -654,7 +702,7 @@ def main(
                 ),
                 "Planning only: no model calls were made and nothing was written.",
                 (
-                    "Dreaming: enabled " f"(provider={settings.provider})"
+                    f"Dreaming: enabled (provider={settings.provider})"
                     if settings.enabled
                     else "Dreaming: disabled (planning is offline and read-only; "
                     "set MNEMOCORE_DREAM=1 to opt in)"
@@ -909,6 +957,8 @@ def main(
     except (
         AgentMemoryError,
         BundleError,
+        DreamError,
+        DreamProviderError,
         FileNotFoundError,
         OSError,
         RecursionError,

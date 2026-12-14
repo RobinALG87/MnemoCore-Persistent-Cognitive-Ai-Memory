@@ -126,12 +126,33 @@ def _dt_to_iso(value: datetime | None) -> str | None:
 
 @functools.lru_cache(maxsize=4096)
 def _iso_to_dt(value: str | None) -> datetime | None:
-    if value is None:
+    if not value:
         return None
     dt = datetime.fromisoformat(value)
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
+
+
+def _check_sidecar_symlinks(path: Path) -> None:
+    """Reject symlinked sidecar database or WAL/SHM auxiliary files."""
+    if path.is_symlink():
+        raise ValueError(f"Refusing symlinked projection sidecar: {path}")
+    for suffix in ("-wal", "-shm"):
+        aux = Path(f"{path}{suffix}")
+        if aux.is_symlink():
+            raise ValueError(
+                f"Refusing symlinked projection sidecar auxiliary file: {aux}"
+            )
+
+
+def _restrict_sidecar_permissions(path: Path) -> None:
+    """Restrict permissions on the sidecar DB and any existing WAL/SHM files."""
+    _restrict_file_permissions(path)
+    for suffix in ("-wal", "-shm"):
+        aux = Path(f"{path}{suffix}")
+        if aux.exists() and not aux.is_symlink():
+            _restrict_file_permissions(aux)
 
 
 class _SidecarConnHolder:
@@ -156,8 +177,7 @@ class _SidecarConnHolder:
             return conn
 
         fs_path = Path(self.path)
-        if fs_path.is_symlink():
-            raise ValueError(f"Refusing symlinked projection sidecar: {fs_path}")
+        _check_sidecar_symlinks(fs_path)
         if self.read_only:
             if not fs_path.exists():
                 return None
@@ -178,7 +198,7 @@ class _SidecarConnHolder:
         except sqlite3.Error:
             conn.close()
             raise
-        _restrict_file_permissions(fs_path)
+        _restrict_sidecar_permissions(fs_path)
         self.conn = conn
         return conn
 
@@ -194,6 +214,20 @@ class _SidecarConnHolder:
                 conn.close()
             except sqlite3.Error:
                 pass
+
+
+class _LockedSidecarCloser:
+    """Lock-coordinated closer registered with erasure.py to prevent mid-query closes."""
+
+    __slots__ = ("_lock", "_holder", "__weakref__")
+
+    def __init__(self, lock: threading.RLock, holder: _SidecarConnHolder) -> None:
+        self._lock = lock
+        self._holder = holder
+
+    def close(self) -> None:
+        with self._lock:
+            self._holder.close()
 
 
 class ScopedProjectionStore:
@@ -214,17 +248,19 @@ class ScopedProjectionStore:
         if str(db_path) == ":memory:":
             self._path: Path | str = ":memory:"
             self._holder = _SidecarConnHolder(":memory:", read_only=self._read_only)
+            self._closer = _LockedSidecarCloser(self._lock, self._holder)
         else:
             raw_path = Path(db_path).expanduser()
-            if raw_path.is_symlink():
-                raise ValueError(f"Refusing symlinked projection sidecar: {raw_path}")
+            _check_sidecar_symlinks(raw_path)
             resolved = raw_path.resolve()
-            if resolved.is_symlink():
-                raise ValueError(f"Refusing symlinked projection sidecar: {resolved}")
+            _check_sidecar_symlinks(resolved)
             self._path = resolved
             self._holder = _SidecarConnHolder(resolved, read_only=self._read_only)
-            register_sidecar_closer(resolved, self._holder)
-        self._finalizer = weakref.finalize(self, _SidecarConnHolder.close, self._holder)
+            self._closer = _LockedSidecarCloser(self._lock, self._holder)
+            register_sidecar_closer(self._path, self._closer)
+        self._finalizer = weakref.finalize(
+            self, _LockedSidecarCloser.close, self._closer
+        )
         self._closed = False
 
     @classmethod
@@ -242,8 +278,7 @@ class ScopedProjectionStore:
             raise ValueError(f"Refusing symlinked main database: {raw_main}")
         resolved = raw_main.resolve()
         sidecar_path = Path(f"{resolved}.hybrid.db")
-        if sidecar_path.is_symlink():
-            raise ValueError(f"Refusing symlinked projection sidecar: {sidecar_path}")
+        _check_sidecar_symlinks(sidecar_path)
         return cls(scope, db_path=sidecar_path, read_only=read_only)
 
     @property
@@ -272,7 +307,7 @@ class ScopedProjectionStore:
         with self._lock:
             self._closed = True
             if isinstance(self._path, Path):
-                unregister_sidecar_closer(self._path, self._holder)
+                unregister_sidecar_closer(self._path, self._closer)
             self._holder.close()
             self._finalizer.detach()
 
@@ -350,6 +385,18 @@ class ScopedProjectionStore:
         is_zero_norm: bool,
     ) -> None:
         """Persist one quantized + unit-norm embedding if writable."""
+        if isinstance(dim, bool) or not isinstance(dim, int) or dim <= 0:
+            raise ValueError("dim must be a positive integer")
+        if len(unit_vec) != dim:
+            raise ValueError(
+                f"unit_vec length ({len(unit_vec)}) must equal dim ({dim})"
+            )
+        if (
+            isinstance(binary_int, bool)
+            or not isinstance(binary_int, int)
+            or not (0 <= binary_int < (1 << dim))
+        ):
+            raise ValueError(f"binary_int must be an unsigned {dim}-bit integer")
         if self._read_only or not key[3]:
             return
         memory_id, updated_at, content_sha256, embedder_id = key
@@ -372,12 +419,14 @@ class ScopedProjectionStore:
                             updated_at,
                             content_sha256,
                             embedder_id,
-                            int(dim),
+                            dim,
                             1 if is_zero_norm else 0,
                             _pack_binary_int(binary_int, dim),
                             _pack_unit_float32(unit_vec),
                         ),
                     )
+                if isinstance(self._path, Path):
+                    _restrict_sidecar_permissions(self._path)
             except sqlite3.OperationalError:
                 # Degrade gracefully on read-only mounts.
                 return
@@ -396,6 +445,8 @@ class ScopedProjectionStore:
                         "DELETE FROM quantized_embeddings WHERE scope_key = ? AND memory_id = ?",
                         (self._scope.scope_key, memory_id),
                     )
+                if isinstance(self._path, Path):
+                    _restrict_sidecar_permissions(self._path)
             except sqlite3.OperationalError:
                 return
 
@@ -427,11 +478,42 @@ class ScopedProjectionStore:
                             f"DELETE FROM quantized_embeddings WHERE scope_key = ? AND memory_id IN ({marks})",
                             (self._scope.scope_key, *chunk),
                         )
+                if isinstance(self._path, Path):
+                    _restrict_sidecar_permissions(self._path)
                 return len(stale)
             except sqlite3.OperationalError:
                 return 0
 
     # ── Incremental Graph Projection ─────────────────────────────────────────
+
+    def delete_graph_node(self, memory_id: str) -> None:
+        """Delete *memory_id*, its incident edges, and persisted watermark in this scope."""
+        if self._read_only or not memory_id:
+            return
+        with self._lock:
+            conn = self._conn()
+            if conn is None:
+                return
+            skey = self._scope.scope_key
+            try:
+                with conn:
+                    conn.execute(
+                        "DELETE FROM graph_nodes WHERE scope_key = ? AND memory_id = ?",
+                        (skey, memory_id),
+                    )
+                    conn.execute(
+                        "DELETE FROM graph_edges WHERE scope_key = ? "
+                        "AND (source_id = ? OR target_id = ?)",
+                        (skey, memory_id, memory_id),
+                    )
+                    conn.execute(
+                        "DELETE FROM projection_meta WHERE scope_key = ?",
+                        (skey,),
+                    )
+                if isinstance(self._path, Path):
+                    _restrict_sidecar_permissions(self._path)
+            except sqlite3.OperationalError:
+                return
 
     def load_graph_state(
         self,
@@ -483,20 +565,32 @@ class ScopedProjectionStore:
                     entities_json,
                     hdv_hex,
                 ) in node_rows:
+                    obs_dt = _iso_to_dt(str(observed_at) if observed_at is not None else None)
+                    cre_dt = _iso_to_dt(str(created_at) if created_at is not None else None)
+                    if obs_dt is None or cre_dt is None:
+                        raise ValueError("corrupt node timestamps in graph_nodes")
+                    raw_entities = json.loads(str(entities_json))
+                    if not isinstance(raw_entities, list) or not all(
+                        isinstance(e, str) for e in raw_entities
+                    ):
+                        raise ValueError("corrupt entities_json in graph_nodes")
+                    hdv_val = int(str(hdv_hex), 16)
+                    if not isinstance(hdv_val, int) or not (0 <= hdv_val < (1 << 256)):
+                        raise ValueError("corrupt hdv_hex in graph_nodes")
                     nodes[str(memory_id)] = {
                         "memory_id": str(memory_id),
                         "updated_at": str(updated_at),
                         "content_sha256": str(content_sha256),
                         "status": str(status),
-                        "observed_at": _iso_to_dt(str(observed_at)),
-                        "created_at": _iso_to_dt(str(created_at)),
+                        "observed_at": obs_dt,
+                        "created_at": cre_dt,
                         "valid_from": _iso_to_dt(valid_from),
                         "valid_to": _iso_to_dt(valid_to),
                         "session_id": (
                             str(session_id) if session_id is not None else None
                         ),
-                        "entities": tuple(json.loads(str(entities_json))),
-                        "hdv": int(str(hdv_hex), 16),
+                        "entities": tuple(raw_entities),
+                        "hdv": hdv_val,
                     }
 
                 edge_rows = conn.execute(
@@ -646,6 +740,8 @@ class ScopedProjectionStore:
                                 str(watermark[2]),
                             ),
                         )
+                if isinstance(self._path, Path):
+                    _restrict_sidecar_permissions(self._path)
             except sqlite3.OperationalError:
                 return
 

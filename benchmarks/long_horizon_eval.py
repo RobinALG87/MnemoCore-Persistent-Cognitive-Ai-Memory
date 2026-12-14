@@ -428,13 +428,24 @@ def _evaluate_long_horizon(
         ps.close()
 
         # SF: Physical GDPR erase across main DB and sidecar
+        sidecar_path = Path(f"{db_path}.hybrid.db")
+        sidecar_wal = Path(f"{sidecar_path}-wal")
+        canary_bytes = gdpr_canary.encode("utf-8")
+        sidecar_bytes_before = (
+            sidecar_path.read_bytes() if sidecar_path.exists() else b""
+        ) + (sidecar_wal.read_bytes() if sidecar_wal.exists() else b"")
+        assert canary_bytes in sidecar_bytes_before, (
+            "Canary bytes were not present in hybrid sidecar before erase(); "
+            "erasure_sidecar_bytes_clean check would be vacuous"
+        )
+
         with SyncAgentMemory.open(db_path, scope=scope) as mem_erase:
             mem_erase.erase([victim.id])
 
         main_bytes = db_path.read_bytes()
-        sidecar_path = Path(f"{db_path}.hybrid.db")
-        sidecar_bytes = sidecar_path.read_bytes() if sidecar_path.exists() else b""
-        canary_bytes = gdpr_canary.encode("utf-8")
+        sidecar_bytes = (
+            sidecar_path.read_bytes() if sidecar_path.exists() else b""
+        ) + (sidecar_wal.read_bytes() if sidecar_wal.exists() else b"")
 
         return LongHorizonReport(
             scale=scale,

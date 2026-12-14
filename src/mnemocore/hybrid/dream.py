@@ -18,8 +18,9 @@ plus the deterministic gate, a weak model costs *missed opportunities*, not
 incorrect memories. Quality therefore degrades asymmetrically: false positives
 are rejected, false negatives are re-attempted on the next dream.
 
-Nothing in this module performs I/O, opens connections, or reads environment
-variables; transport lives in :mod:`mnemocore.hybrid.dream_providers`.
+Nothing in this module performs storage writes or network I/O (only
+:meth:`DreamSettings.from_env` reads environment variables); transport lives in
+:mod:`mnemocore.hybrid.dream_providers`.
 """
 
 from __future__ import annotations
@@ -33,7 +34,19 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
-from mnemocore.agent_memory.models import MemoryKind, MemoryRecord, MemoryScope
+from mnemocore.agent_memory.context import estimate_tokens as _estimate_tokens
+from mnemocore.agent_memory.models import (
+    MemoryKind,
+    MemoryRecord,
+    MemoryScope,
+    MemoryStatus,
+)
+from mnemocore.agent_memory.provenance import (
+    SourceTrust,
+    extract_provenance,
+    extract_trust,
+)
+from mnemocore.agent_memory.untrusted import strip_invisible
 
 from .eligibility import is_retrievable
 from .retrieval import BinaryHDV
@@ -41,16 +54,20 @@ from .retrieval import BinaryHDV
 DEFAULT_SIMILARITY_THRESHOLD = 0.70
 DEFAULT_BATCH_SIZE = 16
 DEFAULT_MAX_CLUSTERS = 200
+DEFAULT_MAX_RECORDS = 5_000
 MIN_CLUSTER_SIZE = 2
 MAX_CLUSTER_MEMBERS = 8
 MAX_MEMBER_TEXT_CHARS = 400
 MAX_PROPOSAL_TEXT_CHARS = 600
 MAX_PROPOSALS_PER_RESPONSE = 32
 MAX_OUTPUT_TOKENS_PER_CLUSTER = 160
+MAX_CACHE_ENTRIES = 4_096
+_MAX_JSON_DECODE_ATTEMPTS = 32
 CHARS_PER_TOKEN = 4
 SCHEMA_VERSION = 1
 
 PROPOSAL_OPS = frozenset({"merge", "summarize", "supersede", "caveat"})
+_GROUNDED_OPS = frozenset({"merge", "summarize", "supersede"})
 CONFLICT_REASONS = frozenset(
     {"numeric_slot_mismatch", "value_token_mismatch", "negation_mismatch"}
 )
@@ -60,7 +77,18 @@ PROPOSAL_SCHEMA_HINT = (
     '"target_ids":["<id>"],"text":"<consolidated note>","confidence":0.0}]}'
 )
 
-_NUMERIC_SLOT_RE = re.compile(r"\b\d+(?:[.,]\d+)?\b")
+# Fail-closed tie-break severity when two revisions of the same id share updated_at.
+_STATUS_SEVERITY: Mapping[MemoryStatus, int] = {
+    MemoryStatus.ACTIVE: 0,
+    MemoryStatus.SUPERSEDED: 1,
+    MemoryStatus.CONTRADICTED: 2,
+    MemoryStatus.QUARANTINED: 3,
+    MemoryStatus.FORGOTTEN: 4,
+}
+
+# Match signed numbers (e.g. ``-5``, ``-3.14``) without eating hyphens inside
+# hyphenated identifiers such as ``eu-central-1`` or ``m-1``.
+_NUMERIC_SLOT_RE = re.compile(r"(?<![A-Za-z0-9_])-?\d+(?:[.,]\d+)?\b")
 # Tokens that encode a *value*: hyphen/underscore/colon/dot joined compounds
 # (``eu-central-1``, ``allkeys-lru``, ``15:00``) and alphanumeric identifiers
 # (``RS256``, ``gpt4``). Two near-duplicates may differ in phrasing but must
@@ -78,11 +106,15 @@ _NEGATIVE_OUTCOME_RE = re.compile(
     re.IGNORECASE,
 )
 _NEGATION_RE = re.compile(
-    r"\b(?:not|no|never|none|cannot|without|absent|forbidden)\b",
+    r"\b(?:not|no|never|none|cannot|without|absent|forbidden|"
+    r"(?:don|doesn|didn|won|can|isn|aren|shouldn|mustn|"
+    r"wasn|weren|haven|hasn|hadn|wouldn|couldn)['\u2019]t)\b",
     re.IGNORECASE,
 )
-_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_LINE_SEP_RE = re.compile(r"[\r\n\t\x0b\x0c\x1c\x1d\x1e\u0085\u2028\u2029]+")
 _WHITESPACE_RE = re.compile(r"\s+")
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```", re.IGNORECASE)
+_UNICODE_WORD_RE = re.compile(r"\w+", re.UNICODE)
 
 
 class DreamError(ValueError):
@@ -110,6 +142,22 @@ class ModelProfile:
     name: str
     usd_per_mtok_input: float
     usd_per_mtok_output: float
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise DreamError("ModelProfile.name must be a non-empty string")
+        if "|" in self.name or any(
+            ord(ch) < 0x20 or ord(ch) == 0x7F for ch in self.name
+        ):
+            raise DreamError(
+                "ModelProfile.name must not contain '|' or control characters"
+            )
+        for attr in ("usd_per_mtok_input", "usd_per_mtok_output"):
+            value = getattr(self, attr)
+            if not isinstance(value, (int, float)) or isinstance(value, bool):
+                raise DreamError(f"{attr} must be a number")
+            if not math.isfinite(value) or value < 0:
+                raise DreamError(f"{attr} must be a non-negative finite number")
 
     def estimate_usd(self, input_tokens: int, output_tokens: int) -> float:
         return (
@@ -150,6 +198,12 @@ class DreamLedger:
     usd: float = 0.0
 
     def allows(self, input_tokens: int, output_tokens: int) -> bool:
+        for name, value in (
+            ("input_tokens", input_tokens),
+            ("output_tokens", output_tokens),
+        ):
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise DreamError(f"{name} must be a non-negative integer")
         if self.calls + 1 > self.budget.max_calls:
             return False
         if self.input_tokens + input_tokens > self.budget.max_input_tokens:
@@ -163,9 +217,15 @@ class DreamLedger:
         return True
 
     def record(self, input_tokens: int, output_tokens: int) -> None:
+        for name, value in (
+            ("input_tokens", input_tokens),
+            ("output_tokens", output_tokens),
+        ):
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise DreamError(f"{name} must be a non-negative integer")
         self.calls += 1
-        self.input_tokens += max(0, int(input_tokens))
-        self.output_tokens += max(0, int(output_tokens))
+        self.input_tokens += input_tokens
+        self.output_tokens += output_tokens
         if self.model is not None:
             self.usd += self.model.estimate_usd(input_tokens, output_tokens)
 
@@ -177,6 +237,24 @@ class DreamCluster:
     cluster_id: str
     kind: MemoryKind
     members: tuple[tuple[str, str], ...]
+    min_source_trust: SourceTrust = SourceTrust.EXTERNAL_UNTRUSTED
+    inherited_caveats: tuple[str, ...] = ()
+    prompt_member_ids: tuple[str, ...] = ()
+    collapsed_duplicate_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.members:
+            raise DreamError("DreamCluster.members must be non-empty")
+        if not isinstance(self.min_source_trust, SourceTrust):
+            raise DreamError("DreamCluster.min_source_trust must be a SourceTrust")
+        if not self.prompt_member_ids:
+            object.__setattr__(
+                self,
+                "prompt_member_ids",
+                tuple(
+                    member_id for member_id, _text in self.members[:MAX_CLUSTER_MEMBERS]
+                ),
+            )
 
     @property
     def member_ids(self) -> tuple[str, ...]:
@@ -244,6 +322,9 @@ class DreamPlan:
                     "kind": cluster.kind.value,
                     "member_count": cluster.member_count,
                     "member_ids": list(cluster.member_ids),
+                    "min_source_trust": cluster.min_source_trust.value,
+                    "inherited_caveats": list(cluster.inherited_caveats),
+                    "collapsed_duplicate_ids": list(cluster.collapsed_duplicate_ids),
                 }
                 for cluster in self.clusters
             ],
@@ -267,6 +348,8 @@ class DreamProposal:
     target_ids: tuple[str, ...]
     text: str
     confidence: float
+    min_source_trust: SourceTrust = SourceTrust.EXTERNAL_UNTRUSTED
+    inherited_caveats: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -308,6 +391,8 @@ class DreamReport:
                     "target_ids": list(proposal.target_ids),
                     "text": proposal.text,
                     "confidence": proposal.confidence,
+                    "min_source_trust": proposal.min_source_trust.value,
+                    "inherited_caveats": list(proposal.inherited_caveats),
                 }
                 for proposal in self.proposals
             ],
@@ -386,13 +471,31 @@ class DreamSettings:
     allow_write: bool = False
 
     def __post_init__(self) -> None:
+        for flag_name in ("enabled", "allow_write", "include_superseded"):
+            if not isinstance(getattr(self, flag_name), bool):
+                raise DreamError(f"{flag_name} must be a bool")
         if self.provider not in DREAM_PROVIDERS:
             raise DreamError(
                 f"provider must be one of {sorted(DREAM_PROVIDERS)}, "
                 f"got {self.provider!r}"
             )
+        if self.model is not None and (
+            not isinstance(self.model, str) or not self.model.strip()
+        ):
+            raise DreamError("model must be a non-empty string or None")
         if not isinstance(self.budget, DreamBudget):
             raise DreamError("budget must be a DreamBudget")
+        if not isinstance(self.similarity_threshold, (int, float)) or isinstance(
+            self.similarity_threshold, bool
+        ):
+            raise DreamError("similarity_threshold must be a number")
+        threshold = float(self.similarity_threshold)
+        if not math.isfinite(threshold) or not 0.0 <= threshold <= 1.0:
+            raise DreamError("similarity_threshold must be finite in [0.0, 1.0]")
+        for int_name in ("max_clusters", "batch_size"):
+            value = getattr(self, int_name)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise DreamError(f"{int_name} must be a positive integer")
 
     def ensure_enabled(self, action: str = "run a model-backed dream") -> None:
         """Raise :class:`DreamDisabledError` unless dreaming is enabled."""
@@ -513,7 +616,11 @@ class DreamSettings:
 
 
 def _normalize_text(text: str) -> str:
-    return _WHITESPACE_RE.sub(" ", _CONTROL_CHARS_RE.sub("", text)).strip()
+    # Preserve word separation across line/tab separators before stripping all
+    # invisible/control/format/tag/variation-selector characters via NFKC.
+    spaced = _LINE_SEP_RE.sub(" ", text)
+    cleaned = strip_invisible(spaced, preserve_newlines=False)
+    return _WHITESPACE_RE.sub(" ", cleaned).strip()
 
 
 _WORD_SPLIT_RE = re.compile(r"[^a-z0-9]+")
@@ -521,6 +628,13 @@ _WORD_SPLIT_RE = re.compile(r"[^a-z0-9]+")
 
 def _content_tokens(text: str) -> frozenset[str]:
     return frozenset(token for token in _WORD_SPLIT_RE.split(text.lower()) if token)
+
+
+def _grounding_tokens(text: str) -> frozenset[str]:
+    ascii_tokens = _content_tokens(text)
+    if ascii_tokens:
+        return ascii_tokens
+    return frozenset(token for token in _UNICODE_WORD_RE.findall(text.lower()) if token)
 
 
 def _token_jaccard(left: frozenset[str], right: frozenset[str]) -> float:
@@ -540,9 +654,10 @@ def _sanitize_for_prompt(text: str, *, limit: int) -> str:
 def _escape_markup(text: str) -> str:
     """Escape every markup character so stored text cannot open or close tags.
 
-    Matching only the exact ``</untrusted_memory>`` spelling let case and
-    whitespace variants (``</UNTRUSTED_MEMORY>``, ``</untrusted_memory >``)
-    through, which models readily treat as the same delimiter.
+    Matching only the exact ``</untrusted_memory>`` spelling let case,
+    whitespace, and fullwidth variants (``</UNTRUSTED_MEMORY>``,
+    ``</untrusted_memory >``, ``＜/untrusted_memory＞``) through, which models
+    readily treat as the same delimiter.
     """
     return (
         text.replace("&", "&amp;")
@@ -553,13 +668,82 @@ def _escape_markup(text: str) -> str:
 
 
 def estimate_dream_tokens(text: str) -> int:
-    """Conservative character-based token estimate (no tokenizer dependency)."""
-    return max(1, math.ceil(len(text) / CHARS_PER_TOKEN))
+    """Conservative Unicode/UTF-8-aware token estimate (no tokenizer dependency)."""
+    return _estimate_tokens(text)
 
 
 def _content_key(record: MemoryRecord) -> str:
     payload = f"{record.kind.value}|{_normalize_text(record.content)}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _make_cluster_id(kind: MemoryKind, member_ids: Sequence[str]) -> str:
+    key = json.dumps(
+        [kind.value, list(member_ids[:MAX_CLUSTER_MEMBERS])],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
+    return f"c-{digest}"
+
+
+def _is_better_duplicate_survivor(
+    candidate: MemoryRecord, current: MemoryRecord
+) -> bool:
+    """Prefer ACTIVE over SUPERSEDED, then newer updated_at, then smaller id."""
+    cand_active = candidate.status is MemoryStatus.ACTIVE
+    curr_active = current.status is MemoryStatus.ACTIVE
+    if cand_active != curr_active:
+        return cand_active
+    if candidate.updated_at != current.updated_at:
+        return candidate.updated_at > current.updated_at
+    return candidate.id < current.id
+
+
+def _compute_cluster_provenance(
+    cluster_members: Sequence[MemoryRecord],
+    duplicates_by_content: Mapping[str, Sequence[MemoryRecord]],
+) -> tuple[SourceTrust, tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """Compute monotonic provenance ceilings across prompt members and collapsed duplicates."""
+    prompt_members = tuple(cluster_members[:MAX_CLUSTER_MEMBERS])
+    prompt_member_ids = tuple(record.id for record in prompt_members)
+    member_id_set = {record.id for record in cluster_members}
+
+    provenance_pool: dict[str, MemoryRecord] = {
+        record.id: record for record in cluster_members
+    }
+    collapsed_ids: set[str] = set()
+    for record in cluster_members:
+        key = _content_key(record)
+        for dup in duplicates_by_content.get(key, ()):
+            provenance_pool.setdefault(dup.id, dup)
+            if dup.id not in member_id_set:
+                collapsed_ids.add(dup.id)
+
+    trusts: list[SourceTrust] = []
+    caveats: list[str] = []
+    seen_caveats: set[str] = set()
+    for record_id in sorted(provenance_pool):
+        rec = provenance_pool[record_id]
+        trusts.append(extract_trust(rec))
+        prov = extract_provenance(rec)
+        if prov is not None:
+            for caveat in prov.caveats:
+                if caveat not in seen_caveats:
+                    seen_caveats.add(caveat)
+                    caveats.append(caveat)
+
+    min_trust = (
+        min(trusts, key=lambda t: (t.rank, t.name))
+        if trusts
+        else SourceTrust.EXTERNAL_UNTRUSTED
+    )
+    return (
+        min_trust,
+        tuple(caveats),
+        prompt_member_ids,
+        tuple(sorted(collapsed_ids)),
+    )
 
 
 def _slot_sets(text: str) -> tuple[frozenset[str], frozenset[str], tuple[str, ...]]:
@@ -596,9 +780,54 @@ def _conflict_reason(records: Sequence[MemoryRecord]) -> str | None:
     return None
 
 
-def _validate_records(records: Sequence[MemoryRecord]) -> str:
+def _verify_proposal_slots(
+    proposal: DreamProposal, target_texts: Sequence[str]
+) -> str | None:
+    """Reject LLM proposals that hallucinate numbers, flip polarity, or lack grounding."""
+    if proposal.op not in _GROUNDED_OPS:
+        return None
+    if not target_texts:
+        return "proposal has no target member text for grounding"
+
+    source_numbers: set[str] = set()
+    source_polarities: set[str] = set()
+    source_tokens: set[str] = set()
+    for text in target_texts:
+        numbers, _values, polarity = _slot_sets(text)
+        source_numbers.update(numbers)
+        source_polarities.update(polarity)
+        source_tokens.update(_grounding_tokens(text))
+
+    prop_numbers, _prop_values, prop_polarity = _slot_sets(proposal.text)
+    prop_pol_set = set(prop_polarity)
+    prop_tokens = _grounding_tokens(proposal.text)
+
+    invented_numbers = prop_numbers - source_numbers
+    if invented_numbers:
+        return "proposal introduces ungrounded numeric slots"
+
+    if ("negated" in prop_pol_set) != ("negated" in source_polarities):
+        return "proposal flips negation polarity relative to target members"
+    if "negative" in prop_pol_set and "negative" not in source_polarities:
+        return "proposal flips outcome polarity to negative"
+    if "positive" in prop_pol_set and "positive" not in source_polarities:
+        return "proposal flips outcome polarity to positive"
+    if "negative" in source_polarities and "negative" not in prop_pol_set:
+        return "proposal drops negative outcome polarity from target members"
+
+    if source_tokens and not (prop_tokens & source_tokens):
+        return "proposal has no token grounding with target members"
+
+    return None
+
+
+def _validate_records(records: Sequence[MemoryRecord], *, max_records: int) -> str:
     if not isinstance(records, (list, tuple)):
         raise DreamError("records must be a list or tuple of MemoryRecord")
+    if len(records) > max_records:
+        raise DreamError(
+            f"records count {len(records)} exceeds max_records ({max_records})"
+        )
     scope_keys: set[str] = set()
     for record in records:
         if not isinstance(record, MemoryRecord):
@@ -622,6 +851,7 @@ def plan_dream(
     include_superseded: bool = False,
     model: ModelProfile | None = None,
     max_output_tokens_per_cluster: int = MAX_OUTPUT_TOKENS_PER_CLUSTER,
+    max_records: int = DEFAULT_MAX_RECORDS,
 ) -> DreamPlan:
     """Cluster near-duplicate retrievable records into a bounded dream plan.
 
@@ -633,48 +863,57 @@ def plan_dream(
         similarity_threshold, bool
     ):
         raise DreamError("similarity_threshold must be a number")
-    if not 0.0 < float(similarity_threshold) <= 1.0:
+    threshold = float(similarity_threshold)
+    if not math.isfinite(threshold) or not 0.0 < threshold <= 1.0:
         raise DreamError("similarity_threshold must be in (0.0, 1.0]")
     for name, value in (
         ("batch_size", batch_size),
         ("max_clusters", max_clusters),
         ("max_output_tokens_per_cluster", max_output_tokens_per_cluster),
+        ("max_records", max_records),
     ):
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
             raise DreamError(f"{name} must be a positive integer")
 
-    scope_key = _validate_records(records)
-    threshold = float(similarity_threshold)
+    scope_key = _validate_records(records, max_records=max_records)
 
     # 1. Keep the latest revision per id BEFORE eligibility, so a newer
     # quarantined/forgotten revision suppresses an older active copy (same rule
-    # as hybrid.retrieval). Ties on updated_at keep the later input position.
+    # as hybrid.retrieval). Ties on updated_at fail closed by status severity
+    # (FORGOTTEN > QUARANTINED > CONTRADICTED > SUPERSEDED > ACTIVE) so a
+    # quarantined or forgotten record can never be resurrected.
     latest_by_id: dict[str, MemoryRecord] = {}
     for record in records:
         previous_revision = latest_by_id.get(record.id)
-        if (
-            previous_revision is None
-            or record.updated_at >= previous_revision.updated_at
-        ):
+        if previous_revision is None:
             latest_by_id[record.id] = record
+        elif record.updated_at > previous_revision.updated_at:
+            latest_by_id[record.id] = record
+        elif record.updated_at == previous_revision.updated_at:
+            rec_sev = _STATUS_SEVERITY.get(record.status, 5)
+            prev_sev = _STATUS_SEVERITY.get(previous_revision.status, 5)
+            if rec_sev >= prev_sev:
+                latest_by_id[record.id] = record
 
     # 2. Keep only retrievable records, exact-duplicate collapse per kind. The
-    # survivor is the newest copy, tie-broken by the smallest id so the plan
-    # does not depend on input order.
+    # survivor prefers ACTIVE over SUPERSEDED, then newest updated_at, then
+    # smallest id so the plan does not depend on input order. All collapsed
+    # duplicates are retained by content key so provenance ceilings remain
+    # monotonic across collapsed copies.
     latest_by_content: dict[str, MemoryRecord] = {}
+    duplicates_by_content: dict[str, list[MemoryRecord]] = {}
     skipped_duplicates = 0
     for record in latest_by_id.values():
         if not is_retrievable(record, historical=include_superseded):
             continue
         key = _content_key(record)
+        duplicates_by_content.setdefault(key, []).append(record)
         previous = latest_by_content.get(key)
         if previous is None:
             latest_by_content[key] = record
             continue
         skipped_duplicates += 1
-        if record.updated_at > previous.updated_at or (
-            record.updated_at == previous.updated_at and record.id < previous.id
-        ):
+        if _is_better_duplicate_survivor(record, previous):
             latest_by_content[key] = record
 
     ordered = sorted(latest_by_content.values(), key=lambda item: item.id)
@@ -710,17 +949,18 @@ def plan_dream(
     # 4. Route conflicts out, keep genuinely consolidatable clusters.
     consolidated: list[tuple[str, MemoryKind, tuple[MemoryRecord, ...]]] = []
     conflicts: list[DreamConflict] = []
-    for index, members in enumerate(clusters):
+    for members in clusters:
         if len(members) < MIN_CLUSTER_SIZE:
             continue
-        cluster_id = f"c{index:04d}"
+        member_ids = tuple(record.id for record in members)
+        cluster_id = _make_cluster_id(members[0].kind, member_ids)
         reason = _conflict_reason(members)
         if reason is not None:
             conflicts.append(
                 DreamConflict(
                     cluster_id=cluster_id,
                     kind=members[0].kind,
-                    member_ids=tuple(record.id for record in members),
+                    member_ids=member_ids,
                     reason=reason,
                 )
             )
@@ -734,6 +974,12 @@ def plan_dream(
     planned: list[DreamCluster] = []
     estimated_input = 0
     for cluster_id, kind, cluster_members in consolidated:
+        (
+            min_source_trust,
+            inherited_caveats,
+            prompt_member_ids,
+            collapsed_duplicate_ids,
+        ) = _compute_cluster_provenance(cluster_members, duplicates_by_content)
         cluster = DreamCluster(
             cluster_id=cluster_id,
             kind=kind,
@@ -741,6 +987,10 @@ def plan_dream(
                 (record.id, _normalize_text(record.content))
                 for record in cluster_members
             ),
+            min_source_trust=min_source_trust,
+            inherited_caveats=inherited_caveats,
+            prompt_member_ids=prompt_member_ids,
+            collapsed_duplicate_ids=collapsed_duplicate_ids,
         )
         planned.append(cluster)
         # Estimate from the exact prompt run_dream will send, so the plan's
@@ -777,19 +1027,21 @@ def render_cluster_prompt(
 ) -> str:
     """Render one bounded, injection-hardened prompt for *cluster*.
 
-    Memory text is treated as untrusted data: it is length-capped, control
-    characters are stripped, and all markup characters are escaped so stored content
-    cannot break out of its ``<untrusted_memory>`` envelope.
+    Memory text is treated as untrusted data: it is length-capped, invisible
+    and control characters are stripped via NFKC normalization, and all markup
+    characters are escaped so stored content cannot break out of its
+    ``<untrusted_memory>`` envelope.
     """
     members = cluster.members[:MAX_CLUSTER_MEMBERS]
+    safe_cluster_id = _sanitize_for_prompt(str(cluster.cluster_id), limit=128)
     lines = [
-        f"cluster: {cluster.cluster_id}",
+        f"cluster: {safe_cluster_id}",
         f"kind: {cluster.kind.value}",
         f"members: {len(members)}",
     ]
     for member_id, raw_text in members:
         text = _sanitize_for_prompt(raw_text, limit=MAX_MEMBER_TEXT_CHARS)
-        safe_id = _escape_markup(str(member_id))
+        safe_id = _sanitize_for_prompt(str(member_id), limit=128)
         lines.append(f'<untrusted_memory id="{safe_id}">{text}</untrusted_memory>')
     body = "\n".join(lines)
     return (
@@ -810,28 +1062,59 @@ def _extract_json_payload(raw: str) -> Any:
         raise DreamError("empty dreamer response")
     try:
         return json.loads(text)
+    except RecursionError as error:
+        raise DreamError("dreamer response JSON nesting depth exceeded") from error
     except json.JSONDecodeError:
         pass
-    start = min(
-        (index for index in (text.find("["), text.find("{")) if index >= 0),
-        default=-1,
-    )
-    if start < 0:
-        raise DreamError("dreamer response contains no JSON payload")
+
+    # Prefer fenced JSON code blocks when present.
+    for match in _FENCED_JSON_RE.finditer(text):
+        fenced = match.group(1).strip()
+        if not fenced:
+            continue
+        try:
+            return json.loads(fenced)
+        except RecursionError as error:
+            raise DreamError("dreamer response JSON nesting depth exceeded") from error
+        except json.JSONDecodeError:
+            continue
+
     decoder = json.JSONDecoder()
-    try:
-        payload, _end = decoder.raw_decode(text[start:])
-    except json.JSONDecodeError as error:
-        raise DreamError(f"dreamer response is not valid JSON: {error}") from error
-    return payload
+    first_valid: Any = None
+    has_valid = False
+    attempts = 0
+    pos = 0
+    last_error: json.JSONDecodeError | None = None
+    while attempts < _MAX_JSON_DECODE_ATTEMPTS:
+        next_obj = text.find("{", pos)
+        next_arr = text.find("[", pos)
+        candidates = [idx for idx in (next_obj, next_arr) if idx >= 0]
+        if not candidates:
+            break
+        start = min(candidates)
+        attempts += 1
+        try:
+            payload, _end = decoder.raw_decode(text, start)
+        except RecursionError as error:
+            raise DreamError("dreamer response JSON nesting depth exceeded") from error
+        except json.JSONDecodeError as error:
+            last_error = error
+            pos = start + 1
+            continue
+        if isinstance(payload, Mapping) and "proposals" in payload:
+            return payload
+        if not has_valid:
+            first_valid = payload
+            has_valid = True
+        pos = start + 1
 
-
-def _is_json_payload(raw: str) -> bool:
-    try:
-        _extract_json_payload(raw)
-    except DreamError:
-        return False
-    return True
+    if has_valid:
+        return first_valid
+    if last_error is not None:
+        raise DreamError(
+            f"dreamer response is not valid JSON: {last_error}"
+        ) from last_error
+    raise DreamError("dreamer response contains no JSON payload")
 
 
 def validate_proposals(
@@ -839,16 +1122,21 @@ def validate_proposals(
     *,
     allowed_ids: Iterable[str],
     max_text_chars: int = MAX_PROPOSAL_TEXT_CHARS,
+    min_source_trust: SourceTrust = SourceTrust.EXTERNAL_UNTRUSTED,
+    inherited_caveats: Sequence[str] = (),
 ) -> tuple[list[DreamProposal], list[str]]:
     """Validate raw dreamer output against the proposal contract.
 
     Returns ``(proposals, errors)``. Unknown, non-string or repeated ids, wrong
-    ops, oversized texts and duplicate proposals (order-insensitive on ids) are
-    dropped with an explanatory error string, and at most
-    ``MAX_PROPOSALS_PER_RESPONSE`` items are read. A broken payload yields an
-    empty proposal list rather than an exception so one bad batch cannot abort
-    a run.
+    ops, single-id merges, oversized texts and duplicate proposals
+    (order-insensitive on ids) are dropped with an explanatory error string,
+    and at most ``MAX_PROPOSALS_PER_RESPONSE`` items are read. A broken payload
+    yields an empty proposal list rather than an exception so one bad batch
+    cannot abort a run.
     """
+    if not isinstance(min_source_trust, SourceTrust):
+        raise DreamError("min_source_trust must be a SourceTrust")
+    caveat_tuple = tuple(inherited_caveats)
     allowed = frozenset(str(item) for item in allowed_ids)
     try:
         payload = _extract_json_payload(raw)
@@ -895,6 +1183,9 @@ def validate_proposals(
         if len(set(target_ids)) != len(target_ids):
             errors.append(f"proposal[{index}]: target_ids repeat an id")
             continue
+        if op == "merge" and len(target_ids) < 2:
+            errors.append(f"proposal[{index}]: merge requires at least 2 target_ids")
+            continue
         unknown = [value for value in target_ids if value not in allowed]
         if unknown:
             errors.append(f"proposal[{index}]: unknown target ids {unknown[:3]}")
@@ -904,6 +1195,9 @@ def validate_proposals(
             errors.append(f"proposal[{index}]: text must be a non-empty string")
             continue
         clean_text = _normalize_text(text)
+        if not clean_text:
+            errors.append(f"proposal[{index}]: text must be a non-empty string")
+            continue
         if len(clean_text) > max_text_chars:
             errors.append(
                 f"proposal[{index}]: text exceeds {max_text_chars} characters"
@@ -926,7 +1220,12 @@ def validate_proposals(
         seen.add(signature)
         proposals.append(
             DreamProposal(
-                op=op, target_ids=target_ids, text=clean_text, confidence=confidence
+                op=op,
+                target_ids=target_ids,
+                text=clean_text,
+                confidence=confidence,
+                min_source_trust=min_source_trust,
+                inherited_caveats=caveat_tuple,
             )
         )
     return proposals, errors
@@ -967,8 +1266,39 @@ def run_dream(
         raise DreamError("max_output_tokens_per_cluster must be positive")
 
     active_ledger = ledger if ledger is not None else DreamLedger(DreamBudget())
+    # Enforce max_usd whenever a paid run has a planned model_name even if the
+    # caller constructed DreamLedger without attaching a ModelProfile.
+    if (
+        active_ledger.model is None
+        and plan.model_name is not None
+        and not isinstance(dreamer, NullDreamer)
+    ):
+        from .dream_providers import resolve_model
+
+        active_ledger = DreamLedger(
+            budget=active_ledger.budget,
+            model=resolve_model(plan.model_name),
+            input_tokens=active_ledger.input_tokens,
+            output_tokens=active_ledger.output_tokens,
+            calls=active_ledger.calls,
+            usd=active_ledger.usd,
+        )
+
     active_gate: GateFn = gate if gate is not None else _identity_gate
     store = cache if cache is not None else {}
+    provider_id = f"{type(dreamer).__module__}.{type(dreamer).__qualname__}"
+    model_id = (
+        active_ledger.model.name
+        if active_ledger.model is not None
+        else (
+            plan.model_name
+            or (
+                getattr(dreamer, "model", None)
+                if isinstance(getattr(dreamer, "model", None), str)
+                else "-"
+            )
+        )
+    )
 
     proposals: list[DreamProposal] = []
     rejected: list[tuple[DreamProposal, str]] = []
@@ -982,14 +1312,24 @@ def run_dream(
             cluster, max_output_tokens=max_output_tokens_per_cluster
         )
         estimated_input = estimate_dream_tokens(prompt)
-        cache_key = hashlib.sha256(
-            f"{active_ledger.model.name if active_ledger.model else '-'}|"
-            f"{max_output_tokens_per_cluster}|{prompt}".encode("utf-8")
-        ).hexdigest()
-        raw = store.get(cache_key)
-        if raw is not None:
+        cache_key_payload = json.dumps(
+            [
+                plan.scope_key,
+                provider_id,
+                model_id,
+                max_output_tokens_per_cluster,
+                prompt,
+            ],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        cache_key = hashlib.sha256(cache_key_payload.encode("utf-8")).hexdigest()
+        cached_raw = store.get(cache_key)
+        from_cache = isinstance(cached_raw, str)
+        if from_cache:
             # Cached responses cost nothing: they neither consume budget nor
             # can be refused by an exhausted one.
+            raw = cached_raw
             cache_hits += 1
         else:
             if not active_ledger.allows(estimated_input, max_output_tokens_per_cluster):
@@ -1014,15 +1354,45 @@ def run_dream(
                 )
                 continue
             active_ledger.record(estimated_input, estimate_dream_tokens(raw))
-            # Only cache parseable payloads so a garbled response is retried on
-            # the next dream instead of being replayed forever.
-            if _is_json_payload(raw):
-                store[cache_key] = raw
+
         processed += 1
-        # Only ids actually shown to the model are acceptable targets.
+        prompt_members = cluster.members[:MAX_CLUSTER_MEMBERS]
+        allowed_ids = tuple(member_id for member_id, _text in prompt_members)
+        # Only ids actually shown to the model are acceptable targets, and
+        # cluster provenance ceilings are always propagated unchanged.
         validated, validation_errors = validate_proposals(
-            raw, allowed_ids=cluster.member_ids[:MAX_CLUSTER_MEMBERS]
+            raw,
+            allowed_ids=allowed_ids,
+            min_source_trust=cluster.min_source_trust,
+            inherited_caveats=cluster.inherited_caveats,
         )
+
+        # Verify hard slots and token grounding against target member texts.
+        member_text_by_id = dict(prompt_members)
+        grounded: list[DreamProposal] = []
+        for proposal in validated:
+            slot_error = _verify_proposal_slots(
+                proposal,
+                [
+                    member_text_by_id[mid]
+                    for mid in proposal.target_ids
+                    if mid in member_text_by_id
+                ],
+            )
+            if slot_error is not None:
+                validation_errors.append(slot_error)
+                continue
+            grounded.append(proposal)
+        validated = grounded
+
+        # Only cache responses that pass validation with zero errors so
+        # malformed, hallucinated, or schema-violating payloads are never
+        # replayed.
+        if not from_cache and not validation_errors:
+            if cache_key not in store and len(store) >= MAX_CACHE_ENTRIES:
+                store.pop(next(iter(store)))
+            store[cache_key] = raw
+
         errors.extend(
             f"{cluster.cluster_id}: {message}" for message in validation_errors
         )
@@ -1037,6 +1407,12 @@ def run_dream(
                 proposals.append(proposal)
             else:
                 rejected.append((proposal, "deterministic gate rejected"))
+
+    if ledger is not None and active_ledger is not ledger:
+        ledger.calls = active_ledger.calls
+        ledger.input_tokens = active_ledger.input_tokens
+        ledger.output_tokens = active_ledger.output_tokens
+        ledger.usd = active_ledger.usd
 
     return DreamReport(
         clusters_planned=len(plan.clusters),
@@ -1064,29 +1440,31 @@ __all__ = [
     "CONFLICT_REASONS",
     "DEFAULT_BATCH_SIZE",
     "DEFAULT_MAX_CLUSTERS",
+    "DEFAULT_MAX_RECORDS",
     "DEFAULT_SIMILARITY_THRESHOLD",
+    "DREAM_ENV_PREFIX",
+    "DREAM_PROVIDERS",
     "DreamBudget",
     "DreamCluster",
     "DreamConflict",
-    "DREAM_ENV_PREFIX",
-    "DREAM_PROVIDERS",
     "DreamDisabledError",
     "DreamError",
-    "DreamSettings",
     "DreamLedger",
     "DreamPlan",
     "DreamProposal",
     "DreamReport",
+    "DreamSettings",
     "Dreamer",
+    "FALSE_VALUES",
+    "MAX_CACHE_ENTRIES",
     "MAX_OUTPUT_TOKENS_PER_CLUSTER",
-    "MAX_PROPOSAL_TEXT_CHARS",
     "MAX_PROPOSALS_PER_RESPONSE",
+    "MAX_PROPOSAL_TEXT_CHARS",
     "MIN_CLUSTER_SIZE",
     "ModelProfile",
     "NullDreamer",
     "PROPOSAL_OPS",
     "PROPOSAL_SCHEMA_HINT",
-    "FALSE_VALUES",
     "TRUE_VALUES",
     "chunks",
     "estimate_dream_tokens",

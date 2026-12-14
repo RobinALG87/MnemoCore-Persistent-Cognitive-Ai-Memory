@@ -1072,20 +1072,22 @@ class V3StdioMCPServer:
                 f"--db path points to a directory, expected a SQLite database file: {db_path}"
             )
         memory = await AgentMemory.open(db_path, scope=scope)
-        projection_store = ScopedProjectionStore.for_main_db(
-            db_path, scope=scope, read_only=not allow_write
-        )
+        projection_store: ScopedProjectionStore | None = None
         try:
+            projection_store = ScopedProjectionStore.for_main_db(
+                db_path, scope=scope, read_only=not allow_write
+            )
             runtime = HybridMemoryRuntime(
                 memory,
                 scope=scope,
                 candidate_budget=candidate_budget,
                 decay=DecayConfig.kind_aware(),
                 projection_store=projection_store,
+                owns_projection_store=True,
             )
-            runtime._owns_projection_store = True
-        except Exception:
-            projection_store.close()
+        except BaseException:
+            if projection_store is not None:
+                projection_store.close()
             await memory.close()
             raise
         try:
@@ -1101,7 +1103,7 @@ class V3StdioMCPServer:
                 review_policy=review_policy,
                 max_payload_bytes=max_payload_bytes,
             )
-        except Exception:
+        except BaseException:
             await runtime.close()
             raise
 

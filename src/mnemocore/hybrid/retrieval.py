@@ -973,10 +973,25 @@ class HybridRetriever:
             )
             screen_k = max(request.limit * 32, adaptive_k)
             if len(records_to_score) > screen_k:
-                hamming_ranked: list[tuple[float, str]] = []
+                recent_fallback_ids: tuple[str, ...] = (
+                    tuple(
+                        rec.id
+                        for rec in heapq.nlargest(
+                            self._prefilter_recent_fallback,
+                            records_to_score,
+                            key=lambda rec: (rec.updated_at, rec.id),
+                        )
+                    )
+                    if self._prefilter_recent_fallback > 0
+                    else ()
+                )
+                must_keep_ids = set(fts_scores.keys()) | set(recent_fallback_ids)
+                top_heap: list[tuple[float, str]] = []
+                min_h = math.inf
+                max_h = -math.inf
                 for memory in records_to_score:
                     if embedding_cache is not None:
-                        rec_unit, rec_bin, rec_dim, rec_zero = (
+                        _rec_unit, rec_bin, rec_dim, rec_zero = (
                             embedding_cache.get_or_embed_quantized(
                                 memory, active_embedder
                             )
@@ -994,7 +1009,6 @@ class HybridRetriever:
                             f"vector dimension mismatch: left has {query_dim}, "
                             f"right has {rec_dim}"
                         )
-                    quantized_stage2_units[memory.id] = (rec_unit, rec_zero)
                     h_sim = binary_hamming_similarity(
                         query_bin,
                         rec_bin,
@@ -1002,24 +1016,42 @@ class HybridRetriever:
                         left_zero=query_zero,
                         right_zero=rec_zero,
                     )
-                    hamming_ranked.append((h_sim, memory.id))
+                    if h_sim < min_h:
+                        min_h = h_sim
+                    if h_sim > max_h:
+                        max_h = h_sim
 
-                top_sem = heapq.nlargest(
-                    screen_k,
-                    hamming_ranked,
-                    key=lambda item: (item[0], item[1]),
-                )
-                stage2_ids: dict[str, None] = dict.fromkeys(fts_scores.keys())
-                for _sim, mid in top_sem:
-                    stage2_ids.setdefault(mid, None)
-                if self._prefilter_recent_fallback > 0:
-                    for rec in heapq.nlargest(
-                        self._prefilter_recent_fallback,
-                        records_to_score,
-                        key=lambda rec: (rec.updated_at, rec.id),
-                    ):
-                        stage2_ids.setdefault(rec.id, None)
-                stage2_records = [records_by_id[mid] for mid in stage2_ids]
+                    item = (h_sim, memory.id)
+                    if len(top_heap) < screen_k:
+                        heapq.heappush(top_heap, item)
+                        if embedding_cache is None:
+                            quantized_stage2_units[memory.id] = (rec_unit, rec_zero)
+                    elif item > top_heap[0]:
+                        _ev_h, ev_id = heapq.heapreplace(top_heap, item)
+                        if embedding_cache is None:
+                            if ev_id not in must_keep_ids:
+                                quantized_stage2_units.pop(ev_id, None)
+                            quantized_stage2_units[memory.id] = (rec_unit, rec_zero)
+                    elif embedding_cache is None and memory.id in must_keep_ids:
+                        quantized_stage2_units[memory.id] = (rec_unit, rec_zero)
+
+                if max_h == min_h:
+                    # Degenerate all-equal 1-bit quantization collapse (e.g.
+                    # non-negative/ReLU embeddings): fall back to scoring all
+                    # records in Stage 2 rather than arbitrarily slicing by ID.
+                    stage2_records = records_to_score
+                else:
+                    top_sem = sorted(
+                        top_heap,
+                        key=lambda entry: (entry[0], entry[1]),
+                        reverse=True,
+                    )
+                    stage2_ids: dict[str, None] = dict.fromkeys(fts_scores.keys())
+                    for _sim, mid in top_sem:
+                        stage2_ids.setdefault(mid, None)
+                    for mid in recent_fallback_ids:
+                        stage2_ids.setdefault(mid, None)
+                    stage2_records = [records_by_id[mid] for mid in stage2_ids]
 
         for memory in stage2_records:
             lex_score = lexical_similarity(request.query, memory.content)

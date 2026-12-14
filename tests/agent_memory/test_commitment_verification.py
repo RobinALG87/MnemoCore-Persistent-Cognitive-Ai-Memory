@@ -6,7 +6,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from test_schema_v2 import _create_v2_database
+from tests.agent_memory.test_schema_v2 import _create_v2_database
 
 from mnemocore.agent_memory import MemoryKind, MemoryScope
 from mnemocore.agent_memory.client import AgentMemory, SyncAgentMemory

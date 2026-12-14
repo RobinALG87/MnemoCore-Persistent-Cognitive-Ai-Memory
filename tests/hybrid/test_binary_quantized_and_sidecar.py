@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -17,9 +18,12 @@ from mnemocore.agent_memory import (
     SyncAgentMemory,
 )
 from mnemocore.hybrid import (
+    AbstentionConfig,
     CallableEmbedder,
     ExactScopeError,
+    HybridMemoryRuntime,
     HybridRetriever,
+    RelationEdge,
     RetrievalRequest,
     ScopedEmbeddingCache,
     ScopedGraphIndex,
@@ -320,18 +324,6 @@ async def test_quarantined_external_mutation_not_masked_by_remember_fast_path(
         r1 = await mem.remember(
             "CobaltGateway secret key rotation policy", kind=MemoryKind.FACT
         )
-        rt = (
-            SyncHybridMemoryRuntime(
-                # Verify async HybridMemoryRuntime parity directly
-                mem,
-                scope=scope,
-            )
-            if False
-            else None
-        )
-        del rt
-        from mnemocore.hybrid import HybridMemoryRuntime
-
         runtime = HybridMemoryRuntime(mem, scope=scope)
         assert [h.memory.id for h in await runtime.recall(scope, "CobaltGateway")] == [
             r1.id
@@ -382,3 +374,534 @@ def test_symlinked_sidecar_rejected_before_resolve_and_invalidate_deletes_sideca
     assert cache.invalidate("m-inv") is True
     assert "m-inv" not in ps.load_embeddings("CallableEmbedder:inv-test-3d")
     ps.close()
+
+
+def test_symlinked_wal_and_shm_rejected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sidecar_path = tmp_path / "wal_sym.db.hybrid.db"
+    scope = _scope("wal-sym")
+    real_is_symlink = Path.is_symlink
+
+    for suffix in ("-wal", "-shm"):
+        def fake_is_symlink(self: Path, target_suffix: str = suffix) -> bool:
+            if self.name.endswith(f".hybrid.db{target_suffix}"):
+                return True
+            return real_is_symlink(self)
+
+        monkeypatch.setattr(Path, "is_symlink", fake_is_symlink)
+        with pytest.raises(ValueError, match="symlinked"):
+            ScopedProjectionStore(scope, db_path=sidecar_path)
+        monkeypatch.undo()
+
+
+def test_kind_filter_query_does_not_corrupt_graph_index_or_sidecar(
+    tmp_path: Path,
+) -> None:
+    """H4: kind-filtered query when at candidate_budget must not prune other kinds from graph_index."""
+    db_path = tmp_path / "kind_filter_graph.db"
+    scope = _scope("kind-h4")
+    with SyncHybridMemoryRuntime.open(
+        db_path,
+        scope=scope,
+        candidate_budget=4,
+        persist_projections=True,
+    ) as rt:
+        fact1 = rt.remember(
+            "CobaltGateway routes traffic to RedisShard77.", kind=MemoryKind.FACT
+        )
+        fact2 = rt.remember(
+            "RedisShard77 failure stalled AuroraLedger.", kind=MemoryKind.FACT
+        )
+        obs1 = rt.remember(
+            "ObsBeacon1 connects to ObsRelay99.", kind=MemoryKind.OBSERVATION
+        )
+        obs2 = rt.remember(
+            "ObsRelay99 flushed ObsSink88.", kind=MemoryKind.OBSERVATION
+        )
+
+        # Trigger PPR with kind_filter=OBSERVATION while len(cached_active) == candidate_budget (4)
+        resp_obs = rt.recall_with_plan(
+            scope,
+            "Why did ObsBeacon1 affect ObsSink88?",
+            kind=MemoryKind.OBSERVATION,
+            limit=5,
+        )
+        assert resp_obs.plan.use_ppr is True
+        # Full scope graph must still include BOTH FACT and OBSERVATION nodes!
+        assert rt.graph_index.node_count == 4
+        edges = rt.graph_index.edges()
+        edge_nodes = {e.source_id for e in edges} | {e.target_id for e in edges}
+        assert {fact1.id, fact2.id, obs1.id, obs2.id}.issubset(edge_nodes)
+
+        # Persisted sidecar must also retain all 4 nodes across cold restart!
+        ps_check = ScopedProjectionStore.for_main_db(db_path, scope=scope)
+        try:
+            nodes_disk, edges_disk, _wm = ps_check.load_graph_state()
+            assert {fact1.id, fact2.id, obs1.id, obs2.id} == set(nodes_disk.keys())
+            assert len(edges_disk) >= 2
+        finally:
+            ps_check.close()
+
+
+def test_forget_invalidates_graph_index_and_sidecar_immediately(
+    tmp_path: Path,
+) -> None:
+    """H5: forget() immediately removes node & incident edges from graph_index and disk sidecar."""
+    db_path = tmp_path / "forget_graph.db"
+    scope = _scope("forget-h5")
+    with SyncHybridMemoryRuntime.open(
+        db_path,
+        scope=scope,
+        persist_projections=True,
+    ) as rt:
+        r1 = rt.remember(
+            "CobaltGateway routes traffic to RedisShard77.", kind=MemoryKind.FACT
+        )
+        r2 = rt.remember(
+            "RedisShard77 timeout stalled AuroraLedger.", kind=MemoryKind.FACT
+        )
+        r3 = rt.remember(
+            "AuroraLedger writes audit logs for CobaltGateway.", kind=MemoryKind.FACT
+        )
+        _ = rt.recall_with_plan(
+            scope, "Why did CobaltGateway affect AuroraLedger?", limit=5
+        )
+        assert rt.graph_index.node_count == 3
+
+        rt.forget(r2.id, reason="no longer relevant")
+
+        # Immediately purged from in-memory graph index
+        assert rt.graph_index.node_count == 2
+        assert all(
+            e.source_id != r2.id and e.target_id != r2.id
+            for e in rt.graph_index.edges()
+        )
+        # Immediately purged from disk sidecar too
+        ps_check = ScopedProjectionStore.for_main_db(db_path, scope=scope)
+        try:
+            nodes_disk, edges_disk, wm_disk = ps_check.load_graph_state()
+            assert r2.id not in nodes_disk
+            assert all(e.source_id != r2.id and e.target_id != r2.id for e in edges_disk)
+            assert wm_disk is None
+        finally:
+            ps_check.close()
+
+        # Subsequent sync reconciles cleanly with surviving records (M8 + H5)
+        edges_after = rt.graph_index.sync_records(
+            rt.active_records_snapshot(),
+            hdv_cache=rt.vector_cache,
+            watermark=rt._cached_watermark,
+        )
+        assert any(
+            {e.source_id, e.target_id} == {r1.id, r3.id} for e in edges_after
+        )
+
+
+def test_small_delta_evicts_weakest_edge_when_stronger_edge_arrives(
+    tmp_path: Path,
+) -> None:
+    """H6: is_small_delta evicts weakest incident edge at max_edges_per_node when a stronger edge arrives."""
+    scope = _scope("evict-h6")
+    db_path = tmp_path / "evict_h6.db"
+    ps = ScopedProjectionStore.for_main_db(db_path, scope=scope)
+    try:
+        gi = ScopedGraphIndex(
+            scope,
+            projection_store=ps,
+            max_edges_per_node=2,
+            max_entity_df=100,
+            max_entity_df_ratio=0.9,
+        )
+        base_ts = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+        # Seed >64 nodes so subsequent 1-record addition triggers is_small_delta!
+        records: list[MemoryRecord] = [
+            _record(
+                "hub",
+                "RareAlpha RareBeta RareGamma WeakTagA WeakTagB ExtraOne ExtraTwo ExtraThree ExtraFour",
+                scope=scope,
+                updated_at=base_ts,
+            ),
+            _record(
+                "weak-a",
+                "WeakTagA NoiseA1 NoiseA2 NoiseA3 NoiseA4 NoiseA5",
+                scope=scope,
+                updated_at=base_ts,
+            ),
+            _record(
+                "weak-b",
+                "WeakTagB NoiseB1 NoiseB2 NoiseB3 NoiseB4 NoiseB5",
+                scope=scope,
+                updated_at=base_ts,
+            ),
+        ]
+        # Add filler nodes so n_docs > 64 and initial graph has edges
+        for i in range(65):
+            records.append(
+                _record(
+                    f"filler-{i:02d}",
+                    f"FillerService{i} interacts with FillerQueue{i}.",
+                    scope=scope,
+                    updated_at=base_ts,
+                )
+            )
+
+        edges_v1 = gi.sync_records(records, watermark=(1, len(records), "t1"))
+        hub_edges_v1 = [
+            e for e in edges_v1 if e.source_id == "hub" or e.target_id == "hub"
+        ]
+        assert len(hub_edges_v1) == 2
+        weakest_v1 = min(e.confidence for e in hub_edges_v1)
+
+        # Now add ONE new node sharing three rare entities with hub (strictly higher confidence!)
+        strong_peer = _record(
+            "strong-peer",
+            "RareAlpha RareBeta RareGamma",
+            scope=scope,
+            updated_at=base_ts + timedelta(minutes=1),
+        )
+        records.append(strong_peer)
+        edges_v2 = gi.sync_records(records, watermark=(2, len(records), "t2"))
+        hub_edges_v2 = [
+            e for e in edges_v2 if e.source_id == "hub" or e.target_id == "hub"
+        ]
+        assert len(hub_edges_v2) == 2
+        assert any(
+            {e.source_id, e.target_id} == {"hub", "strong-peer"}
+            and e.confidence > weakest_v1
+            for e in hub_edges_v2
+        )
+
+        # Verify SQLite sidecar matches memory (evicted edge removed from SQLite too!)
+        _nodes_disk, edges_disk, _wm = ps.load_graph_state()
+        hub_edges_disk = [
+            e for e in edges_disk if e.source_id == "hub" or e.target_id == "hub"
+        ]
+        assert len(hub_edges_disk) == 2
+        assert any(
+            {e.source_id, e.target_id} == {"hub", "strong-peer"}
+            for e in hub_edges_disk
+        )
+    finally:
+        ps.close()
+
+
+def test_intermediate_session_record_removes_obsolete_follows_edge(
+    tmp_path: Path,
+) -> None:
+    """H7: inserting record C chronologically between A and B removes obsolete (A, B, 'follows')."""
+    scope = _scope("follows-h7")
+    db_path = tmp_path / "follows_h7.db"
+    ps = ScopedProjectionStore.for_main_db(db_path, scope=scope)
+    try:
+        gi = ScopedGraphIndex(scope, projection_store=ps)
+        t1 = datetime(2026, 6, 1, 10, 0, tzinfo=timezone.utc)
+        t2 = datetime(2026, 6, 1, 11, 0, tzinfo=timezone.utc)
+        t3 = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+
+        def _session_rec(mid: str, content: str, ts: datetime) -> MemoryRecord:
+            return MemoryRecord(
+                id=mid,
+                scope=scope,
+                kind=MemoryKind.EPISODE,
+                content=content,
+                metadata={"session_id": "sess-chain"},
+                observed_at=ts,
+                created_at=ts,
+                updated_at=ts,
+                valid_from=ts,
+            )
+
+        # Add >64 background records so inserting rec_b triggers is_small_delta too!
+        bg = [
+            _record(f"bg-{i:02d}", f"BgEntity{i} linked with BgPair{i}.", scope=scope)
+            for i in range(66)
+        ]
+        rec_a = _session_rec("sess-a", "Step alpha initialized.", t1)
+        rec_c = _session_rec("sess-c", "Step gamma completed.", t3)
+
+        edges_v1 = gi.sync_records([*bg, rec_a, rec_c], watermark=(1, 68, "w1"))
+        follows_v1 = {
+            (e.source_id, e.target_id)
+            for e in edges_v1
+            if e.relation_type == "follows"
+        }
+        assert ("sess-a", "sess-c") in follows_v1
+
+        # Insert intermediate rec_b at t2 between t1 and t3
+        rec_b = _session_rec("sess-b", "Step beta processed.", t2)
+        edges_v2 = gi.sync_records([*bg, rec_a, rec_b, rec_c], watermark=(2, 69, "w2"))
+        follows_v2 = {
+            (e.source_id, e.target_id)
+            for e in edges_v2
+            if e.relation_type == "follows"
+        }
+        assert ("sess-a", "sess-c") not in follows_v2
+        assert ("sess-a", "sess-b") in follows_v2
+        assert ("sess-b", "sess-c") in follows_v2
+
+        # Deterministic sorting in is_small_delta matches _sorted_bounded_edges()
+        assert edges_v2 == tuple(
+            sorted(
+                edges_v2,
+                key=lambda e: (
+                    e.scope_key or "",
+                    e.source_id,
+                    -e.confidence,
+                    e.relation_type,
+                    e.target_id,
+                ),
+            )
+        )
+
+        # Persisted sidecar also dropped obsolete (sess-a, sess-c, 'follows')!
+        _nodes_disk, edges_disk, _wm = ps.load_graph_state()
+        follows_disk = {
+            (e.source_id, e.target_id)
+            for e in edges_disk
+            if e.relation_type == "follows"
+        }
+        assert ("sess-a", "sess-c") not in follows_disk
+        assert ("sess-a", "sess-b") in follows_disk
+        assert ("sess-b", "sess-c") in follows_disk
+    finally:
+        ps.close()
+
+
+def test_binary_hamming_similarity_input_validation_and_upsert_validation() -> None:
+    """M3 + M9: strict integer/bit-width validation in binary_hamming_similarity and upsert_embedding."""
+    with pytest.raises(TypeError):
+        binary_hamming_similarity(True, 0, 4)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        binary_hamming_similarity(0, False, 4)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        binary_hamming_similarity(0, 0, True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        binary_hamming_similarity(-1, 0, 4)
+    with pytest.raises(ValueError):
+        binary_hamming_similarity(0, -5, 4)
+    with pytest.raises(ValueError):
+        binary_hamming_similarity(1 << 4, 0, 4)
+    with pytest.raises(ValueError):
+        binary_hamming_similarity(0, (1 << 4) + 1, 4)
+
+    ps = ScopedProjectionStore(_scope("m9"))
+    try:
+        with pytest.raises(ValueError, match="dim"):
+            ps.upsert_embedding(
+                key=("m1", "t", "h", "e1"),
+                unit_vec=(1.0, 0.0),
+                binary_int=1,
+                dim=0,
+                is_zero_norm=False,
+            )
+        with pytest.raises(ValueError, match="unit_vec length"):
+            ps.upsert_embedding(
+                key=("m1", "t", "h", "e1"),
+                unit_vec=(1.0, 0.0),
+                binary_int=1,
+                dim=3,
+                is_zero_norm=False,
+            )
+        with pytest.raises(ValueError, match="binary_int"):
+            ps.upsert_embedding(
+                key=("m1", "t", "h", "e1"),
+                unit_vec=(1.0, 0.0),
+                binary_int=4,
+                dim=2,
+                is_zero_norm=False,
+            )
+        with pytest.raises(ValueError, match="binary_int"):
+            ps.upsert_embedding(
+                key=("m1", "t", "h", "e1"),
+                unit_vec=(1.0, 0.0),
+                binary_int=-1,
+                dim=2,
+                is_zero_norm=False,
+            )
+    finally:
+        ps.close()
+
+
+def test_save_graph_snapshot_with_none_created_at_reloads_cleanly(
+    tmp_path: Path,
+) -> None:
+    """M4: edges with created_at=None reload cleanly without wiping the graph."""
+    scope = _scope("m4")
+    db_path = tmp_path / "m4_none_ts.db"
+    ps = ScopedProjectionStore.for_main_db(db_path, scope=scope)
+    try:
+        now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+        node_a = {
+            "memory_id": "a",
+            "updated_at": now.isoformat(),
+            "content_sha256": "abc",
+            "status": "active",
+            "observed_at": now,
+            "created_at": now,
+            "valid_from": now,
+            "valid_to": None,
+            "session_id": None,
+            "entities": ("alpha",),
+            "hdv": 0x1234,
+        }
+        node_b = {**node_a, "memory_id": "b", "entities": ("alpha", "beta")}
+        edge = RelationEdge(
+            source_id="a",
+            target_id="b",
+            relation_type="co_entity",
+            confidence=0.9,
+            created_at=None,
+            scope_key=scope.scope_key,
+        )
+        ps.save_graph_snapshot(
+            upserted_nodes=[node_a, node_b],
+            removed_node_ids=[],
+            edges=[edge],
+            watermark=(1, 2, "w1"),
+        )
+        nodes, edges, wm = ps.load_graph_state()
+        assert set(nodes.keys()) == {"a", "b"}
+        assert len(edges) == 1
+        assert edges[0].created_at is None
+        assert wm == (1, 2, "w1")
+    finally:
+        ps.close()
+
+
+def test_embedding_cache_multi_embedder_no_collision_and_no_hydration_resurrection(
+    tmp_path: Path,
+) -> None:
+    """H9 + M9: distinct embedders coexist by (record_id, embedder_id) and concurrent invalidate prevents resurrection."""
+    scope = _scope("h9")
+    db_path = tmp_path / "h9_multi.db"
+    ps = ScopedProjectionStore.for_main_db(db_path, scope=scope)
+    try:
+        calls_a = 0
+        calls_b = 0
+
+        def fn_a(text: str) -> tuple[float, ...]:
+            nonlocal calls_a
+            calls_a += 1
+            return (1.0, 0.0, 0.0)
+
+        def fn_b(text: str) -> tuple[float, ...]:
+            nonlocal calls_b
+            calls_b += 1
+            return (0.0, 1.0, 0.0, 0.0)
+
+        emb_a = CallableEmbedder(fn_a, model_name="model-a")
+        emb_b = CallableEmbedder(fn_b, model_name="model-b")
+        rec = _record("shared-id", "dual embedder record", scope=scope)
+
+        cache = ScopedEmbeddingCache(scope, projection_store=ps)
+        va1 = cache.get_or_embed(rec, emb_a)
+        vb1 = cache.get_or_embed(rec, emb_b)
+        assert len(va1) == 3 and len(vb1) == 4
+        assert len(cache) == 2
+
+        # Repeated calls for BOTH embedders must hit cache (zero collisions/evictions!)
+        assert cache.get_or_embed(rec, emb_a) == va1
+        assert cache.get_or_embed(rec, emb_b) == vb1
+        assert calls_a == 1
+        assert calls_b == 1
+
+        # invalidate(record_id) removes entries for ALL embedders
+        assert cache.invalidate(rec.id) is True
+        assert len(cache) == 0
+
+        # Re-populate disk for hydration race test
+        cache.get_or_embed(rec, emb_a)
+
+        # Fresh cache with delayed load_embeddings: concurrent invalidate must NOT resurrect!
+        cache2 = ScopedEmbeddingCache(scope, projection_store=ps)
+        orig_load = ps.load_embeddings
+        entered_load = threading.Event()
+        allow_finish = threading.Event()
+
+        def slow_load(eid: str):
+            entered_load.set()
+            allow_finish.wait(timeout=2.0)
+            return orig_load(eid)
+
+        ps.load_embeddings = slow_load  # type: ignore[method-assign]
+        err: list[BaseException] = []
+
+        def hydrate_worker() -> None:
+            try:
+                cache2._hydrate_if_needed(emb_a)
+            except BaseException as exc:
+                err.append(exc)
+
+        t = threading.Thread(target=hydrate_worker)
+        t.start()
+        assert entered_load.wait(timeout=2.0)
+        # Invalidate blocks until hydration finishes (same lock), then deletes the entry cleanly!
+        inv_done = threading.Event()
+
+        def inv_worker() -> None:
+            cache2.invalidate(rec.id)
+            inv_done.set()
+
+        t_inv = threading.Thread(target=inv_worker)
+        t_inv.start()
+        time.sleep(0.05)
+        allow_finish.set()
+        t.join(timeout=2.0)
+        t_inv.join(timeout=2.0)
+        assert not err
+        assert inv_done.is_set()
+        assert len(cache2) == 0
+        assert orig_load("CallableEmbedder:model-a") == {}
+    finally:
+        ps.close()
+
+
+def test_degenerate_all_equal_binary_quantization_falls_back_cleanly() -> None:
+    """M11: when all 1-bit Hamming similarities tie (ReLU/all-positive embeddings), Stage 2 scores all records."""
+    scope = _scope("m11-relu")
+
+    def relu_embed(text: str) -> tuple[float, ...]:
+        # Strictly positive vectors -> every 1-bit sign code is all-1s (100% Hamming tie)!
+        if "needle-match" in text:
+            return (10.0, 0.001, 0.001, 0.001)
+        return (0.001, 10.0, 10.0, 10.0)
+
+    embedder = CallableEmbedder(relu_embed, model_name="relu-4d")
+    # Put target at ID "a-000" (lexicographically smallest so ID tie-breaking would drop it!)
+    records = [
+        _record("a-000-target", "Completely unrelated words for needle-match.", scope=scope)
+    ] + [
+        _record(f"z-{i:04d}", f"Generic positive distractor number {i}", scope=scope)
+        for i in range(250)
+    ]
+
+    retriever = HybridRetriever(
+        embedder=embedder,
+        semantic_weight=0.8,
+        semantic_screen_k=16,
+        abstention=AbstentionConfig(enabled=False),
+    )
+    resp = retriever.retrieve_with_abstention(
+        RetrievalRequest(scope=scope, query="needle-match", limit=3),
+        records,
+    )
+    assert resp.results
+    assert resp.results[0].memory.id == "a-000-target"
+
+
+def test_runtime_open_closes_memory_on_init_failure(tmp_path: Path) -> None:
+    """H10: SyncHybridMemoryRuntime.open() closes underlying SyncAgentMemory if __init__ fails."""
+    db_path = tmp_path / "h10_init_fail.db"
+    scope = _scope("h10")
+    with pytest.raises(ValueError, match="candidate_budget"):
+        SyncHybridMemoryRuntime.open(
+            db_path,
+            scope=scope,
+            candidate_budget=0,
+        )
+    # Database remains cleanly accessible (no leaked handles)
+    with SyncAgentMemory.open(db_path, scope=scope) as mem:
+        rec = mem.remember("post-failure write ok", kind=MemoryKind.FACT)
+        assert rec.id

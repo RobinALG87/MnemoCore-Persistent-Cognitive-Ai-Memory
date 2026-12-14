@@ -70,7 +70,7 @@ with SyncAgentMemory.open("demo.db", scope=MemoryScope(user_id="dev", agent_id="
 ```
 
 Explore more:
-- **Interactive Browser Demo**: [Hugging Face Space (`Granis87/MnemoCore-Demo`)](https://huggingface.co/spaces/Granis87/MnemoCore-Demo) ([source](spaces/hf_demo/app.py))
+- **Interactive Browser Demo**: [Hugging Face Space (`Granis87/MnemoCore-Demo`)](https://huggingface.co/spaces/Granis87/MnemoCore-Demo) ([source](spaces/hf_static/index.html))
 - **Runnable Synthetic MCP Review Demo**: `PYTHONIOENCODING=cp1252 PYTHONPATH=src python examples/assisted_memory_review_demo.py`
 - **Benchmarks & Guides**: [Reproducible Benchmarks](#reproducible-benchmarks) · [Documentation](#documentation--optional-http-api)
 
@@ -245,7 +245,7 @@ mnemocore-v3 --db ./memory.db --tenant local --user default --agent default mcp 
 
 ### 1. Retrieval & Abstention Benchmark (`benchmarks/retrieval_eval.py`)
 
-Run the pure-stdlib synthetic benchmark locally (~17 s, zero external services required):
+Run the pure-stdlib synthetic benchmark locally (`< 1 s`, zero external services required):
 
 ```bash
 PYTHONPATH=src python benchmarks/retrieval_eval.py

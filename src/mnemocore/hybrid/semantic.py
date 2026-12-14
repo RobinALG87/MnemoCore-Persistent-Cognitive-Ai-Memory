@@ -119,7 +119,25 @@ def binary_hamming_similarity(
     right_zero: bool = False,
 ) -> float:
     """Return normalized Hamming similarity in ``[0.0, 1.0]`` for binary quantized vectors."""
-    if left_zero or right_zero or dim <= 0:
+    if isinstance(dim, bool) or not isinstance(dim, int):
+        raise TypeError("dim must be an integer")
+    if (
+        isinstance(left_bits, bool)
+        or not isinstance(left_bits, int)
+        or isinstance(right_bits, bool)
+        or not isinstance(right_bits, int)
+    ):
+        raise TypeError("left_bits and right_bits must be integers")
+    if dim <= 0:
+        if left_bits < 0 or right_bits < 0:
+            raise ValueError("left_bits and right_bits must be non-negative")
+        return 0.0
+    upper = 1 << dim
+    if not (0 <= left_bits < upper) or not (0 <= right_bits < upper):
+        raise ValueError(
+            f"left_bits and right_bits must be unsigned {dim}-bit integers"
+        )
+    if left_zero or right_zero:
         return 0.0
     distance = (left_bits ^ right_bits).bit_count()
     return max(0.0, min(1.0, 1.0 - (distance / dim)))
@@ -293,8 +311,9 @@ class ScopedEmbeddingCache:
         self._max_entries = max_entries
         self._projection_store = projection_store
         self._hydrated_embedders: set[str] = set()
+        self._mutation_epoch = 0
         self._lock = threading.RLock()
-        self._entries: OrderedDict[str, _QuantizedEntry] = OrderedDict()
+        self._entries: OrderedDict[tuple[str, str], _QuantizedEntry] = OrderedDict()
         self._hits = 0
         self._misses = 0
         self._evictions = 0
@@ -342,14 +361,15 @@ class ScopedEmbeddingCache:
         with self._lock:
             if eid in self._hydrated_embedders:
                 return
-            self._hydrated_embedders.add(eid)
-        loaded = self._projection_store.load_embeddings(eid)
-        if not loaded:
-            return
-        with self._lock:
+            loaded = self._projection_store.load_embeddings(eid)
             for mid, entry in loaded.items():
-                if mid not in self._entries and len(self._entries) < self._max_entries:
-                    self._entries[mid] = entry
+                entry_key = (mid, eid)
+                if (
+                    entry_key not in self._entries
+                    and len(self._entries) < self._max_entries
+                ):
+                    self._entries[entry_key] = entry
+            self._hydrated_embedders.add(eid)
 
     def get_or_embed_quantized(
         self,
@@ -362,12 +382,14 @@ class ScopedEmbeddingCache:
 
         self._hydrate_if_needed(embedder)
         key = self.make_key(record, embedder)
+        entry_key = (record.id, key[3])
         with self._lock:
-            existing = self._entries.get(record.id)
+            existing = self._entries.get(entry_key)
             if existing is not None and existing[0] == key:
-                self._entries.move_to_end(record.id)
+                self._entries.move_to_end(entry_key)
                 self._hits += 1
                 return existing[1], existing[2], existing[3], existing[4]
+            start_epoch = self._mutation_epoch
 
         raw_vec = _validate_vector(embedder.embed(record.content), name="embedding")
         unit_vec, is_zero = l2_normalize_validated(raw_vec, name="embedding")
@@ -381,29 +403,30 @@ class ScopedEmbeddingCache:
                     bin_int |= 1 << idx
 
         with self._lock:
-            existing = self._entries.get(record.id)
+            existing = self._entries.get(entry_key)
             if existing is not None and existing[0] == key:
-                self._entries.move_to_end(record.id)
+                self._entries.move_to_end(entry_key)
                 self._hits += 1
                 return existing[1], existing[2], existing[3], existing[4]
             self._misses += 1
-            self._entries[record.id] = (key, unit_vec, bin_int, dim, is_zero)
-            self._entries.move_to_end(record.id)
+            if self._mutation_epoch == start_epoch:
+                self._entries[entry_key] = (key, unit_vec, bin_int, dim, is_zero)
+                self._entries.move_to_end(entry_key)
 
-            while len(self._entries) > self._max_entries:
-                self._entries.popitem(last=False)
-                self._evictions += 1
+                while len(self._entries) > self._max_entries:
+                    self._entries.popitem(last=False)
+                    self._evictions += 1
 
-        if self._projection_store is not None and _has_stable_embedder_identity(
-            embedder
-        ):
-            self._projection_store.upsert_embedding(
-                key=key,
-                unit_vec=unit_vec,
-                binary_int=bin_int,
-                dim=dim,
-                is_zero_norm=is_zero,
-            )
+                if self._projection_store is not None and _has_stable_embedder_identity(
+                    embedder
+                ):
+                    self._projection_store.upsert_embedding(
+                        key=key,
+                        unit_vec=unit_vec,
+                        binary_int=bin_int,
+                        dim=dim,
+                        is_zero_norm=is_zero,
+                    )
 
         return unit_vec, bin_int, dim, is_zero
 
@@ -421,10 +444,13 @@ class ScopedEmbeddingCache:
         if not isinstance(memory_id, str) or not memory_id:
             raise ValueError("memory_id must be a non-empty string")
         with self._lock:
-            removed = self._entries.pop(memory_id, None)
-        if self._projection_store is not None:
-            self._projection_store.delete_embedding(memory_id)
-        return removed is not None
+            self._mutation_epoch += 1
+            matching_keys = [ek for ek in self._entries if ek[0] == memory_id]
+            for ek in matching_keys:
+                del self._entries[ek]
+            if self._projection_store is not None:
+                self._projection_store.delete_embedding(memory_id)
+            return bool(matching_keys)
 
     def sync_with(self, active_records: Iterable[MemoryRecord]) -> int:
         """Evict cached IDs not retrievable in *active_records* (e.g. after forget/quarantine)."""
@@ -435,16 +461,18 @@ class ScopedEmbeddingCache:
                 active_ids.add(record.id)
 
         with self._lock:
-            stale_ids = [mid for mid in self._entries if mid not in active_ids]
-            for mid in stale_ids:
-                del self._entries[mid]
-        if self._projection_store is not None:
-            self._projection_store.sync_embeddings(active_ids)
-        return len(stale_ids)
+            self._mutation_epoch += 1
+            stale_keys = [ek for ek in self._entries if ek[0] not in active_ids]
+            for ek in stale_keys:
+                del self._entries[ek]
+            if self._projection_store is not None:
+                self._projection_store.sync_embeddings(active_ids)
+            return len({ek[0] for ek in stale_keys})
 
     def clear(self, *, reset_stats: bool = False) -> None:
         """Clear all cached embeddings (and optionally reset counters)."""
         with self._lock:
+            self._mutation_epoch += 1
             self._entries.clear()
             if reset_stats:
                 self._hits = 0

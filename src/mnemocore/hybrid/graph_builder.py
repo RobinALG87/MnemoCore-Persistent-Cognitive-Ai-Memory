@@ -25,6 +25,7 @@ import re
 import threading
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -836,6 +837,7 @@ class ScopedGraphIndex:
         self._incident_edges: dict[str, set[tuple[str, str, str]]] = defaultdict(set)
         self._edges_cache: tuple[RelationEdge, ...] = ()
         self._persisted_watermark: tuple[int, int, str] | None = None
+        self._needs_reconcile: bool = False
 
     @property
     def scope(self) -> MemoryScope:
@@ -944,11 +946,33 @@ class ScopedGraphIndex:
         )
         return tuple(selected)
 
+    def _weakest_incident_unlocked(
+        self, node_id: str
+    ) -> tuple[tuple[str, str, str], RelationEdge] | None:
+        inc = self._incident_edges.get(node_id)
+        if not inc:
+            return None
+        weakest_key = max(
+            inc,
+            key=lambda k: (
+                -self._edges_by_key[k].confidence,
+                self._edges_by_key[k].relation_type,
+                self._edges_by_key[k].source_id,
+                self._edges_by_key[k].target_id,
+            ),
+        )
+        return weakest_key, self._edges_by_key[weakest_key]
+
     def _apply_incremental_edge_candidates(
         self,
         candidates: Sequence[RelationEdge],
     ) -> tuple[list[RelationEdge], set[str]]:
-        """Insert *candidates* incrementally while preserving degree <= max_edges_per_node."""
+        """Insert *candidates* incrementally while preserving degree <= max_edges_per_node.
+
+        When an endpoint is already at ``max_edges_per_node``, evicts its weakest
+        incident edge if *edge* is strictly stronger so high-confidence links are
+        never permanently blocked by earlier low-confidence links.
+        """
         ranked = sorted(
             candidates,
             key=lambda e: (-e.confidence, e.relation_type, e.source_id, e.target_id),
@@ -967,14 +991,67 @@ class ScopedGraphIndex:
 
             src_edges = self._incident_edges.get(edge.source_id, set())
             dst_edges = self._incident_edges.get(edge.target_id, set())
-            if (
-                len(src_edges) < self._max_edges_per_node
-                and len(dst_edges) < self._max_edges_per_node
-            ):
-                self._insert_edge_unlocked(edge)
-                added_or_updated.append(edge)
-                touched_endpoints.update((edge.source_id, edge.target_id))
+            evict_keys: list[tuple[str, str, str]] = []
+            can_insert = True
+
+            if len(src_edges) >= self._max_edges_per_node:
+                weakest_src = self._weakest_incident_unlocked(edge.source_id)
+                if (
+                    weakest_src is None
+                    or edge.confidence <= weakest_src[1].confidence
+                ):
+                    can_insert = False
+                else:
+                    evict_keys.append(weakest_src[0])
+
+            if can_insert and len(dst_edges) >= self._max_edges_per_node:
+                weakest_dst = self._weakest_incident_unlocked(edge.target_id)
+                if (
+                    weakest_dst is None
+                    or edge.confidence <= weakest_dst[1].confidence
+                ):
+                    can_insert = False
+                elif weakest_dst[0] not in evict_keys:
+                    evict_keys.append(weakest_dst[0])
+
+            if not can_insert:
+                continue
+
+            for ev_key in evict_keys:
+                self._drop_edge_unlocked(ev_key)
+                touched_endpoints.update((ev_key[0], ev_key[1]))
+
+            self._insert_edge_unlocked(edge)
+            added_or_updated.append(edge)
+            touched_endpoints.update((edge.source_id, edge.target_id))
         return added_or_updated, touched_endpoints
+
+    def invalidate(self, memory_id: str) -> None:
+        """Remove *memory_id* and all incident edges from memory and sidecar."""
+        if not isinstance(memory_id, str) or not memory_id:
+            raise ValueError("memory_id must be a non-empty string")
+        with self._lock:
+            self._remove_node_unlocked(memory_id)
+            self._edges_cache = ()
+            self._persisted_watermark = None
+            self._needs_reconcile = True
+            if self._projection_store is not None:
+                self._projection_store.delete_graph_node(memory_id)
+
+    def prune_missing(self, active_ids: AbstractSet[str]) -> int:
+        """Remove any indexed nodes not present in *active_ids*."""
+        with self._lock:
+            stale_ids = [mid for mid in self._nodes if mid not in active_ids]
+            if not stale_ids:
+                return 0
+            for mid in stale_ids:
+                self._remove_node_unlocked(mid)
+                if self._projection_store is not None:
+                    self._projection_store.delete_graph_node(mid)
+            self._edges_cache = ()
+            self._persisted_watermark = None
+            self._needs_reconcile = True
+            return len(stale_ids)
 
     def edges(self) -> tuple[RelationEdge, ...]:
         """Return currently indexed exact-scope associative edges."""
@@ -1005,6 +1082,7 @@ class ScopedGraphIndex:
                 watermark is not None
                 and self._persisted_watermark == watermark
                 and self._nodes
+                and not self._needs_reconcile
             ):
                 return self._edges_cache
 
@@ -1016,12 +1094,15 @@ class ScopedGraphIndex:
                     )
                 latest_by_id[rec.id] = rec
 
-            eligible: dict[str, MemoryRecord] = {}
-            for mid, rec in latest_by_id.items():
-                if is_retrievable(rec, historical=True):
-                    eligible[mid] = rec
-                    if len(eligible) >= self._max_records:
-                        break
+            eligible_list = [
+                rec
+                for rec in latest_by_id.values()
+                if is_retrievable(rec, historical=True)
+            ]
+            eligible_list.sort(key=lambda r: (-r.updated_at.timestamp(), r.id))
+            eligible: dict[str, MemoryRecord] = {
+                rec.id: rec for rec in eligible_list[: self._max_records]
+            }
 
             removed_ids = [mid for mid in self._nodes if mid not in eligible]
             dirty_records: list[tuple[MemoryRecord, str]] = []
@@ -1043,7 +1124,12 @@ class ScopedGraphIndex:
                 ):
                     dirty_records.append((rec, content_hash))
 
-            if not removed_ids and not dirty_records:
+            needs_reconcile = self._needs_reconcile or (
+                watermark is not None
+                and self._persisted_watermark is None
+                and bool(self._nodes)
+            )
+            if not removed_ids and not dirty_records and not needs_reconcile:
                 if watermark is not None and self._persisted_watermark != watermark:
                     self._persisted_watermark = watermark
                     if self._projection_store is not None:
@@ -1058,6 +1144,8 @@ class ScopedGraphIndex:
                 return self._edges_cache
 
             touched_sessions: set[str] = set()
+            if needs_reconcile:
+                touched_sessions.update(self._session_nodes.keys())
             for mid in removed_ids:
                 old_sid = self._remove_node_unlocked(mid)
                 if old_sid is not None:
@@ -1115,7 +1203,8 @@ class ScopedGraphIndex:
             n_docs = len(self._nodes)
             scope_key = self._scope.scope_key
             is_small_delta = (
-                bool(self._edges_by_key)
+                not needs_reconcile
+                and bool(self._edges_by_key)
                 and (len(dirty_records) + len(removed_ids)) <= 32
                 and n_docs > 64
             )
@@ -1332,9 +1421,24 @@ class ScopedGraphIndex:
                                 )
 
             # 3. Rebuild chronological "follows" edges for touched sessions only
+            session_touched_ids: set[str] = set()
             for sid in touched_sessions:
                 member_ids = self._session_nodes.get(sid)
-                if not member_ids or len(member_ids) < 2:
+                if not member_ids:
+                    continue
+                stale_follows: list[tuple[str, str, str]] = []
+                for mid in member_ids:
+                    for ekey in self._incident_edges.get(mid, ()):
+                        if (
+                            ekey[2] == "follows"
+                            and ekey[0] in member_ids
+                            and ekey[1] in member_ids
+                        ):
+                            stale_follows.append(ekey)
+                for ekey in set(stale_follows):
+                    self._drop_edge_unlocked(ekey)
+                    session_touched_ids.update((ekey[0], ekey[1]))
+                if len(member_ids) < 2:
                     continue
                 ordered = sorted(
                     (self._nodes[mid] for mid in member_ids),
@@ -1369,24 +1473,56 @@ class ScopedGraphIndex:
                     )
 
             if is_small_delta:
-                added_edges, _touched = self._apply_incremental_edge_candidates(
-                    tuple(delta_candidates.values())
+                added_edges, touched_endpoints = (
+                    self._apply_incremental_edge_candidates(
+                        tuple(delta_candidates.values())
+                    )
                 )
-                self._edges_cache = tuple(self._edges_by_key.values())
+                self._edges_cache = tuple(
+                    sorted(
+                        self._edges_by_key.values(),
+                        key=lambda e: (
+                            e.scope_key or "",
+                            e.source_id,
+                            -e.confidence,
+                            e.relation_type,
+                            e.target_id,
+                        ),
+                    )
+                )
                 self._persisted_watermark = watermark
+                self._needs_reconcile = False
                 if self._projection_store is not None:
+                    all_touched = (
+                        set(dirty_ids) | session_touched_ids | touched_endpoints
+                    )
+                    persist_edges_map: dict[tuple[str, str, str], RelationEdge] = {}
+                    for nid in all_touched:
+                        for ekey in self._incident_edges.get(nid, ()):
+                            edge_obj = self._edges_by_key.get(ekey)
+                            if edge_obj is not None:
+                                persist_edges_map[ekey] = edge_obj
+                    for edge_obj in added_edges:
+                        ekey = (
+                            edge_obj.source_id,
+                            edge_obj.target_id,
+                            edge_obj.relation_type,
+                        )
+                        if ekey in self._edges_by_key:
+                            persist_edges_map[ekey] = self._edges_by_key[ekey]
                     self._projection_store.save_graph_snapshot(
                         upserted_nodes=upserted_payloads,
                         removed_node_ids=removed_ids,
-                        edges=added_edges,
+                        edges=tuple(persist_edges_map.values()),
                         watermark=watermark,
                         full_edge_replace=False,
-                        touched_node_ids=dirty_ids,
+                        touched_node_ids=tuple(sorted(all_touched)),
                     )
                 return self._edges_cache
 
             self._edges_cache = self._sorted_bounded_edges()
             self._persisted_watermark = watermark
+            self._needs_reconcile = False
             if self._projection_store is not None:
                 self._projection_store.save_graph_snapshot(
                     upserted_nodes=upserted_payloads,

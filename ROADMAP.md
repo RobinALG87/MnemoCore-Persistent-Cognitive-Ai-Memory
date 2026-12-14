@@ -20,8 +20,8 @@ benchmarks/test_agent_memory_baseline.py tests/test_version_contract.py`), clean
 `mypy` / `ruff`, deterministic retrieval + consequence benchmarks, and a clean
 wheel/sdist packaging smoke in CI — see
 [docs/status/2026-12-14-v6.1.0-status.md](docs/status/2026-12-14-v6.1.0-status.md).
-The live remediation backlog (P3/P4 review items) is tracked in
-[docs/reviews/2026-12-14-v6.0.0-remediation-tasklist.md](docs/reviews/2026-12-14-v6.0.0-remediation-tasklist.md).
+The stabilization review and follow-up phases are tracked in
+[docs/superpowers/specs/2026-12-14-stabilization-review.md](docs/superpowers/specs/2026-12-14-stabilization-review.md).
 
 | Component | Status |
 | --- | --- |

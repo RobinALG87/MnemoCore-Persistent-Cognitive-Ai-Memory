@@ -667,27 +667,32 @@ class AgentMemory:
         operation = self._require_store_method(
             "import_bundle", "portable bundle import"
         )
-        if not allow_rescope and signing_key is None:
-            plain_kwargs: dict[str, Any] = {}
-            if overwrite_blocks:
-                plain_kwargs["overwrite_blocks"] = True
+        accepts_overwrite = _callable_accepts_kwarg(operation, "overwrite_blocks")
+        if not allow_rescope and signing_key is None and not overwrite_blocks:
             result: ImportReport = await operation(
                 self._scope,
                 bundle,
                 admission_filter=admission_filter,
                 trust_ledger=trust_ledger,
-                **plain_kwargs,
             )
             return result
-        if self._store_import_bundle_supports_extended:
+        if (
+            (not allow_rescope and signing_key is None)
+            or self._store_import_bundle_supports_extended
+        ) and (not overwrite_blocks or accepts_overwrite):
+            kwargs: dict[str, Any] = {
+                "admission_filter": admission_filter,
+                "trust_ledger": trust_ledger,
+            }
+            if allow_rescope or signing_key is not None:
+                kwargs["allow_rescope"] = allow_rescope
+                kwargs["signing_key"] = signing_key
+            if overwrite_blocks:
+                kwargs["overwrite_blocks"] = True
             result = await operation(
                 self._scope,
                 bundle,
-                admission_filter=admission_filter,
-                trust_ledger=trust_ledger,
-                allow_rescope=allow_rescope,
-                signing_key=signing_key,
-                **({"overwrite_blocks": True} if overwrite_blocks else {}),
+                **kwargs,
             )
             return result
         if isinstance(self._store, SQLiteMemoryStore):
@@ -708,6 +713,10 @@ class AgentMemory:
                 ),
             )
             return result
+        if overwrite_blocks and not accepts_overwrite:
+            raise StorageError(
+                "Configured store does not support overwrite_blocks on import_bundle"
+            )
         raise StorageError(
             "Configured store does not support allow_rescope or signing_key on import_bundle"
         )

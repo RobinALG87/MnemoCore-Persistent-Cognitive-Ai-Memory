@@ -683,7 +683,11 @@ def test_run_dream_gate_matches_equal_rebuilt_proposals() -> None:
     from dataclasses import replace
 
     dreamer = _CountingDreamer(
-        {"proposals": [{"op": "merge", "target_ids": ["x0", "y0"], "text": "n"}]}
+        {
+            "proposals": [
+                {"op": "merge", "target_ids": ["x0", "y0"], "text": "alpha note 0"}
+            ]
+        }
     )
 
     def rebuilding_gate(cluster: DreamCluster, proposals: Any) -> list[Any]:
@@ -692,7 +696,7 @@ def test_run_dream_gate_matches_equal_rebuilt_proposals() -> None:
 
     report = run_dream(_plan_of(1), dreamer, gate=rebuilding_gate)
 
-    assert [p.text for p in report.proposals] == ["n"]
+    assert [p.text for p in report.proposals] == ["alpha note 0"]
     assert report.rejected == ()
 
 
@@ -747,6 +751,8 @@ def test_provider_refuses_redirects_and_keeps_the_key_on_origin(
         dreamer = dream_providers.OpenAICompatibleDreamer(
             base_url=f"http://127.0.0.1:{origin.server_address[1]}/v1",
             api_key="secret-key",
+            allow_insecure_http=True,
+            allow_private_hosts=True,
         )
         with pytest.raises(dream_providers.DreamProviderError, match="HTTP 302"):
             dreamer.propose("prompt", max_output_tokens=8)

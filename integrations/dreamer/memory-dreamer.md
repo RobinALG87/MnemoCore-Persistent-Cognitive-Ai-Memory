@@ -5,7 +5,7 @@ description: >-
   explicitly asks to consolidate, deduplicate, or "dream" over memory notes.
   Plans offline, reports cost and conflicts, never writes, never enables itself.
 tools:
-  - Bash
+  - Bash(mnemocore-v3 dream *)
 disallowedTools:
   - Write
   - Edit

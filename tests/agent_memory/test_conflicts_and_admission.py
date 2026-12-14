@@ -251,3 +251,175 @@ def test_conflict_exports_consistent_across_levels() -> None:
     assert mnemocore.detect_contradictions is detect_contradictions
     assert mnemocore.find_contradictions is find_contradictions
     assert agent_memory_pkg.find_contradictions is find_contradictions
+
+
+def test_entity_regex_redos_is_linear() -> None:
+    from mnemocore.agent_memory.conflicts import _ENTITY_LIKE_RE
+
+    adversarial = "A" * 1000 + "_"
+    t0 = time.perf_counter()
+    _ = _ENTITY_LIKE_RE.findall(adversarial)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert elapsed_ms < 50.0
+
+    rec = _rec("m-redos", "AtlasService primary region is us-east-1.")
+    t1 = time.perf_counter()
+    _ = find_contradictions(adversarial + " primary region is eu-west-1.", [rec])
+    assert (time.perf_counter() - t1) * 1000.0 < 50.0
+
+
+def test_multi_entity_slot_and_transition_and_polarity_false_positive_guards() -> None:
+    from mnemocore.agent_memory.conflicts import _polarity
+
+    # H2: Distinct services with identical slot boilerplate ("primary database") must NOT collide.
+    r_billing_db = _rec("m-bill-db", "BillingService primary database is postgres.")
+    assert (
+        find_contradictions(
+            "AuthService primary database is mysql.",
+            [r_billing_db],
+        )
+        == ()
+    )
+    # Even with additional shared context tokens, distinct subject entities must not collide.
+    r_billing_prod = _rec(
+        "m-bill-prod",
+        "BillingService production cluster primary database is postgres.",
+    )
+    assert (
+        find_contradictions(
+            "AuthService production cluster primary database is mysql.",
+            [r_billing_prod],
+        )
+        == ()
+    )
+
+    # H3: Transition values (old_val/new_val) must not count as shared subject entities.
+    r_billing_pg = _rec("m-bill-pg", "BillingService runs PostgreSQL database.")
+    assert (
+        find_contradictions(
+            "AuthService migrated from PostgreSQL to SQLite database.",
+            [r_billing_pg],
+        )
+        == ()
+    )
+
+    # H3: Polarity inversion must not fire across distinct single-word proper subjects.
+    r_alice_dark = _rec(
+        "m-alice-dark",
+        "Alice always prefers dark mode.",
+        kind=MemoryKind.PREFERENCE,
+    )
+    assert (
+        find_contradictions(
+            "Bob never prefers dark mode.",
+            [r_alice_dark],
+            kind=MemoryKind.PREFERENCE,
+        )
+        == ()
+    )
+    r_alice_theme = _rec(
+        "m-alice-theme",
+        "Alice always prefers compact dark theme layout.",
+        kind=MemoryKind.PREFERENCE,
+    )
+    assert (
+        find_contradictions(
+            "Bob never prefers compact dark theme layout.",
+            [r_alice_theme],
+            kind=MemoryKind.PREFERENCE,
+        )
+        == ()
+    )
+    # Same subject still detects polarity inversion.
+    same_subject = find_contradictions(
+        "Alice never prefers dark mode.",
+        [r_alice_dark],
+        kind=MemoryKind.PREFERENCE,
+    )
+    assert len(same_subject) == 1
+    assert same_subject[0].reason == "polarity_inversion"
+
+    # H3: Bare "on" / "off" must not trigger polarity; phrase markers still work.
+    assert _polarity("ServiceAlpha runs on port 8080") == 0
+    assert _polarity("FeatureFlag is turned on for production.") == 1
+    assert _polarity("FeatureFlag is turned off for production.") == -1
+    r_port = _rec("m-port", "ServiceAlpha runs on port 8080.")
+    assert (
+        find_contradictions(
+            "ServiceAlpha avoids unencrypted traffic.",
+            [r_port],
+        )
+        == ()
+    )
+
+
+def test_contradiction_and_admission_config_validation() -> None:
+    from mnemocore.agent_memory.errors import ValidationError
+
+    with pytest.raises(ValidationError, match="stateful_kinds"):
+        ContradictionConfig(stateful_kinds=frozenset({"fact"}))  # type: ignore[arg-type]
+
+    with pytest.raises(ValidationError, match="stateful_kinds"):
+        ContradictionConfig(stateful_kinds=frozenset())
+
+    with pytest.raises(ValidationError, match="detect_contradictions"):
+        AdmissionConfig(detect_contradictions="yes")  # type: ignore[arg-type]
+
+    with pytest.raises(ValidationError, match="auto_supersede"):
+        AdmissionConfig(auto_supersede=1)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_admit_or_skip_preserves_valid_to_and_reports_supersede_conflict(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mnemocore.agent_memory.errors import MemoryConflictError
+
+    db_path = tmp_path / "admit_edge.db"
+    scope = _scope("edge")
+    cfg = AdmissionConfig(detect_contradictions=True, auto_supersede=True)
+
+    async with await AgentMemory.open(db_path, scope=scope) as mem:
+        old_fact = await mem.remember(
+            "AtlasService primary region is us-east-1.",
+            kind=MemoryKind.FACT,
+            valid_from="2026-01-01T00:00:00Z",
+        )
+
+        # When valid_to is provided, do NOT silently drop it via supersede().
+        res_bounded = await admit_or_skip(
+            mem,
+            scope,
+            "AtlasService primary region is eu-central-1.",
+            kind=MemoryKind.FACT,
+            valid_from="2026-06-01T00:00:00Z",
+            valid_to="2026-12-31T00:00:00Z",
+            config=cfg,
+        )
+        assert res_bounded.admitted is True
+        assert res_bounded.decision.reason == "admitted_with_contradictions"
+        assert old_fact.id in res_bounded.decision.contradiction_ids
+        assert res_bounded.decision.superseded_ids == ()
+        assert res_bounded.record is not None
+        assert res_bounded.record.valid_to is not None
+        assert (await mem.get(old_fact.id)).status is MemoryStatus.ACTIVE
+
+        # When supersede() raises MemoryConflictError, report a distinct reason.
+        async def _conflict_supersede(*args, **kwargs):
+            raise MemoryConflictError("concurrent supersession")
+
+        monkeypatch.setattr(mem, "supersede", _conflict_supersede)
+        res_conflict = await admit_or_skip(
+            mem,
+            scope,
+            "AtlasService primary region is ap-northeast-1.",
+            kind=MemoryKind.FACT,
+            valid_from="2026-07-01T00:00:00Z",
+            config=cfg,
+        )
+        assert res_conflict.admitted is True
+        assert res_conflict.decision.reason == "admitted_supersede_conflict"
+        assert old_fact.id in res_conflict.decision.contradiction_ids
+        assert res_conflict.decision.superseded_ids == ()
+        assert res_conflict.record is not None

@@ -45,11 +45,12 @@ STATEFUL_CONTRADICTION_KINDS: frozenset[MemoryKind] = frozenset(
 _TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _ENTITY_LIKE_RE = re.compile(
     r"(?:`[^`\r\n]{2,120}`|"
-    r"\b[A-Z][a-zA-Z0-9]+(?:[A-Z][a-zA-Z0-9]*)*\b|"
+    r"\b(?:[a-z]+[A-Z][A-Za-z0-9]*|[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*|[A-Z]{2,}[a-z][A-Za-z0-9]*)\b|"
     r"\b[^\W\d_][^\W_]*(?:_[^\W_]+)+\b|"
     r"\b[^\W\d_][^\W-]*(?:-[^\W-]+)+\b|"
     r"\b[A-Z][A-Z0-9]{1,7}\b)"
 )
+_LEADING_PROPER_RE = re.compile(r"^\s*([A-Z][a-z]{1,31})\b")
 
 _STOPWORDS: frozenset[str] = frozenset(
     {
@@ -91,7 +92,6 @@ _NEGATIVE_MARKERS: frozenset[str] = frozenset(
         "never",
         "disabled",
         "disable",
-        "off",
         "deprecated",
         "removed",
         "avoid",
@@ -102,7 +102,7 @@ _NEGATIVE_MARKERS: frozenset[str] = frozenset(
 )
 _NEGATIVE_PHRASES_RE = re.compile(
     r"\b(?:no\s+longer|do\s+not|does\s+not|don't|doesn't|did\s+not|didn't|"
-    r"stopped\s+using|stop\s+using|turned\s+off|not\s+using)\b",
+    r"stopped\s+using|stop\s+using|turned\s+off|switched\s+off|not\s+using)\b",
     re.IGNORECASE,
 )
 _POSITIVE_MARKERS: frozenset[str] = frozenset(
@@ -110,7 +110,6 @@ _POSITIVE_MARKERS: frozenset[str] = frozenset(
         "always",
         "enabled",
         "enable",
-        "on",
         "active",
         "required",
         "uses",
@@ -120,11 +119,124 @@ _POSITIVE_MARKERS: frozenset[str] = frozenset(
         "allowed",
     }
 )
+_POSITIVE_PHRASES_RE = re.compile(
+    r"\b(?:turned\s+on|switched\s+on)\b",
+    re.IGNORECASE,
+)
 _POLARITY_STRIP: frozenset[str] = (
     _NEGATIVE_MARKERS
     | _POSITIVE_MARKERS
     | frozenset(
-        {"no", "longer", "do", "does", "did", "stopped", "stop", "turned", "using"}
+        {
+            "no",
+            "longer",
+            "do",
+            "does",
+            "did",
+            "stopped",
+            "stop",
+            "turned",
+            "switched",
+            "on",
+            "off",
+            "using",
+        }
+    )
+)
+_SLOT_BOILERPLATE_TOKENS: frozenset[str] = frozenset(
+    {
+        "active",
+        "api",
+        "auth",
+        "backend",
+        "based",
+        "branch",
+        "connection",
+        "current",
+        "database",
+        "db",
+        "default",
+        "deployment",
+        "endpoint",
+        "env",
+        "environment",
+        "external",
+        "host",
+        "idle",
+        "internal",
+        "journal",
+        "lead",
+        "listen",
+        "listening",
+        "listens",
+        "lives",
+        "located",
+        "main",
+        "maintainer",
+        "manager",
+        "mode",
+        "model",
+        "owner",
+        "pinned",
+        "points",
+        "pool",
+        "port",
+        "primary",
+        "provider",
+        "region",
+        "request",
+        "runs",
+        "set",
+        "status",
+        "target",
+        "timeout",
+        "url",
+        "version",
+        "webhook",
+        "works",
+    }
+)
+_NON_SUBJECT_LEADING_WORDS: frozenset[str] = (
+    _STOPWORDS
+    | _POLARITY_STRIP
+    | _SLOT_BOILERPLATE_TOKENS
+    | frozenset(
+        {
+            "after",
+            "all",
+            "any",
+            "before",
+            "can",
+            "cannot",
+            "currently",
+            "during",
+            "each",
+            "every",
+            "he",
+            "here",
+            "if",
+            "important",
+            "must",
+            "my",
+            "note",
+            "now",
+            "only",
+            "our",
+            "please",
+            "remember",
+            "she",
+            "should",
+            "some",
+            "there",
+            "these",
+            "they",
+            "those",
+            "today",
+            "update",
+            "when",
+            "you",
+            "your",
+        }
     )
 )
 
@@ -249,8 +361,15 @@ class ContradictionConfig:
             or not 0.0 <= self.min_confidence <= 1.0
         ):
             raise ValidationError("min_confidence must be between 0.0 and 1.0")
-        if not self.stateful_kinds:
-            raise ValidationError("stateful_kinds must not be empty")
+        if (
+            isinstance(self.stateful_kinds, (str, bytes))
+            or not isinstance(self.stateful_kinds, (frozenset, set, tuple, list))
+            or not self.stateful_kinds
+            or not all(isinstance(k, MemoryKind) for k in self.stateful_kinds)
+        ):
+            raise ValidationError(
+                "stateful_kinds must be a non-empty collection of MemoryKind values"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -280,6 +399,17 @@ def _extract_subject_entities(text: str) -> frozenset[str]:
     return frozenset(found)
 
 
+def _extract_leading_proper_subject(text: str) -> str | None:
+    """Extract a leading capitalized single-word proper name (e.g. ``Alice``)."""
+    m = _LEADING_PROPER_RE.match(text)
+    if m is None:
+        return None
+    word = m.group(1).casefold()
+    if word in _NON_SUBJECT_LEADING_WORDS:
+        return None
+    return word
+
+
 def _polarity(text: str) -> int:
     """Return -1 (negative), +1 (positive), or 0 (neutral)."""
     if _NEGATIVE_PHRASES_RE.search(text):
@@ -287,6 +417,8 @@ def _polarity(text: str) -> int:
     toks = frozenset(_TOKEN_RE.findall(text.casefold()))
     if toks & _NEGATIVE_MARKERS:
         return -1
+    if _POSITIVE_PHRASES_RE.search(text):
+        return 1
     if toks & _POSITIVE_MARKERS:
         return 1
     return 0
@@ -337,7 +469,9 @@ def _score_pair(
 
     cand_entities = _extract_subject_entities(candidate.content)
     shared_entities = tuple(sorted(new_entities & cand_entities))
-    shared_non_entity = (new_tokens & cand_tokens) - _POLARITY_STRIP
+    shared_non_entity = (
+        (new_tokens & cand_tokens) - _POLARITY_STRIP - _SLOT_BOILERPLATE_TOKENS
+    )
 
     has_subject_overlap = bool(shared_entities) or len(shared_non_entity) >= 2
     if not has_subject_overlap:
@@ -355,11 +489,26 @@ def _score_pair(
                 and _contains_exact_term(cand_norm, old_val)
                 and not _contains_exact_term(cand_norm, new_val)
             ):
+                trans_excluded = {old_val, new_val}
+                trans_new_entities = new_entities - trans_excluded
+                trans_cand_entities = cand_entities - trans_excluded
+                trans_shared_entities = tuple(
+                    sorted(trans_new_entities & trans_cand_entities)
+                )
+                trans_shared_non_entity = shared_non_entity - trans_excluded
+                if (
+                    trans_new_entities
+                    and trans_cand_entities
+                    and not trans_shared_entities
+                ):
+                    continue
+                if not trans_shared_entities and len(trans_shared_non_entity) < 2:
+                    continue
                 return ContradictionCandidate(
                     memory_id=candidate.id,
                     confidence=0.92,
                     reason="transition_update",
-                    shared_entities=shared_entities,
+                    shared_entities=trans_shared_entities,
                     target_kind=candidate.kind,
                 )
 
@@ -368,22 +517,30 @@ def _score_pair(
     for slot_name, new_val in new_slots.items():
         old_val = cand_slots.get(slot_name)
         if old_val is not None and old_val != new_val:
+            slot_excluded = {old_val, new_val}
+            slot_new_entities = new_entities - slot_excluded
+            slot_cand_entities = cand_entities - slot_excluded
+            slot_shared_entities = tuple(
+                sorted(slot_new_entities & slot_cand_entities)
+            )
+            slot_shared_non_entity = shared_non_entity - slot_excluded
             # Guard against multi-entity collisions where subjects differ entirely.
             if (
-                new_entities
-                and cand_entities
-                and not shared_entities
-                and len(shared_non_entity) < 2
+                slot_new_entities
+                and slot_cand_entities
+                and not slot_shared_entities
             ):
                 continue
-            conf = 0.88 if shared_entities else 0.76
+            if not slot_shared_entities and len(slot_shared_non_entity) < 2:
+                continue
+            conf = 0.88 if slot_shared_entities else 0.76
             if _TRANSITION_CUE_RE.search(new_content):
                 conf = min(0.95, conf + 0.05)
             return ContradictionCandidate(
                 memory_id=candidate.id,
                 confidence=round(conf, 4),
                 reason="singular_slot_conflict",
-                shared_entities=shared_entities,
+                shared_entities=slot_shared_entities,
                 matched_slot=slot_name,
                 target_kind=candidate.kind,
             )
@@ -391,6 +548,22 @@ def _score_pair(
     # 3. Polarity inversion on shared subject + topic
     cand_polarity = _polarity(candidate.content)
     if new_polarity != 0 and cand_polarity != 0 and new_polarity != cand_polarity:
+        new_pol_subjects = set(new_entities)
+        cand_pol_subjects = set(cand_entities)
+        if not new_pol_subjects:
+            lead_new = _extract_leading_proper_subject(new_content)
+            if lead_new is not None:
+                new_pol_subjects.add(lead_new)
+        if not cand_pol_subjects:
+            lead_cand = _extract_leading_proper_subject(candidate.content)
+            if lead_cand is not None:
+                cand_pol_subjects.add(lead_cand)
+        if (
+            new_pol_subjects
+            and cand_pol_subjects
+            and not (new_pol_subjects & cand_pol_subjects)
+        ):
+            return None
         new_core = new_tokens - _POLARITY_STRIP
         cand_core = cand_tokens - _POLARITY_STRIP
         core_union = len(new_core | cand_core)

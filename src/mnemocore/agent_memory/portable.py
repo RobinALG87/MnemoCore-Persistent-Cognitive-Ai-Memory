@@ -1327,7 +1327,8 @@ def import_bundle(
     ``utility_context`` without ``model_decisions``, ``UtilityLedger.hidden_for``
     falls back to ``memory_utility_context.hidden`` until new observations arrive.
 
-    An unsigned bundle may create new blocks but never overwrites an existing
+    An unsigned bundle may create new writable blocks (creating a ``read_only``
+    block requires a verified ``signing_key``) and never overwrites an existing
     block whose content differs: such blocks are left untouched and counted in
     ``ImportReport.blocks_skipped``. A verified ``signing_key`` or an explicit
     ``overwrite_blocks=True`` permits the overwrite (read-only and owner checks
@@ -1663,6 +1664,10 @@ def import_bundle(
                 (scope.scope_key, label),
             ).fetchone()
             if existing_block is None:
+                if not bundle_attested and read_only:
+                    raise BundleError(
+                        "unsigned bundles cannot create read_only blocks"
+                    )
                 conn.execute(
                     """
                     INSERT INTO memory_blocks (

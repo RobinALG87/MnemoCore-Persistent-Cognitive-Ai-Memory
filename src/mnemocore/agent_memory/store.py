@@ -292,6 +292,7 @@ class MemoryStore(Protocol):
         allow_rescope: bool = False,
         allow_secrets: bool = False,
         signing_key: bytes | str | None = None,
+        overwrite_blocks: bool = False,
     ) -> ImportReport: ...
 
     async def record_outcome(

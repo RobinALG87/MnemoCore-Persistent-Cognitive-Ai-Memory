@@ -244,7 +244,8 @@ def verify_commitments(
         SELECT m.id, m.content, m.metadata_json,
                c.memory_id, c.content_salt, c.content_hash, c.metadata_hash
         FROM memories AS m
-        LEFT JOIN memory_commitments AS c ON c.memory_id = m.id
+        LEFT JOIN memory_commitments AS c
+            ON c.memory_id = m.id AND c.scope_key = m.scope_key
         WHERE m.scope_key = ?
         ORDER BY m.id
         """,

@@ -126,7 +126,8 @@ def test_export_verify_import_roundtrip_and_rebuild(tmp_path: Path) -> None:
             "Never leak credentials.",
             read_only=True,
         )
-        bundle = export_bundle(src_conn, src_scope)
+        signing_key = b"roundtrip-test-signing-key"
+        bundle = export_bundle(src_conn, src_scope, signing_key=signing_key)
         src_salt_row = src_conn.execute(
             "SELECT content_salt FROM memory_commitments WHERE memory_id = ?",
             (r1.id,),
@@ -140,7 +141,7 @@ def test_export_verify_import_roundtrip_and_rebuild(tmp_path: Path) -> None:
     if src_salt_row is not None:
         assert str(src_salt_row[0]) not in json.dumps(bundle)
 
-    verified = verify_bundle(bundle)
+    verified = verify_bundle(bundle, signing_key=signing_key)
     assert len(verified["memories"]) == 2
     assert len(verified["relations"]) == 1
     assert len(verified["blocks"]) == 2
@@ -152,10 +153,12 @@ def test_export_verify_import_roundtrip_and_rebuild(tmp_path: Path) -> None:
     with sqlite3.connect(dst_path) as dst_conn:
         # Cross-scope import is rejected by default unless allow_rescope=True.
         with pytest.raises(BundleError, match="scope does not match"):
-            import_bundle(dst_conn, dst_scope, bundle)
+            import_bundle(dst_conn, dst_scope, bundle, signing_key=signing_key)
         assert dst_conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0] == 0
 
-        report = import_bundle(dst_conn, dst_scope, bundle, allow_rescope=True)
+        report = import_bundle(
+            dst_conn, dst_scope, bundle, allow_rescope=True, signing_key=signing_key
+        )
         assert report.imported == 2
         assert report.skipped_existing == 0
         assert report.blocks_imported == 2

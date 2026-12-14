@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import json
 import os
 import random
 import sqlite3
 import threading
 import time
 import weakref
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -35,7 +36,33 @@ _SIDECAR_CLOSERS_BY_PATH: dict[str, list[weakref.ref[Any]]] = {}
 
 
 def _canonical_sidecar_key(path: Path) -> str:
-    return os.path.abspath(os.fspath(path))
+    return os.path.normcase(os.path.realpath(os.fspath(path)))
+
+
+def _assert_no_symlink_sidecar(sidecar_path: Path) -> None:
+    """Reject symlinked sidecar database or WAL/SHM companion files."""
+    for candidate in (
+        sidecar_path,
+        Path(f"{sidecar_path}-wal"),
+        Path(f"{sidecar_path}-shm"),
+    ):
+        if candidate.is_symlink():
+            raise StorageError(
+                f"Refusing to scrub symlinked hybrid projection sidecar: {candidate}"
+            )
+
+
+def _cleanup_temp_db_files(tmp_path: Path) -> None:
+    for candidate in (
+        tmp_path,
+        Path(f"{tmp_path}-wal"),
+        Path(f"{tmp_path}-shm"),
+        Path(f"{tmp_path}-journal"),
+    ):
+        try:
+            candidate.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def register_sidecar_closer(sidecar_path: Path, holder: Any) -> None:
@@ -82,19 +109,21 @@ def close_sidecar_connections(sidecar_path: Path) -> None:
                 close_fn()
 
 
-def _scrub_hybrid_sidecar(
+def _prepare_hybrid_sidecar_scrub(
     db_path: Path,
     scope_key: str,
     erased: set[str],
-) -> None:
-    """Physically erase *erased* IDs from co-located ``<db>.hybrid.db`` sidecar."""
+) -> tuple[Path, Path] | None:
+    """Phase 1: close, checkpoint, scrub, VACUUM, verify, and fsync sidecar replacement.
+
+    Runs BEFORE the primary database file is replaced so any failure (symlink,
+    busy WAL checkpoint, locked/corrupt sidecar) aborts cleanly with zero
+    mutation to *db_path*.
+    """
     sidecar_path = Path(f"{db_path}.hybrid.db")
-    if sidecar_path.is_symlink():
-        raise StorageError(
-            f"Refusing to scrub symlinked hybrid projection sidecar: {sidecar_path}"
-        )
+    _assert_no_symlink_sidecar(sidecar_path)
     if not sidecar_path.exists():
-        return
+        return None
 
     close_sidecar_connections(sidecar_path)
     params = tuple(sorted(erased))
@@ -167,22 +196,35 @@ def _scrub_hybrid_sidecar(
         with tmp_sidecar.open("r+b") as file_handle:
             os.fsync(file_handle.fileno())
         _restrict_file_permissions(tmp_sidecar)
-        os.replace(tmp_sidecar, sidecar_path)
-        for suffix in ("-wal", "-shm"):
-            Path(f"{sidecar_path}{suffix}").unlink(missing_ok=True)
-        _restrict_file_permissions(sidecar_path)
+        return sidecar_path, tmp_sidecar
+    except BaseException:
+        _cleanup_temp_db_files(tmp_sidecar)
+        raise
+
+
+def _finalize_hybrid_sidecar_scrub(sidecar_path: Path, tmp_sidecar: Path) -> None:
+    """Phase 2: atomically replace the hybrid sidecar and remove stale WAL/SHM."""
+    _assert_no_symlink_sidecar(sidecar_path)
+    os.replace(tmp_sidecar, sidecar_path)
+    for suffix in ("-wal", "-shm"):
+        Path(f"{sidecar_path}{suffix}").unlink(missing_ok=True)
+    _restrict_file_permissions(sidecar_path)
+
+
+def _scrub_hybrid_sidecar(
+    db_path: Path,
+    scope_key: str,
+    erased: set[str],
+) -> None:
+    """Physically erase *erased* IDs from co-located ``<db>.hybrid.db`` sidecar."""
+    prepared = _prepare_hybrid_sidecar_scrub(db_path, scope_key, erased)
+    if prepared is None:
+        return
+    sidecar_path, tmp_sidecar = prepared
+    try:
+        _finalize_hybrid_sidecar_scrub(sidecar_path, tmp_sidecar)
     finally:
-        for candidate in (
-            tmp_sidecar,
-            Path(f"{tmp_sidecar}-wal"),
-            Path(f"{tmp_sidecar}-shm"),
-            Path(f"{tmp_sidecar}-journal"),
-        ):
-            if candidate.exists():
-                try:
-                    candidate.unlink()
-                except OSError:
-                    pass
+        _cleanup_temp_db_files(tmp_sidecar)
 
 
 def _iter_chunks(
@@ -374,6 +416,33 @@ def _component(
         else:
             adjacency.setdefault(source_id, set()).add(target_id)
             adjacency.setdefault(target_id, set()).add(source_id)
+    # Also inspect metadata_json provenance.derived_from in the same scope so
+    # metadata-only derived children (e.g. from bundle imports without explicit
+    # memory_relations rows) are always included, matching trace_downstream().
+    for rec_id, raw_meta_json in connection.execute(
+        "SELECT id, metadata_json FROM memories WHERE scope_key = ?",
+        (scope_key,),
+    ):
+        if not isinstance(raw_meta_json, str) or "provenance" not in raw_meta_json:
+            continue
+        try:
+            parsed_meta = json.loads(raw_meta_json)
+        except ValueError:
+            continue
+        if not isinstance(parsed_meta, Mapping):
+            continue
+        raw_prov = parsed_meta.get("provenance")
+        if not isinstance(raw_prov, Mapping):
+            continue
+        raw_derived = raw_prov.get("derived_from")
+        if isinstance(raw_derived, Sequence) and not isinstance(
+            raw_derived, (str, bytes)
+        ):
+            for parent_id in raw_derived:
+                if isinstance(parent_id, str):
+                    cleaned = parent_id.strip()
+                    if cleaned:
+                        adjacency.setdefault(cleaned, set()).add(str(rec_id))
     component = set(requested)
     stack = list(requested)
     while stack:
@@ -421,6 +490,7 @@ def physically_erase(
     ):
         raise ValidationError("memory_ids must contain at least one non-empty id")
     temporary = path.with_name(f".{path.name}.erase-{uuid4().hex}.tmp")
+    prepared_sidecar: tuple[Path, Path] | None = None
     try:
         # Flush WAL before hashing so source_sha256 reflects all committed bytes
         # and fail closed if another connection prevents truncation.
@@ -636,17 +706,17 @@ def physically_erase(
         with temporary.open("r+b") as file_handle:
             os.fsync(file_handle.fileno())
         _restrict_file_permissions(temporary)
-        # Fail closed BEFORE replacing the main database if a symlinked sidecar exists.
-        if Path(f"{path}.hybrid.db").is_symlink():
-            raise StorageError(
-                f"Refusing to erase with symlinked hybrid projection sidecar: {path}.hybrid.db"
-            )
+        # Prepare (close, checkpoint, scrub, VACUUM, integrity_check, fsync)
+        # the co-located hybrid sidecar BEFORE replacing the main database so
+        # any sidecar failure aborts cleanly without mutating `path`.
+        prepared_sidecar = _prepare_hybrid_sidecar_scrub(path, scope_key, erased)
         replacement_sha256 = _sha256_file(temporary)
         os.replace(temporary, path)
         for suffix in ("-wal", "-shm"):
             Path(f"{path}{suffix}").unlink(missing_ok=True)
         _restrict_file_permissions(path)
-        _scrub_hybrid_sidecar(path, scope_key, erased)
+        if prepared_sidecar is not None:
+            _finalize_hybrid_sidecar_scrub(*prepared_sidecar)
         if os.name != "nt":
             try:
                 directory_fd = os.open(path.parent, os.O_RDONLY)
@@ -676,15 +746,6 @@ def physically_erase(
             f"Failed to physically erase memory from {path}: {error}"
         ) from error
     finally:
-        for candidate in (
-            temporary,
-            Path(f"{temporary}-wal"),
-            Path(f"{temporary}-shm"),
-            Path(f"{temporary}-journal"),
-        ):
-            try:
-                candidate.unlink(missing_ok=True)
-            except OSError:
-                # Cleanup is best-effort and must never turn a successful atomic
-                # replacement into a reported erasure failure.
-                pass
+        _cleanup_temp_db_files(temporary)
+        if prepared_sidecar is not None:
+            _cleanup_temp_db_files(prepared_sidecar[1])

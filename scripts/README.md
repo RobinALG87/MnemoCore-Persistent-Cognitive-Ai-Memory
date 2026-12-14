@@ -1,35 +1,22 @@
 # MnemoCore Scripts
 
-This directory contains utility scripts organized by purpose.
+This directory contains operational utility scripts for MnemoCore.
 
 ## Directory Structure
 
 | Directory | Purpose |
 |-----------|---------|
-| `debug/`  | Debugging and troubleshooting scripts |
-| `ops/`    | Operational and verification scripts |
+| `ops/`    | Operational verification and release-smoke scripts |
 
 ## Scripts Overview
-
-### Debug Scripts (`debug/`)
-
-| Script | Description | Usage |
-|--------|-------------|-------|
-| `bisect_import.py` | Step-by-step import debugging for identifying import issues | `python scripts/debug/bisect_import.py` |
-| `debug_async.py` | Debug async storage with mock client | `python scripts/debug/debug_async.py` |
-| `debug_imports.py` | Test import of all core modules | `python scripts/debug/debug_imports.py` |
-| `debug_qdrant.py` | Debug Qdrant client initialization and collections | `python scripts/debug/debug_qdrant.py` |
 
 ### Ops Scripts (`ops/`)
 
 | Script | Description | Usage |
 |--------|-------------|-------|
-| `healthcheck.py` | Docker healthcheck script for /health endpoint | `python scripts/ops/healthcheck.py` |
-| `push_v2_safe.ps1` | Push-safe preflight + optional push to pinned v2 private remote | `./scripts/ops/push_v2_safe.ps1` |
-| `verify_id.py` | Verify UUID format and memory retrieval functionality | `python scripts/ops/verify_id.py` |
+| `agent_memory_release_smoke.py` | Local-only release smoke exercising the stable `AgentMemory` API (`remember`, `recall`, `compile_context`, `supersede`, `forget`, `rebuild`, and reopen verification against a temporary SQLite store) | `python scripts/ops/agent_memory_release_smoke.py` |
 
 ## Usage Notes
 
-- All scripts should be run from the project root directory
-- Debug scripts are intended for development troubleshooting
-- Ops scripts are intended for operational verification and maintenance
+- Run scripts from the project root directory (with `mnemocore` installed or `PYTHONPATH=src`).
+- `scripts/ops/agent_memory_release_smoke.py` is self-contained, uses a temporary SQLite database, and requires no external services.

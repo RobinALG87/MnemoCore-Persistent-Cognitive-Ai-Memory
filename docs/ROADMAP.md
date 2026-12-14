@@ -1,8 +1,8 @@
 # MnemoCore Roadmap
 
-> **Current Release**: **v6.0.0** (Local-first, zero-dependency, bitemporal SQLite memory engine for AI agents)
+> **Current Release**: **v6.1.0** (Local-first, zero-dependency, bitemporal SQLite memory engine for AI agents)
 
-This document tracks MnemoCore's shipped milestones and planned next phases. All core capabilities run on Python 3.10+ standard library alone (`dependencies = []`) against a single local SQLite file.
+This document tracks MnemoCore's shipped milestones and planned next phases. All core capabilities run on Python 3.10+ standard library alone (`dependencies = []`) against a single local SQLite file. See also the root [ROADMAP.md](../ROADMAP.md) and [docs/status/2026-12-14-v6.1.0-status.md](status/2026-12-14-v6.1.0-status.md).
 
 ---
 
@@ -28,23 +28,31 @@ This document tracks MnemoCore's shipped milestones and planned next phases. All
 - **Assisted Memory Review Mode (Opt-In, Proposals-Only)**: Read-only `mnemocore-mcp --memory-review assisted` exposing only `memory_maintenance_status`, `memory_review_next`, and `memory_review_submit` over out-of-band approved IDs (`--review-approved-ids` / `--review-approved-file`) with NFKC/zero-width-hardened delimiter framing and strict token/batch/session budgets.
 - **Runtime Performance**: Attached per-scope `ScopedHDVCache` to `HybridMemoryRuntime` / `SyncHybridMemoryRuntime` (`hybrid` warm p50 reduced ~20× from ~260 ms to ~12.7 ms) with pre-truncation `hidden_memory_ids` and `kind` filtering.
 
+### v6.1.0: Performance, Scale & Security Hardening
+
+- **Bit-Parallel `BinaryHDV.encode()` & 2-Stage FTS5 Prefiltering**: Bit-parallel pure-stdlib HDV encoding (~31× faster) paired with bounded exact-scope LRU caching and 2-stage FTS5 candidate prefiltering above 1,000 records (~16× cold / ~6× warm speedup at 10k).
+- **Optional Semantic Embeddings Extra (`mnemocore[semantic]`)**: Pluggable `SemanticEmbedder` / `ScopedEmbeddingCache` / `FastEmbedAdapter` with 1-bit binary quantization while keeping exact-scope, bitemporal, and zero-dependency core guarantees intact.
+- **Corpus-Scaled Associative Graph & Incremental Projection Sidecar**: Corpus-scaled hub cap so graph edges survive multi-thousand-record corpora, incremental `<db>.hybrid.db` projection sidecar, and write-time contradiction detection.
+- **Integrity, Provenance & Bounded Dreaming Hardening**: `verify_commitments()`, non-laundering `supersede()`, unsigned-bundle block/knowledge-time/read-only hardening, bidirectional `supersedes` + transitive `derived_from` erasure cascade with sidecar scrubbing, session-bound MCP `model_id`, and opt-in budget-capped dreaming (`mnemocore-v3 dream`).
+- **v3 REST API & Packaging CI**: App-lifespan SQLite initialization/migration for `create_v3_app()`, security hardening (P0-1..P0-11, P1-2), and wheel/sdist clean-venv packaging smoke CI.
+
 ---
 
-## Planned Roadmap (v6.1+ / v7)
+## Planned Directions
 
 All future additions will preserve MnemoCore's **zero-dependency stdlib core** (`dependencies = []`); heavier accelerators or neural components will remain strictly opt-in extras.
 
-### v6.1 — Optional Semantic & Scale Extras
+### Next Maintenance & Consolidation Phases
 
-- **Optional Semantic Embeddings & Quantized Index Extra (`mnemocore[semantic]`)**: Pluggable dense-embedding + binary/RaBitQ quantization adapters for large corpora (> 10k records) where lexical + BinaryHDV alone is insufficient, keeping exact-scope and bitemporal guarantees intact.
-- **Optional Vectorized / Accelerated HDV Encoding**: Optional NumPy/C-accelerated `BinaryHDV.encode` backend behind the existing pure-stdlib interface to eliminate cold-start encoding cost on large rebuilds while remaining bit-identical to the stdlib encoder.
+- **Mixed-Load Performance & Concurrency**: Lock-free reads, incremental FTS index updates in the runtime, batched `UtilityLedger` queries, and mixed read/write benchmarks at 1k–10k records.
 - **Persistent Reviewed-Proposal Queue with Scoped Erasure**: Durable storage and human-approval workflow for proposals submitted via `--memory-review assisted`, bound to exact `MemoryScope`, revision-checked on apply, and fully covered by `erase()` and `audit_journal`.
+- **Optional HTTP Deployment Tooling**: Expanded `ScopeAuthorizer` reference implementations for production REST deployments.
 
-### v7.0 — Multi-Store Federation & Advanced Evaluation
+### v7.0 — Multi-Store Federation & Ecosystem
 
 - **External Audit Anchoring Helpers**: Standardized hooks for publishing periodic `StoreManifest` / `audit_journal` head hashes to external append-only logs or transparency anchors.
-- **Expanded Multi-Session Evaluation Harness**: Larger synthetic and community-contributed multi-hop, temporal-shift, and taint-containment benchmarks runnable offline with zero API cost.
-- **Typed Framework Adapters**: Lightweight, zero-overhead adapter packages for LangGraph, CrewAI, PydanticAI, and coding-agent ecosystems built directly on `SyncAgentMemory` / `AgentMemory` and `mnemocore-mcp`.
+- **Multi-Agent Conformal Calibration & Evaluation Harness**: Online calibration drift diagnostics and larger synthetic multi-hop, temporal-shift, and taint-containment benchmarks runnable offline with zero API cost.
+- **Typed Framework Adapters**: Lightweight, zero-overhead adapter packages built directly on `SyncAgentMemory` / `AgentMemory`, `HybridMemoryRuntime`, and `mnemocore-mcp`.
 
 ---
 

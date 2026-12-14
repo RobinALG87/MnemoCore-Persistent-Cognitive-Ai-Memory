@@ -1,6 +1,6 @@
 # Stabilization Phase 1 — Integrity & Security Claims Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+**Status:** Completed (Tasks 0–5 and 7 landed; Task 6 was reverted as a false positive while retaining its order-invariance regression tests).
 
 **Goal:** Make every integrity and security guarantee MnemoCore publishes actually hold, or narrow the published claim, without changing the schema version.
 
@@ -35,17 +35,17 @@
 
 ---
 
-### Task 0: Commit the already-landed top-3 fixes as the baseline
+### Task 0: Commit the already-landed top-3 fixes as the baseline (Completed)
 
 **Files:** the current working tree: F0.1–F0.3 and the user's earlier uncommitted changes.
 
-- [ ] **Step 1:** Run the full CI test lane. Expected: `1052 passed, 1 skipped` (or more).
-- [ ] **Step 2:** Commit in two commits so history stays reviewable:
+- [x] **Step 1:** Run the full CI test lane. Expected: `1052 passed, 1 skipped` (or more).
+- [x] **Step 2:** Commit in two commits so history stays reviewable:
   - **First commit:** `refactor(validation): extract shared bounded metadata validator`. It contains `agent_memory/metadata_validation.py`, `api/routes/v3_memories.py`, `mcp/v3_stdio.py`, `integrations/bridge.py`, `integrations/crewai.py`, `agent_memory/blocks.py`, `hybrid/query_parser.py`, `hybrid/semantic.py`, and `hybrid/planner.py`'s entity change.
   - **Second commit:** `fix(security,perf): linear snake_case regex, hybrid query cap, keyed chain in provenance paths, rowid FTS deletes`. It contains everything else, including the three new and extended test files.
   - `planner.py` holds changes for both commits. Stage the entity hunk with the first commit (`git add -p`).
 
-### Task 1: Commitment verification (F1.1)
+### Task 1: Commitment verification (F1.1) (Completed)
 
 **Files:**
 - Modify: `src/mnemocore/agent_memory/hashchain.py`
@@ -75,7 +75,7 @@
 - Produces: `SQLiteMemoryStore.verify_commitments(scope: MemoryScope) -> CommitmentVerificationResult` (runs via `_with_conn`), `AgentMemory.verify_commitments() -> CommitmentVerificationResult`, and the sync twin `SyncAgentMemory.verify_commitments()`.
 - CLI: `mnemocore-v3 verify` runs both checks. JSON output becomes `{"chain": asdict(chain), "commitments": asdict(commitments)}`. The text output adds the line `Commitments valid=<bool> checked=<n> mismatched=<n> missing=<n> unanchored=<n>`. The exit code is 0 only if both are valid.
 
-- [ ] **Step 1: Write the failing tests** in `test_commitment_verification.py`:
+- [x] **Step 1: Write the failing tests** in `test_commitment_verification.py`:
   - `test_untouched_store_verifies(tmp_path)`: remember 2, supersede 1, quarantine plus restore 1. Then `verify_commitments` gives `valid is True`, `checked_count == 3`, and all id tuples `== ()`.
   - `test_content_tamper_detected(tmp_path)`: remember, then `UPDATE memories SET content='forged' WHERE id=?` via raw sqlite3. Expect `valid is False` and `mismatched_ids == (rec.id,)`.
   - `test_metadata_trust_escalation_detected(tmp_path)`: remember, then rewrite `metadata_json` to add `{"provenance": {"source_trust": "user_direct", "attested": true}}`. Expect `mismatched_ids == (rec.id,)`.
@@ -83,12 +83,12 @@
   - `test_missing_commitment_row_is_invalid(tmp_path)`: `DELETE FROM memory_commitments WHERE memory_id=?`. Expect `missing_ids == (rec.id,)` and `valid is False`.
   - `test_bundle_imported_memories_are_unanchored_not_invalid(tmp_path)`: export from one store and import into another (reuse the setup of `tests/agent_memory/test_portable_bundle.py::test_export_verify_import_roundtrip_and_rebuild`). Expect `valid is True` and `set(unanchored_ids) == imported ids`.
   - `test_cli_verify_fails_on_tampered_content(tmp_path, capsys)`: call `v3_cli.main(["verify", "--db", str(db), ...scope args..., "--json"])` after a content tamper. Expect the return value `1` and `json.loads(out)["commitments"]["valid"] is False`. Copy the argument pattern from `tests/integrations/test_v3_cli.py`.
-- [ ] **Step 2:** Run `pytest tests/agent_memory/test_commitment_verification.py -q`. Expected: it fails with `ImportError: cannot import name 'verify_commitments'`.
-- [ ] **Step 3:** Implement `verify_commitments` and the wrappers listed under Interfaces. Read rows in one query that joins `memories` with a `LEFT JOIN memory_commitments` on `memory_id`, filtered by `scope_key`. Read the anchors in one query with `MIN(seq)` grouped by `memory_id`.
-- [ ] **Step 4:** Run the new tests, then the full CI lane. Expected: PASS.
-- [ ] **Step 5:** Commit: `feat(integrity): verify salted content commitments against stored rows and journal anchors`.
+- [x] **Step 2:** Run `pytest tests/agent_memory/test_commitment_verification.py -q`. Expected: it fails with `ImportError: cannot import name 'verify_commitments'`.
+- [x] **Step 3:** Implement `verify_commitments` and the wrappers listed under Interfaces. Read rows in one query that joins `memories` with a `LEFT JOIN memory_commitments` on `memory_id`, filtered by `scope_key`. Read the anchors in one query with `MIN(seq)` grouped by `memory_id`.
+- [x] **Step 4:** Run the new tests, then the full CI lane. Expected: PASS.
+- [x] **Step 5:** Commit: `feat(integrity): verify salted content commitments against stored rows and journal anchors`.
 
-### Task 2: No trust laundering through supersede (F1.2)
+### Task 2: No trust laundering through supersede (F1.2) (Completed)
 
 **Files:**
 - Modify: `src/mnemocore/agent_memory/sqlite_writes.py`, in `_derive_supersede_provenance`
@@ -98,18 +98,18 @@
 - Consumes: `derive_provenance(sources, requested_trust=...)` and `extract_provenance(record)` from `provenance.py`.
 - Produces: `_derive_supersede_provenance(source: MemoryRecord) -> Provenance`. It always requests `SourceTrust.EXTERNAL_UNTRUSTED` and returns `attested=False`. `derived_from` and the caveats behave as before.
 
-- [ ] **Step 1: Write the failing test** `test_supersede_never_inherits_source_trust_or_attestation`:
+- [x] **Step 1: Write the failing test** `test_supersede_never_inherits_source_trust_or_attestation`:
   - Create a `user_direct` and attested source the same way the existing signed-import test does (`tests/agent_memory/test_portable_bundle.py::test_signed_import_marks_attested_and_keeps_trust`), then supersede it.
   - Assert `extract_provenance(replacement).source_trust is SourceTrust.EXTERNAL_UNTRUSTED`.
   - Assert `.attested is False`.
   - Assert `.derived_from == (source.id,)`.
   - Assert the source caveats ⊆ the replacement caveats.
-- [ ] **Step 2:** Run it. Expected: FAIL, because the trust is `user_direct`.
-- [ ] **Step 3:** Change `_derive_supersede_provenance` as described under Interfaces, and rewrite its docstring to state the rule.
-- [ ] **Step 4:** Run the full CI lane. Any existing assertion that a replacement keeps the source's trust is now intentionally wrong: grep `tests/agent_memory/test_cache_context.py`, `test_portable_bundle.py` and `test_provenance_and_quarantine.py`. Update it to `EXTERNAL_UNTRUSTED`. Expected: PASS.
-- [ ] **Step 5:** Commit: `fix(provenance): supersede replacements no longer inherit source trust or attestation`.
+- [x] **Step 2:** Run it. Expected: FAIL, because the trust is `user_direct`.
+- [x] **Step 3:** Change `_derive_supersede_provenance` as described under Interfaces, and rewrite its docstring to state the rule.
+- [x] **Step 4:** Run the full CI lane. Any existing assertion that a replacement keeps the source's trust is now intentionally wrong: grep `tests/agent_memory/test_cache_context.py`, `test_portable_bundle.py` and `test_provenance_and_quarantine.py`. Update it to `EXTERNAL_UNTRUSTED`. Expected: PASS.
+- [x] **Step 5:** Commit: `fix(provenance): supersede replacements no longer inherit source trust or attestation`.
 
-### Task 3: Unsigned bundle import hardening (F1.3)
+### Task 3: Unsigned bundle import hardening (F1.3) (Completed)
 
 **Files:**
 - Modify: `src/mnemocore/agent_memory/portable.py`, for `import_bundle`, `ImportReport` and `_normalize_imported_provenance`
@@ -125,7 +125,7 @@
 - If appending `IMPORTED_UNTRUSTED_CAVEAT` would exceed `MAX_CAVEAT_COUNT`, raise `BundleError(f"{loc}.metadata.provenance has too many caveats to mark as imported")` before any write.
 - In the `AgentMemory.import_bundle` fallback branch that calls `portable.import_bundle` directly, pass `journal_hmac_key=self._store._hmac_key`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_unsigned_import_does_not_overwrite_existing_block`:
     - Set up a destination that has block `persona` = "operator text", and a bundle that has `persona` = "attacker text".
     - Import unsigned. Expect `report.blocks_skipped == 1` and the block value still "operator text".
@@ -137,12 +137,12 @@
     - `memories.created_at` still starts with `2020-01-01`.
   - `test_caveat_overflow_raises_bundle_error`: use a provenance with exactly 64 caveats, unsigned. Expect `pytest.raises(BundleError, match="too many caveats")` and `0` memories after the call.
   - `test_client_import_fallback_keeps_keyed_chain_valid`: open a keyed store with `SQLiteMemoryStore.open(path, hmac_key=k)` and wrap it in `AgentMemory`. Force `memory._store_import_bundle_supports_extended = False`, call `import_bundle(bundle, allow_rescope=True)`, then `verify_chain()`. Expect `.valid is True`.
-- [ ] **Step 2:** Run them. Expected: all five FAIL.
-- [ ] **Step 3:** Implement the changes listed under Interfaces.
-- [ ] **Step 4:** Run the full CI lane. Any existing test asserting that the lifecycle `known_from` equals the bundle time is intentionally updated. Expected: PASS.
-- [ ] **Step 5:** Commit: `fix(portable): unsigned bundles cannot overwrite blocks or backdate knowledge time`.
+- [x] **Step 2:** Run them. Expected: all five FAIL.
+- [x] **Step 3:** Implement the changes listed under Interfaces.
+- [x] **Step 4:** Run the full CI lane. Any existing test asserting that the lifecycle `known_from` equals the bundle time is intentionally updated. Expected: PASS.
+- [x] **Step 5:** Commit: `fix(portable): unsigned bundles cannot overwrite blocks or backdate knowledge time`.
 
-### Task 4: Erasure follows derived memories (F1.4)
+### Task 4: Erasure follows derived memories (F1.4) (Completed)
 
 **Files:**
 - Modify: `src/mnemocore/agent_memory/erasure.py`, in `_component` and the error message in `physically_erase`
@@ -153,16 +153,16 @@
 - It walks `supersedes` edges undirected, as today, plus `derived_from` edges downstream only. A `derived_from` row has `source_id` = the derived memory and `target_id` = its source, so it walks from a `target_id` in the set to the `source_id`. The walk is transitive.
 - The error text without cascade becomes `"Erasure would leave dependent memories (supersession or derived); pass cascade=True"`, still raised as `MemoryConflictError`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_erase_source_requires_cascade_when_derived_exists`: remember A, then `remember_derived("summary of A", source_memory_ids=[A.id])` gives D. `erase([A.id])` raises `MemoryConflictError` matching "derived". `erase([A.id], cascade=True)` gives a receipt whose `set(memory_ids) == {A.id, D.id}`, and the file bytes contain neither content string.
   - `test_erase_derived_only_does_not_pull_sources`: `erase([D.id])` succeeds without cascade, and A is still recallable.
   - `test_erase_cascades_transitively_through_derived_chain`: build A, then D1 derived from A, then D2 derived from D1. `erase([A.id], cascade=True)` erases all three.
-- [ ] **Step 2:** Run them. Expected: FAIL.
-- [ ] **Step 3:** Load both edge types in one query: `relation_type IN ('supersedes','derived_from')`. Build the undirected adjacency for `supersedes` and the directed `target → source` adjacency for `derived_from`, then run the same stack walk.
-- [ ] **Step 4:** Run the full CI lane. Expected: PASS.
-- [ ] **Step 5:** Commit: `fix(erasure): cascade erasure to derived memories downstream of erased sources`.
+- [x] **Step 2:** Run them. Expected: FAIL.
+- [x] **Step 3:** Load both edge types in one query: `relation_type IN ('supersedes','derived_from')`. Build the undirected adjacency for `supersedes` and the directed `target → source` adjacency for `derived_from`, then run the same stack walk.
+- [x] **Step 4:** Run the full CI lane. Expected: PASS.
+- [x] **Step 5:** Commit: `fix(erasure): cascade erasure to derived memories downstream of erased sources`.
 
-### Task 5: MCP outcome `model_id` bound to the session (F1.5)
+### Task 5: MCP outcome `model_id` bound to the session (F1.5) (Completed)
 
 **Files:**
 - Modify: `src/mnemocore/mcp/v3_stdio.py`, in the `memory_record_outcome` branch of `call_tool`
@@ -173,21 +173,23 @@
 - When `self._model_id` is `None`, any supplied `model_id` is rejected with `ValueError("'model_id' is not accepted: this session has no model identity")`.
 - When `model_id` is omitted, behavior is unchanged.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_record_outcome_rejects_foreign_model_id`: after `initialize` with `clientInfo.name="claude-code"`, a call with `model_id="other-model"` gives a result with `isError` true and text containing "does not match".
   - `test_record_outcome_rejects_model_id_without_session_identity`.
   - `test_record_outcome_without_model_id_uses_session_model`: the stored observation's `model_id == "claude-code"`.
   - Copy the server construction and the `--allow-write` setup from the existing outcome tests in this file.
-- [ ] **Step 2:** Run them. Expected: the first two FAIL.
-- [ ] **Step 3:** Implement the rule. Update the tool schema description of `model_id` to say it must match the session.
-- [ ] **Step 4:** Run the full CI lane. Expected: PASS.
-- [ ] **Step 5:** Commit: `fix(mcp): bind outcome model_id to the session model identity`.
+- [x] **Step 2:** Run them. Expected: the first two FAIL.
+- [x] **Step 3:** Implement the rule. Update the tool schema description of `model_id` to say it must match the session.
+- [x] **Step 4:** Run the full CI lane. Expected: PASS.
+- [x] **Step 5:** Commit: `fix(mcp): bind outcome model_id to the session model identity`.
 
-### Task 6: Packer redundancy checked against the whole selection (F1.6)
+### Task 6: Packer redundancy checked against the whole selection (F1.6) (Reverted — false positive)
+
+> **Resolution:** Reverted in commit `941da79` (`revert(packer): keep original redundancy filter; retain order-invariance regression tests`). Finding F1.6 was a false positive: the original redundancy filter already satisfied the required guarantees, so the code change from `db239b0` was reverted while keeping the new order-invariance regression tests.
 
 **Files:**
-- Modify: `src/mnemocore/hybrid/context_packer.py`, in the greedy loop of `pack_context` (around lines 490–528)
-- Test: `tests/hybrid/test_context_packer.py`, by extending it
+- Modify: `src/mnemocore/hybrid/context_packer.py`, in the greedy loop of `pack_context` (around lines 490–528) *(reverted)*
+- Test: `tests/hybrid/test_context_packer.py`, by extending it *(regression tests retained)*
 
 **Interfaces:**
 - `pack_context` keeps its signature.
@@ -195,32 +197,29 @@
 - Redundant candidates are skipped for that round but are not counted again in later rounds. `skipped_redundant` counts distinct candidate ids.
 - `remaining` drops only the chosen candidate and over-budget candidates. Budget only shrinks, so an over-budget candidate stays out.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the regression tests** (`tests/hybrid/test_context_packer.py`, retained after revert):
   - `test_near_duplicate_of_earlier_selection_is_excluded`: items A (score 0.9), X (0.8, unrelated) and A′ (0.7, near-duplicate of A), with a budget that fits all three. The packed ids contain A and X but not A′.
   - `test_pack_result_is_invariant_to_input_order`: the same three items in all 6 permutations give the same packed id set.
-- [ ] **Step 2:** Run them. Expected: the first one FAILS.
-- [ ] **Step 3:** Implement as described under Interfaces.
-- [ ] **Step 4:** Run the full CI lane. Expected: PASS.
-- [ ] **Step 5:** Commit: `fix(packer): redundancy filter considers every selected item`.
+- [~] **Steps 2–5:** Initially implemented (`db239b0`) and subsequently reverted (`941da79`) after confirming F1.6 was a false positive; the original redundancy filter was kept intact with the regression tests passing.
 
-### Task 7: Align the docs with the code and with Phase 1 guarantees (F1.7)
+### Task 7: Align the docs with the code and with Phase 1 guarantees (F1.7) (Completed)
 
 **Files:**
 - Modify: `README.md`, `SECURITY.md`, `docs/FORGETTING.md`, `docs/PERFORMANCE.md`, `docs/V3_HYBRID_RUNTIME.md`, `docs/CLI.md`
 - Modify: the docstrings in `src/mnemocore/hybrid/retrieval.py` (~line 798) and `src/mnemocore/hybrid/fts_index.py` (line 7)
 - Modify: `CHANGELOG.md`
 
-- [ ] **Step 1: Fix the numbers:**
+- [x] **Step 1: Fix the numbers:**
   - `max_entity_df_ratio` is `0.5`, with no `min(500, …)` cap. This affects PERFORMANCE.md:73 and V3_HYBRID_RUNTIME.md:102.
   - The runtime prefilter default is `DEFAULT_RUNTIME_PREFILTER_THRESHOLD = 1_500`; `HybridRetriever` defaults to `1_000`. Say both.
   - The RRF boost formula is `divisor / (rrf_k + rank)`. This affects V3_HYBRID_RUNTIME.md:93 and the retrieval.py docstring.
-- [ ] **Step 2: Narrow the FTS claim.** In the fts_index.py docstring and the README FTS note, replace "identical exact-scope guarantees" with "the same exact-scope isolation". List the known scoring differences: the IDF formula, stopword removal, and diacritic folding.
-- [ ] **Step 3: Rewrite the security claims:**
+- [x] **Step 2: Narrow the FTS claim.** In the fts_index.py docstring and the README FTS note, replace "identical exact-scope guarantees" with "the same exact-scope isolation". List the known scoring differences: the IDF formula, stopword removal, and diacritic folding.
+- [x] **Step 3: Rewrite the security claims:**
   - **SECURITY.md:** document `verify_commitments` and the `verify` CLI exit code, and the rule that supersede replacements are `external_untrusted`. Also cover the unsigned-bundle rules: capped trust, no block overwrite without `overwrite_blocks`, import-time `known_from`. State explicitly that `trust_ledger=True` trusts the bundle's utility data, and that an unkeyed chain plus commitments protects only against accidents, not a DB-write attacker; for that you need `hmac_key` with an external head anchor.
   - **FORGETTING.md:** document the derived-memory cascade, that pinned blocks are retained, and that `os.replace` does not wipe the old disk blocks.
-- [ ] **Step 4:** In the CLI docs, document the new `verify` JSON shape `{"chain", "commitments"}`. In `CHANGELOG.md`, add an Unreleased entry listing F0.1–F0.3 and F1.1–F1.6, and mark the behavior changes of Tasks 2, 3 and 5 as **Behavior change**.
-- [ ] **Step 5:** Run `pytest tests/test_version_contract.py tests/deployment -q`. Some deployment contract tests read the docs. Expected: PASS.
-- [ ] **Step 6:** Commit: `docs: align performance numbers and security guarantees with phase 1 behavior`.
+- [x] **Step 4:** In the CLI docs, document the new `verify` JSON shape `{"chain", "commitments"}`. In `CHANGELOG.md`, add an Unreleased entry listing F0.1–F0.3 and F1.1–F1.6, and mark the behavior changes of Tasks 2, 3 and 5 as **Behavior change**.
+- [x] **Step 5:** Run `pytest tests/test_version_contract.py tests/deployment -q`. Some deployment contract tests read the docs. Expected: PASS.
+- [x] **Step 6:** Commit: `docs: align performance numbers and security guarantees with phase 1 behavior`.
 
 ---
 
