@@ -800,7 +800,11 @@ def _tool_definitions(
                             },
                             "model_id": {
                                 "type": "string",
-                                "description": "Optional model identifier override.",
+                                "description": (
+                                    "Optional model identifier. If supplied it must "
+                                    "match this session's model (pinned model or "
+                                    "clientInfo name); otherwise it is rejected."
+                                ),
                             },
                             "idempotency_key": {
                                 "type": "string",
@@ -1464,10 +1468,14 @@ class V3StdioMCPServer:
                 resolved_model = self._model_id
             else:
                 normalized_model = _validate_identifier_text(model_id, "model_id")
-                if self._pinned_model_id and normalized_model != self._pinned_model_id:
+                if not self._model_id:
                     raise ValueError(
-                        f"Conflicting 'model_id' {normalized_model!r}: "
-                        f"server is pinned to {self._pinned_model_id!r}"
+                        "'model_id' is not accepted: this session has no model identity"
+                    )
+                if normalized_model != self._model_id:
+                    raise ValueError(
+                        f"'model_id' {normalized_model!r} does not match "
+                        f"this session's model {self._model_id!r}"
                     )
                 resolved_model = normalized_model
             idempotency_key = arguments.get("idempotency_key")

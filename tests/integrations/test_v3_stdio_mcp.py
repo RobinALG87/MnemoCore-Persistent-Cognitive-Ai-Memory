@@ -2435,3 +2435,89 @@ def test_stdio_mcp_robustness_unknown_id_bool_unknown_arg_null_id_and_malformed_
     assert "Malformed header line" in err_msg["error"]["message"]
     cl_msgs = _decode_content_length(rest)
     assert cl_msgs == [{"jsonrpc": "2.0", "id": 9, "result": {}}]
+
+
+def _run_outcome_session(
+    db_path: Path,
+    *,
+    client_name: str | None,
+    arguments: dict[str, Any],
+) -> dict[str, Any]:
+    init_params: dict[str, Any] = {"protocolVersion": "2025-06-18"}
+    if client_name is not None:
+        init_params["clientInfo"] = {"name": client_name, "version": "1"}
+    requests: list[dict[str, Any]] = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": init_params},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "memory_record_outcome", "arguments": arguments},
+        },
+    ]
+    out = io.BytesIO()
+    rc = main(
+        ["--db", str(db_path), "--allow-write"],
+        stdin=io.BytesIO(_encode_ndjson(requests)),
+        stdout=out,
+    )
+    assert rc == 0
+    return _decode_ndjson(out.getvalue())[1]["result"]
+
+
+def test_record_outcome_rejects_foreign_model_id(tmp_path: Path) -> None:
+    db_path = tmp_path / "outcome_foreign.db"
+    mem_id = _seed_memory(db_path)
+    result = _run_outcome_session(
+        db_path,
+        client_name="claude-code",
+        arguments={
+            "memory_id": mem_id,
+            "task_id": "t1",
+            "delta": 1.0,
+            "model_id": "other-model",
+        },
+    )
+    assert result["isError"] is True
+    assert "does not match" in result["content"][0]["text"]
+
+
+def test_record_outcome_rejects_model_id_without_session_identity(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "outcome_noident.db"
+    mem_id = _seed_memory(db_path)
+    result = _run_outcome_session(
+        db_path,
+        client_name=None,
+        arguments={
+            "memory_id": mem_id,
+            "task_id": "t1",
+            "delta": 1.0,
+            "model_id": "any-model",
+        },
+    )
+    assert result["isError"] is True
+    assert "no model identity" in result["content"][0]["text"]
+
+
+def test_record_outcome_without_model_id_uses_session_model(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "outcome_session.db"
+    mem_id = _seed_memory(db_path)
+    result = _run_outcome_session(
+        db_path,
+        client_name="claude-code",
+        arguments={"memory_id": mem_id, "task_id": "t1", "delta": 1.0},
+    )
+    assert result["isError"] is False
+    conn = sqlite3.connect(str(db_path))
+    try:
+        rows = conn.execute(
+            "SELECT model_id FROM memory_outcome_observations WHERE memory_id = ?",
+            (mem_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+    assert rows == [("claude-code",)]
