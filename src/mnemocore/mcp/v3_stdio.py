@@ -50,6 +50,7 @@ from mnemocore.hybrid import (
     DecayConfig,
     HybridMemoryRuntime,
     HybridRecallResult,
+    ScopedProjectionStore,
 )
 
 MAX_PAYLOAD_BYTES = 1_048_576
@@ -1165,14 +1166,20 @@ class V3StdioMCPServer:
                 f"--db path points to a directory, expected a SQLite database file: {db_path}"
             )
         memory = await AgentMemory.open(db_path, scope=scope)
+        projection_store = ScopedProjectionStore.for_main_db(
+            db_path, scope=scope, read_only=not allow_write
+        )
         try:
             runtime = HybridMemoryRuntime(
                 memory,
                 scope=scope,
                 candidate_budget=candidate_budget,
                 decay=DecayConfig.kind_aware(),
+                projection_store=projection_store,
             )
+            runtime._owns_projection_store = True
         except Exception:
+            projection_store.close()
             await memory.close()
             raise
         try:

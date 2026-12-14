@@ -24,8 +24,11 @@ from .fts_index import DEFAULT_STOPWORDS, ScopedFTSIndex, _tokenize
 from .semantic import (
     ScopedEmbeddingCache,
     SemanticEmbedder,
-    _cosine_similarity_validated,
     _validate_vector,
+    binary_hamming_similarity,
+    dot_product_clamped,
+    l2_normalize_validated,
+    quantize_binary,
 )
 from .vector_cache import ScopedHDVCache
 
@@ -694,6 +697,7 @@ class HybridRetriever:
         prefilter_recent_fallback: int = 64,
         embedder: SemanticEmbedder | None = None,
         semantic_weight: float = 0.0,
+        semantic_screen_k: int = 128,
     ) -> None:
         if fusion_mode not in ("convex", "rrf"):
             raise ValueError("fusion_mode must be 'convex' or 'rrf'")
@@ -753,6 +757,12 @@ class HybridRetriever:
             or not 0.0 <= semantic_weight <= 1.0
         ):
             raise ValueError("semantic_weight must be a finite number between 0 and 1")
+        if (
+            not isinstance(semantic_screen_k, int)
+            or isinstance(semantic_screen_k, bool)
+            or semantic_screen_k < 1
+        ):
+            raise ValueError("semantic_screen_k must be a positive integer")
 
         self._fusion_mode = fusion_mode
         total_w = fts_weight + lexical_weight + hdv_weight
@@ -768,6 +778,7 @@ class HybridRetriever:
         self._prefilter_recent_fallback = prefilter_recent_fallback
         self._embedder = embedder
         self._semantic_weight = float(semantic_weight)
+        self._semantic_screen_k = semantic_screen_k
 
     def retrieve_with_abstention(
         self,
@@ -928,17 +939,89 @@ class HybridRetriever:
 
         query_has_features = bool(_hdv_features(request.query))
         query_hdv = BinaryHDV.encode(request.query) if query_has_features else 0
-        query_vec: tuple[float, ...] | None = (
-            _validate_vector(active_embedder.embed(request.query), name="embedding")
-            if semantic_active and active_embedder is not None
-            else None
-        )
+        query_unit: tuple[float, ...] | None = None
+        query_bin = 0
+        query_dim = 0
+        query_zero = False
+        if semantic_active and active_embedder is not None:
+            raw_q_vec = _validate_vector(
+                active_embedder.embed(request.query), name="embedding"
+            )
+            query_unit, query_zero = l2_normalize_validated(raw_q_vec, name="embedding")
+            query_bin, query_dim, _ = quantize_binary(query_unit)
+
         hdv_scores: dict[str, float] = {}
         lex_scores: dict[str, float] = {}
         semantic_scores: dict[str, float] = {}
         candidate_ids: set[str] = set(fts_scores.keys())
 
-        for memory in records_to_score:
+        # Two-stage 1-bit binary quantization screening when semantic retrieval is
+        # active over larger corpora: Stage 1 screens all records via fast
+        # bitwise Hamming distance; Stage 2 runs exact unit-vector dot product on
+        # {Stage-1 binary shortlist} U {FTS hits} U {recent fallback}.
+        quantized_stage2_units: dict[str, tuple[tuple[float, ...], bool]] = {}
+        stage2_records = records_to_score
+        if (
+            semantic_active
+            and active_embedder is not None
+            and query_unit is not None
+            and not query_zero
+        ):
+            adaptive_k = min(
+                512,
+                max(self._semantic_screen_k, len(records_to_score) // 5),
+            )
+            screen_k = max(request.limit * 32, adaptive_k)
+            if len(records_to_score) > screen_k:
+                hamming_ranked: list[tuple[float, str]] = []
+                for memory in records_to_score:
+                    if embedding_cache is not None:
+                        rec_unit, rec_bin, rec_dim, rec_zero = (
+                            embedding_cache.get_or_embed_quantized(
+                                memory, active_embedder
+                            )
+                        )
+                    else:
+                        raw_rec = _validate_vector(
+                            active_embedder.embed(memory.content), name="embedding"
+                        )
+                        rec_unit, rec_zero = l2_normalize_validated(
+                            raw_rec, name="embedding"
+                        )
+                        rec_bin, rec_dim, _ = quantize_binary(rec_unit)
+                    if rec_dim != query_dim:
+                        raise ValueError(
+                            f"vector dimension mismatch: left has {query_dim}, "
+                            f"right has {rec_dim}"
+                        )
+                    quantized_stage2_units[memory.id] = (rec_unit, rec_zero)
+                    h_sim = binary_hamming_similarity(
+                        query_bin,
+                        rec_bin,
+                        query_dim,
+                        left_zero=query_zero,
+                        right_zero=rec_zero,
+                    )
+                    hamming_ranked.append((h_sim, memory.id))
+
+                top_sem = heapq.nlargest(
+                    screen_k,
+                    hamming_ranked,
+                    key=lambda item: (item[0], item[1]),
+                )
+                stage2_ids: dict[str, None] = dict.fromkeys(fts_scores.keys())
+                for _sim, mid in top_sem:
+                    stage2_ids.setdefault(mid, None)
+                if self._prefilter_recent_fallback > 0:
+                    for rec in heapq.nlargest(
+                        self._prefilter_recent_fallback,
+                        records_to_score,
+                        key=lambda rec: (rec.updated_at, rec.id),
+                    ):
+                        stage2_ids.setdefault(rec.id, None)
+                stage2_records = [records_by_id[mid] for mid in stage2_ids]
+
+        for memory in stage2_records:
             lex_score = lexical_similarity(request.query, memory.content)
             if query_has_features:
                 record_hdv = (
@@ -956,15 +1039,27 @@ class HybridRetriever:
             if (
                 semantic_active
                 and active_embedder is not None
-                and query_vec is not None
+                and query_unit is not None
             ):
-                if embedding_cache is not None:
-                    rec_vec = embedding_cache.get_or_embed(memory, active_embedder)
+                if memory.id in quantized_stage2_units:
+                    rec_unit, rec_zero = quantized_stage2_units[memory.id]
+                elif embedding_cache is not None:
+                    rec_unit, _rec_bin, _rec_dim, rec_zero = (
+                        embedding_cache.get_or_embed_quantized(memory, active_embedder)
+                    )
                 else:
-                    rec_vec = _validate_vector(
+                    raw_rec = _validate_vector(
                         active_embedder.embed(memory.content), name="embedding"
                     )
-                sem_score = _cosine_similarity_validated(query_vec, rec_vec)
+                    rec_unit, rec_zero = l2_normalize_validated(
+                        raw_rec, name="embedding"
+                    )
+                sem_score = dot_product_clamped(
+                    query_unit,
+                    rec_unit,
+                    left_zero=query_zero,
+                    right_zero=rec_zero,
+                )
                 semantic_scores[memory.id] = sem_score
 
             if (
@@ -973,6 +1068,23 @@ class HybridRetriever:
                 or (semantic_active and sem_score > 0.0)
             ):
                 candidate_ids.add(memory.id)
+
+        # Ensure every FTS match in candidate_ids has lex_scores/hdv_scores populated.
+        for mid in candidate_ids:
+            if mid not in lex_scores:
+                memory = records_by_id[mid]
+                lex_scores[mid] = lexical_similarity(request.query, memory.content)
+                if query_has_features:
+                    record_hdv = (
+                        vector_cache.get_or_encode(memory, encode=BinaryHDV.encode)
+                        if vector_cache is not None
+                        else BinaryHDV.encode(memory.content)
+                    )
+                    hdv_scores[mid] = BinaryHDV.similarity_from_vectors(
+                        query_hdv, record_hdv
+                    )
+                else:
+                    hdv_scores[mid] = 0.0
 
         if not candidate_ids:
             decision = evaluate_abstention((), self._abstention)

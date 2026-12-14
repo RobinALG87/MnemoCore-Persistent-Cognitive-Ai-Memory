@@ -35,7 +35,7 @@ from .fts_index import (
     ScopedFTSIndex,
     fts5_available,
 )
-from .graph_builder import extract_entities, infer_associative_edges
+from .graph_builder import ScopedGraphIndex, extract_entities, infer_associative_edges
 from .planner import (
     RetrievalIntent,
     RetrievalPlan,
@@ -43,6 +43,7 @@ from .planner import (
     plan_retrieval,
     record_matches_temporal_plan,
 )
+from .projection_store import ScopedProjectionStore
 from .query_parser import (
     ParsedTemporalQuery,
     TagMatchMode,
@@ -78,7 +79,11 @@ from .semantic import (
     FastEmbedAdapter,
     ScopedEmbeddingCache,
     SemanticEmbedder,
+    binary_hamming_similarity,
     cosine_similarity,
+    dot_product_clamped,
+    l2_normalize_validated,
+    quantize_binary,
 )
 from .sleep import (
     CounterfactualObservation,
@@ -132,7 +137,9 @@ __all__ = [
     "SCORING_VERSION",
     "ScopedEmbeddingCache",
     "ScopedFTSIndex",
+    "ScopedGraphIndex",
     "ScopedHDVCache",
+    "ScopedProjectionStore",
     "SemanticEmbedder",
     "SleepPrunePolicy",
     "SleepReport",
@@ -141,12 +148,14 @@ __all__ = [
     "SyncHybridMemoryRuntime",
     "TagMatchMode",
     "apply_conformal_gate",
+    "binary_hamming_similarity",
     "bitemporal_ppr",
     "calibrate_conformal_threshold",
     "compile_metadata_filter",
     "compute_decay_factor",
     "compute_idf_term_weights",
     "cosine_similarity",
+    "dot_product_clamped",
     "estimate_tokens",
     "evaluate_abstention",
     "evaluate_packed_utility",
@@ -154,12 +163,14 @@ __all__ = [
     "filter_records_by_temporal_plan",
     "fts5_available",
     "infer_associative_edges",
+    "l2_normalize_validated",
     "lexical_similarity",
     "matches_metadata",
     "matches_tags",
     "pack_context",
     "parse_temporal_query",
     "plan_retrieval",
+    "quantize_binary",
     "record_matches_temporal_plan",
     "run_sleep_cycle",
 ]
