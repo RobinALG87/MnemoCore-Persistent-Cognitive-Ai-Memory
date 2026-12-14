@@ -786,9 +786,7 @@ asyncio.run(main())
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("blank_session_id", ["", "   ", "\n\t"])
-async def test_async_start_session_rejects_blank_session_id(
-    tmp_path, blank_session_id
-):
+async def test_async_start_session_rejects_blank_session_id(tmp_path, blank_session_id):
     scope = MemoryScope(user_id="robin", agent_id="codex")
     async with await AgentMemory.open(tmp_path / "memory.db", scope=scope) as memory:
         with pytest.raises(ScopeError, match="session_id must not be blank"):

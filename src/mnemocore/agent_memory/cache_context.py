@@ -113,9 +113,7 @@ def _format_observation_line(
             f"- [{created_ts} | obs={observed_ts} | valid_from={valid_from_ts} | "
             f"kind={safe_kind} | trust={trust} | id={safe_id}] {safe_content}"
         )
-    return (
-        f"- [kind={safe_kind} | trust={trust} | id={safe_id}] {safe_content}"
-    )
+    return f"- [kind={safe_kind} | trust={trust} | id={safe_id}] {safe_content}"
 
 
 @dataclass(frozen=True, slots=True)

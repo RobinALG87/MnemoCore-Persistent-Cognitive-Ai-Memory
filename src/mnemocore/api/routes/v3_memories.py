@@ -66,9 +66,7 @@ def _validate_metadata_key(key: Any, *, path: str) -> None:
         raise ValueError(f"Metadata key '{key}' is reserved for internal use")
 
 
-def _validate_scope_identifier(
-    value: str | None, field_name: str
-) -> str | None:
+def _validate_scope_identifier(value: str | None, field_name: str) -> str | None:
     if value is None:
         return None
     normalized = value.strip()
