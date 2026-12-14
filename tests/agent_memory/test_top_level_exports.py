@@ -50,6 +50,7 @@ from mnemocore.agent_memory import hashchain as hashchain_mod
 from mnemocore.agent_memory import manifest as manifest_mod
 from mnemocore.agent_memory import models as models_mod
 from mnemocore.agent_memory import portable as portable_mod
+from mnemocore.agent_memory import review as review_mod
 from mnemocore.agent_memory import utility as utility_mod
 from mnemocore.hybrid import associative as associative_mod
 from mnemocore.hybrid import conformal as conformal_mod
@@ -95,6 +96,7 @@ def test_top_level_exports_identity_and_all() -> None:
         "MemoryKind": models_mod.MemoryKind,
         "MemoryNotFoundError": errors_mod.MemoryNotFoundError,
         "MemoryRecord": models_mod.MemoryRecord,
+        "MemoryReviewSession": review_mod.MemoryReviewSession,
         "MemoryScope": models_mod.MemoryScope,
         "OutcomeSource": utility_mod.OutcomeSource,
         "PackedContext": packer_mod.PackedContext,
@@ -102,6 +104,12 @@ def test_top_level_exports_identity_and_all() -> None:
         "PrunePolicy": utility_mod.PrunePolicy,
         "ReceiptError": checks_mod.ReceiptError,
         "RelationEdge": associative_mod.RelationEdge,
+        "ReviewBatch": review_mod.ReviewBatch,
+        "ReviewBudget": review_mod.ReviewBudget,
+        "ReviewFinding": review_mod.ReviewFinding,
+        "ReviewItem": review_mod.ReviewItem,
+        "ReviewPolicy": review_mod.ReviewPolicy,
+        "ReviewSubmissionResult": review_mod.ReviewSubmissionResult,
         "RunResult": sleep_mod.RunResult,
         "ScopeError": errors_mod.ScopeError,
         "ScopedFTSIndex": fts_mod.ScopedFTSIndex,
@@ -183,9 +191,16 @@ def test_top_level_exports_identity_and_all() -> None:
         "CheckVerdict",
         "ImportReport",
         "MemoryBlock",
+        "MemoryReviewSession",
         "OutcomeSource",
         "PrunePolicy",
         "ReceiptError",
+        "ReviewBatch",
+        "ReviewBudget",
+        "ReviewFinding",
+        "ReviewItem",
+        "ReviewPolicy",
+        "ReviewSubmissionResult",
         "StoreManifest",
         "UtilityLedger",
         "UtilityStats",

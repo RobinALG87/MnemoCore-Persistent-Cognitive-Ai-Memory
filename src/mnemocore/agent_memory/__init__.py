@@ -63,6 +63,15 @@ from .portable import (
     import_bundle,
     verify_bundle,
 )
+from .review import (
+    MemoryReviewSession,
+    ReviewBatch,
+    ReviewBudget,
+    ReviewFinding,
+    ReviewItem,
+    ReviewPolicy,
+    ReviewSubmissionResult,
+)
 from .store import MemoryStore, MemoryWrite
 from .utility import (
     OutcomeSource,
@@ -96,6 +105,7 @@ __all__ = [
     "MemoryReceipt",
     "MemoryRecord",
     "MemoryRelation",
+    "MemoryReviewSession",
     "MemoryScope",
     "MemorySession",
     "MemoryStatus",
@@ -105,6 +115,12 @@ __all__ = [
     "PrunePolicy",
     "RecallResult",
     "ReceiptError",
+    "ReviewBatch",
+    "ReviewBudget",
+    "ReviewFinding",
+    "ReviewItem",
+    "ReviewPolicy",
+    "ReviewSubmissionResult",
     "ScopeError",
     "StorageError",
     "StoreManifest",

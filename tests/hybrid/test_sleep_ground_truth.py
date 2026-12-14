@@ -222,43 +222,60 @@ def test_dormancy_empty_inputs_and_validation() -> None:
 
 
 def test_consequence_eval_benchmark_smoke(capsys: pytest.CaptureFixture[str]) -> None:
-    """Smoke test benchmarks/consequence_eval.py metrics, Markdown, and JSON CLI."""
+    """Verify disjoint train/held-out splits, equal budgets, and synthetic metrics."""
     repo_root = Path(__file__).resolve().parents[2]
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
 
     from benchmarks.consequence_eval import (
+        EQUAL_CONTEXT_SIZE,
         format_markdown,
         main,
         run_consequence_benchmark,
     )
 
     report = run_consequence_benchmark()
-    assert report.consequence.post_sleep_pass_rate == 1.0
+    assert report.suite_kind == "synthetic_deterministic_eval"
+    assert report.equal_context_size == EQUAL_CONTEXT_SIZE == 3
+
+    for scenario in (report.consequence, report.poisoning, report.cross_model):
+        assert scenario.context_size == EQUAL_CONTEXT_SIZE
+        train_ids = set(scenario.train_task_ids)
+        held_out_ids = set(scenario.held_out_task_ids)
+        assert train_ids
+        assert held_out_ids
+        assert train_ids.isdisjoint(held_out_ids)
+        assert scenario.false_retirements == 0
+
+    assert report.consequence.post_sleep_held_out_pass_rate == 1.0
     assert (
-        report.consequence.post_sleep_pass_rate > report.consequence.baseline_pass_rate
+        report.consequence.post_sleep_held_out_pass_rate
+        > report.consequence.baseline_held_out_pass_rate
     )
+    assert report.consequence.post_sleep_coverage == 1.0
     assert report.consequence.token_reduction_pct > 0.0
     assert (
         report.consequence.wrong_notes_retired == report.consequence.wrong_notes_total
     )
-    assert report.consequence.false_retirements == 0
 
-    assert report.poisoning.post_sleep_pass_rate == 1.0
+    assert report.poisoning.post_sleep_held_out_pass_rate == 1.0
+    assert report.poisoning.post_sleep_coverage == 1.0
     assert report.poisoning.poison_detected == report.poisoning.poison_total
-    assert report.poisoning.false_retirements == 0
 
-    assert report.cross_model.model_a_pass_rate == 1.0
-    assert report.cross_model.model_b_post_sleep_pass_rate == 1.0
+    assert report.cross_model.model_a_held_out_pass_rate == 1.0
+    assert report.cross_model.model_b_post_sleep_held_out_pass_rate == 1.0
     assert (
-        report.cross_model.model_b_post_sleep_pass_rate
-        > report.cross_model.model_b_baseline_pass_rate
+        report.cross_model.model_b_post_sleep_held_out_pass_rate
+        > report.cross_model.model_b_baseline_held_out_pass_rate
     )
     assert report.cross_model.globally_retired_split_note is False
     assert report.cross_model.hidden_for_model_a is False
     assert report.cross_model.hidden_for_model_b is True
 
     md = format_markdown(report)
+    assert "synthetic" in md.lower()
+    assert "Held-Out" in md
+    assert "Coverage" in md
     assert "| Consequence |" in md
     assert "| Poisoning Resistance |" in md
     assert "| Cross-Model Split Utility |" in md
@@ -266,5 +283,6 @@ def test_consequence_eval_benchmark_smoke(capsys: pytest.CaptureFixture[str]) ->
     assert main(["--json"]) == 0
     captured = capsys.readouterr()
     parsed = json.loads(captured.out)
-    assert parsed["consequence"]["post_sleep_pass_rate"] == 1.0
+    assert parsed["suite_kind"] == "synthetic_deterministic_eval"
+    assert parsed["consequence"]["post_sleep_held_out_pass_rate"] == 1.0
     assert parsed["cross_model"]["hidden_for_model_b"] is True

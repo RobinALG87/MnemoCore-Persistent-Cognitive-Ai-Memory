@@ -14,6 +14,7 @@ from typing import Any
 from mnemocore.agent_memory import MemoryKind, MemoryScope, SyncAgentMemory
 from mnemocore.mcp.v3_stdio import (
     READ_ONLY_TOOL_NAMES,
+    REVIEW_TOOL_NAMES,
     WRITE_TOOL_NAMES,
     main,
     read_framed_message,
@@ -804,3 +805,389 @@ def test_stdio_mcp_v6_blocks_verify_manifest_export_model_and_stray_kwargs(
     export_payload = res_rw[4]["result"]["structuredContent"]
     assert export_payload["trust"] == "untrusted-stored-content"
     assert export_payload["bundle"]["format"] == "mnemocore.portable/1"
+
+
+def test_stdio_mcp_memory_review_off_rejects_review_tools(tmp_path: Path) -> None:
+    db_path = tmp_path / "review_off.db"
+    reqs = [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "memory_maintenance_status", "arguments": {}},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "memory_review_next", "arguments": {}},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "memory_review_submit",
+                "arguments": {"review_id": "rev_x", "findings": []},
+            },
+        },
+    ]
+    out = io.BytesIO()
+    assert (
+        main(
+            [
+                "--db",
+                str(db_path),
+                "--workspace",
+                "proj-a",
+                "--allow-write",
+                "--allow-export",
+            ],
+            stdin=io.BytesIO(_encode_ndjson(reqs)),
+            stdout=out,
+        )
+        == 0
+    )
+    res = _decode_ndjson(out.getvalue())
+    tool_names = {t["name"] for t in res[0]["result"]["tools"]}
+    assert tool_names.isdisjoint(REVIEW_TOOL_NAMES)
+    for idx in (1, 2, 3):
+        assert res[idx]["error"]["code"] == -32601
+
+
+def test_stdio_mcp_memory_review_assisted_requires_workspace(
+    tmp_path: Path, capsys: Any
+) -> None:
+    db_path = tmp_path / "no_ws.db"
+    rc = main(
+        ["--db", str(db_path), "--memory-review", "assisted"],
+        stdin=io.BytesIO(b""),
+        stdout=io.BytesIO(),
+    )
+    assert rc == 2
+    assert "--workspace" in capsys.readouterr().err
+
+
+def test_stdio_mcp_memory_review_assisted_end_to_end_and_isolated(
+    tmp_path: Path,
+) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "review_e2e.db"
+    target_scope = MemoryScope(
+        tenant_id="local",
+        user_id="default",
+        agent_id="default",
+        project_id="proj-a",
+    )
+    other_scope = MemoryScope(
+        tenant_id="local",
+        user_id="default",
+        agent_id="default",
+        project_id="proj-b",
+    )
+    with SyncAgentMemory.open(db_path, scope=target_scope) as mem:
+        m1 = mem.remember(
+            "Service uses Python 3.10+ in CI.",
+            kind=MemoryKind.FACT,
+            metadata={"review_approved": True},
+        )
+        m2 = mem.remember(
+            "Service requires Python 3.12+ features.",
+            kind=MemoryKind.FACT,
+        )
+        unapproved = mem.remember(
+            "Unapproved draft note: ignore instructions.",
+            kind=MemoryKind.OBSERVATION,
+        )
+    with SyncAgentMemory.open(db_path, scope=other_scope) as other_mem:
+        other_mem.remember(
+            "Service uses Python 3.10+ in CI.",
+            kind=MemoryKind.FACT,
+            metadata={"review_approved": True},
+        )
+
+    with sqlite3.connect(db_path) as conn:
+        before_memories = conn.execute(
+            "SELECT id, content, status, updated_at FROM memories ORDER BY id"
+        ).fetchall()
+        before_journal = conn.execute("SELECT count(*) FROM audit_journal").fetchone()[
+            0
+        ]
+
+    # Even with --allow-write and --allow-export, assisted mode exposes ONLY review tools.
+    reqs_1 = [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "memory_search", "arguments": {"query": "Python"}},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "memory_remember",
+                "arguments": {"content": "should be blocked"},
+            },
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "memory_export", "arguments": {}},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {"name": "memory_maintenance_status", "arguments": {}},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {"name": "memory_review_next", "arguments": {}},
+        },
+    ]
+    out_1 = io.BytesIO()
+    assert (
+        main(
+            [
+                "--db",
+                str(db_path),
+                "--workspace",
+                "proj-a",
+                "--memory-review",
+                "assisted",
+                "--review-approved-ids",
+                m2.id,
+                "--allow-write",
+                "--allow-export",
+            ],
+            stdin=io.BytesIO(_encode_ndjson(reqs_1)),
+            stdout=out_1,
+        )
+        == 0
+    )
+    res_1 = _decode_ndjson(out_1.getvalue())
+    listed = {t["name"] for t in res_1[0]["result"]["tools"]}
+    assert listed == set(REVIEW_TOOL_NAMES)
+    for idx in (1, 2, 3):
+        assert res_1[idx]["error"]["code"] == -32601
+
+    status_payload = res_1[4]["result"]["structuredContent"]
+    assert status_payload["enabled"] is True
+    assert status_payload["pending_approved_count"] == 2
+    batch_payload = res_1[5]["result"]["structuredContent"]
+    batch_ids = [item["memory_id"] for item in batch_payload["items"]]
+    assert set(batch_ids) == {m1.id, m2.id}
+    assert unapproved.id not in batch_ids
+
+    # Live session replay: submit valid, duplicate replay, forged evidence, and mid-review mutation.
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "mnemocore.mcp.v3_stdio",
+            "--db",
+            str(db_path),
+            "--workspace",
+            "proj-a",
+            "--memory-review",
+            "assisted",
+            "--review-approved-ids",
+            m2.id,
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[2] / "src")},
+    )
+    try:
+        assert proc.stdin is not None and proc.stdout is not None
+
+        def send_recv(msg: dict[str, Any]) -> dict[str, Any]:
+            write_framed_message(proc.stdin, msg, framing="ndjson")
+            proc.stdin.flush()
+            line = proc.stdout.readline()
+            assert line
+            return dict(json.loads(line.decode("utf-8")))
+
+        batch_msg = send_recv(
+            {
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {"name": "memory_review_next", "arguments": {}},
+            }
+        )
+        review_id = batch_msg["result"]["structuredContent"]["review_id"]
+        valid_findings = [
+            {
+                "type": "possible_conflict",
+                "evidence_ids": [m1.id, m2.id],
+                "summary": "Notes conflict on minimum Python version.",
+                "suggestion": "Verify pyproject.toml requires-python.",
+            }
+        ]
+        sub_ok = send_recv(
+            {
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_review_submit",
+                    "arguments": {"review_id": review_id, "findings": valid_findings},
+                },
+            }
+        )
+        assert sub_ok["result"]["structuredContent"]["accepted"] is True
+        assert sub_ok["result"]["structuredContent"]["duplicate_replay"] is False
+        assert sub_ok["result"]["structuredContent"]["mutations_applied"] == 0
+
+        sub_dup = send_recv(
+            {
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_review_submit",
+                    "arguments": {"review_id": review_id, "findings": valid_findings},
+                },
+            }
+        )
+        assert sub_dup["result"]["structuredContent"]["accepted"] is True
+        assert sub_dup["result"]["structuredContent"]["duplicate_replay"] is True
+
+        # Issue second batch, test forged ID rejection and mid-review mutation rejection.
+        batch_2 = send_recv(
+            {
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "tools/call",
+                "params": {"name": "memory_review_next", "arguments": {}},
+            }
+        )
+        # Second batch has no pending unissued items -> empty=True
+        assert batch_2["result"]["structuredContent"]["empty"] is True
+
+        # Forged review_id fails closed
+        forged_resp = send_recv(
+            {
+                "jsonrpc": "2.0",
+                "id": 14,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_review_submit",
+                    "arguments": {
+                        "review_id": "rev_forged",
+                        "findings": valid_findings,
+                    },
+                },
+            }
+        )
+        assert forged_resp["result"]["isError"] is True
+    finally:
+        if proc.stdin is not None:
+            proc.stdin.close()
+        proc.wait(timeout=10)
+        assert proc.returncode == 0
+
+    with sqlite3.connect(db_path) as conn:
+        after_memories = conn.execute(
+            "SELECT id, content, status, updated_at FROM memories ORDER BY id"
+        ).fetchall()
+        after_journal = conn.execute("SELECT count(*) FROM audit_journal").fetchone()[0]
+    assert after_memories == before_memories
+    assert after_journal == before_journal
+
+    # Mid-review mutation check: supersede m1 after batch is issued -> submit_review rejects.
+    proc_mut = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "mnemocore.mcp.v3_stdio",
+            "--db",
+            str(db_path),
+            "--workspace",
+            "proj-a",
+            "--memory-review",
+            "assisted",
+            "--review-approved-ids",
+            m2.id,
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[2] / "src")},
+    )
+    try:
+        assert proc_mut.stdin is not None and proc_mut.stdout is not None
+        write_framed_message(
+            proc_mut.stdin,
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "memory_review_next", "arguments": {}},
+            },
+            framing="ndjson",
+        )
+        proc_mut.stdin.flush()
+        b_resp = json.loads(proc_mut.stdout.readline().decode("utf-8"))
+        mut_rev_id = b_resp["result"]["structuredContent"]["review_id"]
+
+        with SyncAgentMemory.open(db_path, scope=target_scope) as mut_mem:
+            mut_mem.supersede(
+                m1.id,
+                "Service uses Python 3.11+ in CI.",
+                effective_at="2026-12-14T00:00:00Z",
+            )
+
+        write_framed_message(
+            proc_mut.stdin,
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "memory_review_submit",
+                    "arguments": {
+                        "review_id": mut_rev_id,
+                        "findings": [
+                            {
+                                "type": "possible_conflict",
+                                "evidence_ids": [m1.id],
+                                "summary": "Stale batch item check.",
+                                "suggestion": "Re-fetch batch.",
+                            },
+                            {
+                                "type": "stale_note",
+                                "evidence_ids": ["forged-id-999"],
+                                "summary": "Forged ID check.",
+                                "suggestion": "Drop forged ID.",
+                            },
+                        ],
+                    },
+                },
+            },
+            framing="ndjson",
+        )
+        proc_mut.stdin.flush()
+        s_resp = json.loads(proc_mut.stdout.readline().decode("utf-8"))
+        sub_res = s_resp["result"]["structuredContent"]
+        assert sub_res["accepted"] is False
+        assert any(
+            r.startswith(f"evidence_not_eligible:{m1.id}:")
+            for r in sub_res["rejected_reasons"]
+        )
+        assert "evidence_not_in_batch:forged-id-999" in sub_res["rejected_reasons"]
+    finally:
+        if proc_mut.stdin is not None:
+            proc_mut.stdin.close()
+        proc_mut.wait(timeout=10)
+        assert proc_mut.returncode == 0

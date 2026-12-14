@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "mnemocore_review": {
+      "command": "mnemocore-mcp",
+      "args": [
+        "--db",
+        ".mnemocore/memory.db",
+        "--tenant",
+        "local",
+        "--user",
+        "developer",
+        "--agent",
+        "memory-reviewer",
+        "--workspace",
+        "sample-project",
+        "--memory-review",
+        "assisted"
+      ],
+      "env": {}
+    }
+  }
+}

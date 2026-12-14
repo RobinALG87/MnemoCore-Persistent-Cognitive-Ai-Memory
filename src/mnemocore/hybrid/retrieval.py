@@ -662,7 +662,22 @@ class HybridRetriever:
             hdv_w = self._hdv_weight
 
         use_utility = utility_weight > 0.0 and utility_scores is not None
-        fused_results: list[HybridRecallResult] = []
+        validated_utility: dict[str, float] = {}
+        if use_utility and utility_scores is not None:
+            for mid in candidate_ids:
+                raw_u = utility_scores.get(mid, 0.5)
+                if (
+                    isinstance(raw_u, bool)
+                    or not isinstance(raw_u, (int, float))
+                    or not math.isfinite(raw_u)
+                    or not 0.0 <= raw_u <= 1.0
+                ):
+                    raise ValueError(
+                        f"utility score for {mid!r} must be a finite number in [0, 1]"
+                    )
+                validated_utility[mid] = float(raw_u)
+
+        evidence_results: list[HybridRecallResult] = []
         for mid in candidate_ids:
             memory = records_by_id[mid]
             fts_score = fts_scores.get(mid, 0.0)
@@ -708,21 +723,8 @@ class HybridRetriever:
                 acc_count = _extract_access_count(memory, access_counts)
                 fused *= compute_decay_factor(age_days, acc_count, decay)
 
-            if use_utility and utility_scores is not None:
-                raw_u = utility_scores.get(mid, 0.5)
-                if (
-                    isinstance(raw_u, bool)
-                    or not isinstance(raw_u, (int, float))
-                    or not math.isfinite(raw_u)
-                    or not 0.0 <= raw_u <= 1.0
-                ):
-                    raise ValueError(
-                        f"utility score for {mid!r} must be a finite number in [0, 1]"
-                    )
-                fused = fused + utility_weight * (float(raw_u) - 0.5)
-
             fused = max(0.0, min(1.0, fused))
-            fused_results.append(
+            evidence_results.append(
                 HybridRecallResult(
                     memory=memory,
                     lexical_score=combined_lexical,
@@ -731,7 +733,7 @@ class HybridRetriever:
                 )
             )
 
-        fused_results.sort(
+        evidence_results.sort(
             key=lambda result: (
                 -result.score,
                 -result.lexical_score,
@@ -740,11 +742,13 @@ class HybridRetriever:
             )
         )
 
+        # Evaluate abstention strictly on pure retrieval evidence so a high
+        # utility prior can never rescue an insufficient-evidence query.
         top_lexical_evidence = (
-            fused_results[0].lexical_score > 0.0 if fused_results else False
+            evidence_results[0].lexical_score > 0.0 if evidence_results else False
         )
         decision = evaluate_abstention(
-            fused_results,
+            evidence_results,
             self._abstention,
             has_lexical_evidence=top_lexical_evidence,
             query=request.query,
@@ -758,8 +762,37 @@ class HybridRetriever:
                 candidate_count=len(scoped_records),
             )
 
+        if use_utility:
+            final_results = [
+                HybridRecallResult(
+                    memory=result.memory,
+                    lexical_score=result.lexical_score,
+                    hdv_score=result.hdv_score,
+                    score=max(
+                        0.0,
+                        min(
+                            1.0,
+                            result.score
+                            + utility_weight
+                            * (validated_utility[result.memory.id] - 0.5),
+                        ),
+                    ),
+                )
+                for result in evidence_results
+            ]
+            final_results.sort(
+                key=lambda result: (
+                    -result.score,
+                    -result.lexical_score,
+                    -result.hdv_score,
+                    result.memory.id,
+                )
+            )
+        else:
+            final_results = evidence_results
+
         return HybridRetrievalResponse(
-            results=tuple(fused_results[: request.limit]),
+            results=tuple(final_results[: request.limit]),
             abstained=False,
             abstention=decision,
             fts_backend=fts_backend,

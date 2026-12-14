@@ -271,3 +271,68 @@ def test_rank_space_rrf_strategy_boosts_tilt_arms_without_collapse() -> None:
         retriever.retrieve(req, records, strategy_boosts={"lexical": "extreme"})
     with pytest.raises(ValueError, match="utility_weight"):
         retriever.retrieve(req, records, utility_weight=-0.1)
+
+
+@pytest.mark.parametrize(
+    ("query", "content"),
+    [
+        (
+            "Projekt Orion datum lansering Sverige Norge",
+            "Projekt Orion har en ny logotyp",
+        ),
+        (
+            "Project Orion release date Europe Nordics",
+            "Projekt Orion har en ny logotyp",
+        ),
+    ],
+)
+def test_utility_boost_cannot_rescue_abstained_insufficient_evidence_query(
+    query: str,
+    content: str,
+) -> None:
+    scope = _scope()
+    record = _record("orion-logo", content, scope=scope)
+    req = RetrievalRequest(scope=scope, query=query, limit=5)
+    retriever = HybridRetriever(fusion_mode="convex")
+
+    # Without utility, pure evidence abstains.
+    baseline = retriever.retrieve_with_abstention(req, [record])
+    assert baseline.abstained is True
+    assert baseline.results == ()
+
+    # Even a strong utility boost (0.9 with weight 0.2) must NOT turn an
+    # abstained insufficient-evidence query into an accepted hit.
+    boosted = retriever.retrieve_with_abstention(
+        req,
+        [record],
+        utility_scores={"orion-logo": 0.9},
+        utility_weight=0.2,
+    )
+    assert boosted.abstained is True
+    assert boosted.results == ()
+    assert boosted.abstention == baseline.abstention
+
+
+def test_utility_reranks_normally_when_pure_evidence_is_sufficient() -> None:
+    scope = _scope()
+    records = [
+        _record("stale", "Project Orion release date Europe Nordics is March 2025"),
+        _record("verified", "Project Orion release date Europe Nordics is June 2026"),
+    ]
+    req = RetrievalRequest(
+        scope=scope, query="Project Orion release date Europe Nordics", limit=5
+    )
+    retriever = HybridRetriever(fusion_mode="convex")
+
+    baseline = retriever.retrieve_with_abstention(req, records)
+    assert baseline.abstained is False
+
+    reranked = retriever.retrieve_with_abstention(
+        req,
+        records,
+        utility_scores={"stale": 0.1, "verified": 0.95},
+        utility_weight=0.25,
+    )
+    assert reranked.abstained is False
+    assert [hit.memory.id for hit in reranked.results] == ["verified", "stale"]
+    assert reranked.results[0].score > reranked.results[1].score

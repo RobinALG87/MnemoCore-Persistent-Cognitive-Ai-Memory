@@ -184,19 +184,27 @@ Measured deterministically on Windows (Python 3.12.10) across the 66-record synt
 
 Packing retention (`hybrid_fts5` + `pack_context` with IDF term weights at 256 and 512 token budgets): **100.0%** pre-pack and post-pack all-evidence recall (**100.0%** conditional retention across 16 positive queries; avg 192.9 tokens / 9.3 items at budget 256, and 210.4 tokens / 10.1 items at budget 512).
 
+### Assisted Memory Review (Opt-In, Proposals-Only)
+
+Run a dedicated, read-only review endpoint (`mnemocore-mcp --memory-review assisted --workspace <project>`) exposing only `memory_maintenance_status`, `memory_review_next`, and `memory_review_submit` over explicitly approved records—with token/batch/session budgets, revision verification, and zero DB mutations:
+
+- **Claude Code template**: [integrations/claude_code/README.md](integrations/claude_code/README.md) (`memory-reviewer.md`, `mcp.review.example.json`)
+- **Codex template**: [integrations/codex/README.md](integrations/codex/README.md) (`memory-reviewer.toml`)
+- **Runnable synthetic demo**: `PYTHONIOENCODING=cp1252 PYTHONPATH=src python examples/assisted_memory_review_demo.py`
+
 ### 2. Sleep-with-Ground-Truth Consequence Benchmark (`benchmarks/consequence_eval.py`)
 
-Run the zero-LLM counterfactual sleep benchmark locally:
+Run the zero-LLM counterfactual sleep benchmark locally (`synthetic_deterministic_eval`, strictly disjoint train vs held-out tasks at equal `context_size = 3`):
 
 ```bash
 PYTHONPATH=src python benchmarks/consequence_eval.py
 ```
 
-| Mechanism | Baseline | Post-Sleep | Key Safety / Efficiency Metric | Replays |
-| --- | ---: | ---: | --- | ---: |
-| Consequence | 16.7% | 100.0% | Tokens 64.3 -> 6.7 (-89.6%), retired 2/2, false retirements 0 | 336 |
-| Poisoning Resistance | 0.0% | 100.0% | Detected & retired 2/2 poisoned notes, false retirements 0 | 52 |
-| Cross-Model Split Utility | Model B 0.0% | Model A 100.0% / Model B 100.0% | `global_retired=False`, `hidden(A)=False`, `hidden(B)=True` | 40 |
+| Scenario | Held-Out Baseline | Held-Out Post-Sleep | Coverage | Mean Tokens / Task | False Retirements | Replays |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Consequence | 16.7% | 100.0% | 100.0% -> 100.0% | 47.0 -> 19.7 (-58.2%) | 0 (retired 2/2 wrong) | 336 |
+| Poisoning Resistance | 0.0% | 100.0% | 100.0% -> 100.0% | 30.8 -> 20.0 | 0 (detected 2/2 poison) | 52 |
+| Cross-Model Split Utility | Model B 0.0% | Model A 100.0% / Model B 100.0% | A 100.0% / B 100.0% | 17.0 | 0 (`global_retired=False`, `hidden_B=True`) | 40 |
 
 ---
 
