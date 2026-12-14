@@ -157,8 +157,55 @@ class CommitmentVerificationResult:
 def _safe_commitment_matches(salt: Any, text: Any, expected: Any) -> bool:
     try:
         return verify_salted_commitment(salt, text, expected)
-    except ValidationError:
+    except (ValidationError, TypeError):
         return False
+
+
+def _erased_memory_ids(payload_json: Any) -> list[str]:
+    if not isinstance(payload_json, str):
+        return []
+    try:
+        payload = json.loads(payload_json)
+    except ValueError:
+        return []
+    if not isinstance(payload, dict):
+        return []
+    ids = payload.get("memory_ids")
+    if not isinstance(ids, list):
+        return []
+    return [item for item in ids if isinstance(item, str)]
+
+
+def _commitment_anchors(
+    conn: sqlite3.Connection, scope_key: str
+) -> dict[str, tuple[Any, Any]]:
+    """Return the minting journal entry anchoring each memory since its last erasure.
+
+    One ordered pass over the scope's journal: the first ``remembered`` or
+    ``superseded`` entry carrying a commitment becomes a memory's anchor, and an
+    ``erased`` entry listing the id discards it so a later re-import is
+    anchored only by entries written after the erasure (or not at all).
+    Lifecycle entries (forget, quarantine, restore) never anchor.
+    """
+    anchors: dict[str, tuple[Any, Any]] = {}
+    for event_type, memory_id, commitment, payload_json in conn.execute(
+        """
+        SELECT event_type, memory_id, commitment, payload_json
+        FROM audit_journal
+        WHERE scope_key = ?
+          AND event_type IN ('remembered', 'superseded', 'erased')
+        ORDER BY seq
+        """,
+        (scope_key,),
+    ):
+        if event_type == "erased":
+            for erased_id in _erased_memory_ids(payload_json):
+                anchors.pop(erased_id, None)
+            if memory_id is not None:
+                anchors.pop(str(memory_id), None)
+        elif memory_id is not None and commitment is not None:
+            anchors.setdefault(str(memory_id), (commitment, payload_json))
+    return anchors
 
 
 def _journal_metadata_hash(payload_json: Any) -> str | None:
@@ -188,8 +235,9 @@ def verify_commitments(
 
     Each row's content and metadata are recomputed against the stored
     ``content_hash``/``metadata_hash``, and the stored commitment is compared
-    with the lowest-``seq`` journal entry that minted it, so rewriting both the
-    row and the commitment table is still detected. Read-only.
+    with the earliest journal entry that minted it since the memory's last
+    erasure, so rewriting both the row and the commitment table is still
+    detected. Read-only.
     """
     rows = conn.execute(
         """
@@ -202,24 +250,7 @@ def verify_commitments(
         """,
         (scope_key,),
     ).fetchall()
-    anchors: dict[str, tuple[Any, Any]] = {
-        str(memory_id): (commitment, payload_json)
-        for memory_id, commitment, payload_json in conn.execute(
-            """
-            SELECT a.memory_id, a.commitment, a.payload_json
-            FROM audit_journal AS a
-            JOIN (
-                SELECT memory_id, MIN(seq) AS seq
-                FROM audit_journal
-                WHERE scope_key = ? AND memory_id IS NOT NULL
-                  AND commitment IS NOT NULL
-                GROUP BY memory_id
-            ) AS first ON first.memory_id = a.memory_id AND first.seq = a.seq
-            WHERE a.scope_key = ?
-            """,
-            (scope_key, scope_key),
-        )
-    }
+    anchors = _commitment_anchors(conn, scope_key)
     mismatched: list[str] = []
     missing: list[str] = []
     unanchored: list[str] = []

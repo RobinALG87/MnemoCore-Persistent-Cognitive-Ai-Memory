@@ -135,6 +135,67 @@ def test_bundle_imported_memories_are_unanchored_not_invalid(tmp_path: Path) -> 
     assert set(result.unanchored_ids) == {r1.id, r2.id}
 
 
+def test_erase_then_reimport_is_valid_and_unanchored(tmp_path: Path) -> None:
+    db = tmp_path / "m.db"
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        first = memory.remember("Alpha secret fact.", metadata={"k": "v"})
+        second = memory.remember("Beta fact.")
+        assert memory.verify_commitments().valid is True
+        bundle = memory.export_bundle()
+        memory.erase([first.id])
+        memory.import_bundle(bundle)
+        result = memory.verify_commitments()
+    assert result.valid is True
+    assert result.mismatched_ids == ()
+    assert first.id in result.unanchored_ids
+    assert second.id not in result.unanchored_ids
+
+
+def test_lifecycle_entries_do_not_anchor_bundle_imported_memory(
+    tmp_path: Path,
+) -> None:
+    src_path = tmp_path / "src.db"
+    dst_path = tmp_path / "dst.db"
+    with SyncAgentMemory.open(src_path, scope=SCOPE) as src:
+        rec = src.remember("Checklists help code reviews.")
+        bundle = src.export_bundle()
+    with SyncAgentMemory.open(dst_path, scope=SCOPE) as dst:
+        dst.import_bundle(bundle)
+        dst.quarantine(rec.id, reason="suspicious")
+        dst.restore(rec.id, reason="reviewed")
+        result = dst.verify_commitments()
+    assert result.valid is True
+    assert result.unanchored_ids == (rec.id,)
+
+
+def test_journal_metadata_hash_anchor_catches_recomputed_metadata(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "m.db"
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        rec = memory.remember("Untrusted claim.")
+    with closing(sqlite3.connect(db)) as conn:
+        raw = conn.execute(
+            "SELECT metadata_json FROM memories WHERE id=?", (rec.id,)
+        ).fetchone()[0]
+        meta = json.loads(raw)
+        meta["provenance"] = {"source_trust": "user_direct", "attested": True}
+        forged = json.dumps(meta, sort_keys=True)
+        salt = conn.execute(
+            "SELECT content_salt FROM memory_commitments WHERE memory_id=?",
+            (rec.id,),
+        ).fetchone()[0]
+        conn.execute("UPDATE memories SET metadata_json=? WHERE id=?", (forged, rec.id))
+        conn.execute(
+            "UPDATE memory_commitments SET metadata_hash=? WHERE memory_id=?",
+            (salted_commitment(salt, forged), rec.id),
+        )
+        conn.commit()
+    result = _verify(db)
+    assert result.valid is False
+    assert result.mismatched_ids == (rec.id,)
+
+
 def test_v2_migrated_memories_are_unanchored_not_invalid(tmp_path: Path) -> None:
     db = tmp_path / "v2.db"
     scope = _create_v2_database(db)

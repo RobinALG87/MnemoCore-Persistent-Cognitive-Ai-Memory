@@ -56,7 +56,9 @@ by mode, and `verify_chain()` reports which mode it ran in via the result's
 - `verify_commitments()` (store, `AgentMemory`, `SyncAgentMemory`, and
   `mnemocore-v3 verify`) recomputes every memory's salted `content_hash` and
   `metadata_hash` from the stored salt and row, and compares the commitment with
-  the lowest-`seq` journal entry that minted it. Edits to `memories.content` or
+  the earliest journal entry that minted it since the memory's last erasure
+  (only `remembered`/`superseded` entries anchor; forget, quarantine and
+  restore entries never do, and an `erased` entry resets the anchor). Edits to `memories.content` or
   `memories.metadata_json` (including `provenance.source_trust` / `attested`)
   are reported in `mismatched_ids`; memories without a commitment row are
   reported in `missing_ids`.
