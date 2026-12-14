@@ -45,7 +45,6 @@ MAX_CLUSTER_MEMBERS = 8
 MAX_MEMBER_TEXT_CHARS = 400
 MAX_PROPOSAL_TEXT_CHARS = 600
 MAX_OUTPUT_TOKENS_PER_CLUSTER = 160
-PROMPT_OVERHEAD_TOKENS = 140
 CHARS_PER_TOKEN = 4
 SCHEMA_VERSION = 1
 
@@ -449,10 +448,24 @@ def plan_dream(
     scope_key = _validate_records(records)
     threshold = float(similarity_threshold)
 
-    # 1. Keep only retrievable records, exact-duplicate collapse per kind.
+    # 1. Keep the latest revision per id BEFORE eligibility, so a newer
+    # quarantined/forgotten revision suppresses an older active copy (same rule
+    # as hybrid.retrieval). Ties on updated_at keep the later input position.
+    latest_by_id: dict[str, MemoryRecord] = {}
+    for record in records:
+        previous_revision = latest_by_id.get(record.id)
+        if (
+            previous_revision is None
+            or record.updated_at >= previous_revision.updated_at
+        ):
+            latest_by_id[record.id] = record
+
+    # 2. Keep only retrievable records, exact-duplicate collapse per kind. The
+    # survivor is the newest copy, tie-broken by the smallest id so the plan
+    # does not depend on input order.
     latest_by_content: dict[str, MemoryRecord] = {}
     skipped_duplicates = 0
-    for record in records:
+    for record in latest_by_id.values():
         if not is_retrievable(record, historical=include_superseded):
             continue
         key = _content_key(record)
@@ -461,12 +474,14 @@ def plan_dream(
             latest_by_content[key] = record
             continue
         skipped_duplicates += 1
-        if record.updated_at > previous.updated_at:
+        if record.updated_at > previous.updated_at or (
+            record.updated_at == previous.updated_at and record.id < previous.id
+        ):
             latest_by_content[key] = record
 
     ordered = sorted(latest_by_content.values(), key=lambda item: item.id)
 
-    # 2. Greedy clustering per kind with a *conjunctive* similarity: both the
+    # 3. Greedy clustering per kind with a *conjunctive* similarity: both the
     # BinaryHDV cosine proxy and the content-token Jaccard must clear the
     # threshold. HDV alone is too coarse on short notes (``stage 0`` and
     # ``stage 1`` score high), Jaccard alone misses reordering; requiring both
@@ -494,7 +509,7 @@ def plan_dream(
             clusters.append([record])
             cluster_keys.append((vector, tokens))
 
-    # 3. Route conflicts out, keep genuinely consolidatable clusters.
+    # 4. Route conflicts out, keep genuinely consolidatable clusters.
     consolidated: list[tuple[str, MemoryKind, tuple[MemoryRecord, ...]]] = []
     conflicts: list[DreamConflict] = []
     for index, members in enumerate(clusters):
@@ -514,26 +529,28 @@ def plan_dream(
             continue
         consolidated.append((cluster_id, members[0].kind, tuple(members)))
 
-    # 4. Bound the plan: biggest clusters first, stable tie-break by id.
+    # 5. Bound the plan: biggest clusters first, stable tie-break by id.
     consolidated.sort(key=lambda item: (-len(item[2]), item[2][0].id))
     consolidated = consolidated[:max_clusters]
 
     planned: list[DreamCluster] = []
     estimated_input = 0
     for cluster_id, kind, cluster_members in consolidated:
-        planned.append(
-            DreamCluster(
-                cluster_id=cluster_id,
-                kind=kind,
-                members=tuple(
-                    (record.id, _normalize_text(record.content))
-                    for record in cluster_members
-                ),
-            )
+        cluster = DreamCluster(
+            cluster_id=cluster_id,
+            kind=kind,
+            members=tuple(
+                (record.id, _normalize_text(record.content))
+                for record in cluster_members
+            ),
         )
-        estimated_input += (
-            estimate_dream_tokens(" ".join(record.content for record in members))
-            + PROMPT_OVERHEAD_TOKENS
+        planned.append(cluster)
+        # Estimate from the exact prompt run_dream will send, so the plan's
+        # projection and the ledger's accounting use the same arithmetic.
+        estimated_input += estimate_dream_tokens(
+            render_cluster_prompt(
+                cluster, max_output_tokens=max_output_tokens_per_cluster
+            )
         )
 
     estimated_output = len(planned) * max_output_tokens_per_cluster

@@ -465,3 +465,59 @@ def test_cli_dream_plans_offline_without_writing(tmp_path: Path) -> None:
     assert "estimated_usd" in payload
     with SyncAgentMemory.open(db_path, scope=scope) as memory:
         assert len(memory.list(limit=100)) == before
+
+
+def test_plan_estimate_matches_run_accounting_and_ignores_singletons() -> None:
+    pad = " retry budget window" * 20
+    pair = [
+        _record("p1", "Deploys go through the staging cluster" + pad),
+        _record("p2", "Deploys go via the staging cluster" + pad),
+    ]
+    alone = plan_dream(pair)
+    # A trailing singleton cluster must not leak into the paired cluster's cost
+    # (regression: the estimate read a stale loop variable).
+    with_singleton = plan_dream(pair + [_record("zz", "unrelated short note")])
+
+    expected = sum(
+        estimate_dream_tokens(render_cluster_prompt(cluster))
+        for cluster in alone.clusters
+    )
+    assert len(alone.clusters) == 1
+    assert alone.estimated_input_tokens == expected
+    assert with_singleton.estimated_input_tokens == expected
+
+
+def test_plan_dream_newer_revision_suppresses_older_active_copy() -> None:
+    later = _NOW.replace(hour=1)
+    older_active = _record("r1", "Deploys go through the staging cluster")
+    newer_quarantined = MemoryRecord(
+        id="r1",
+        scope=_scope(),
+        kind=MemoryKind.FACT,
+        content="Deploys go through the staging cluster",
+        status=MemoryStatus.QUARANTINED,
+        observed_at=later,
+        created_at=_NOW,
+        updated_at=later,
+    )
+    sibling = _record("r2", "Deploys go via the staging cluster")
+
+    plan = plan_dream([older_active, sibling, newer_quarantined])
+
+    assert plan.clusters == ()
+    assert plan.conflicts == ()
+
+
+def test_plan_dream_is_independent_of_input_order() -> None:
+    records = [
+        _record("d1", "Primary database region is eu-central-1"),
+        _record("d2", "Primary database region is eu-central-1"),
+        _record("d3", "Primary database region is eu-central-1 today"),
+        _record("d4", "The cache uses allkeys-lru eviction"),
+    ]
+
+    forward = plan_dream(records)
+    backward = plan_dream(list(reversed(records)))
+
+    assert forward == backward
+    assert forward.skipped_exact_duplicates == 1
