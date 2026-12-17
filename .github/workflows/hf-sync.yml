@@ -201,7 +201,7 @@ jobs:
         shell: python
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          PYTHONPATH: src
+          PYTHONPATH: ".:src"
         run: |
           import json
           import os
