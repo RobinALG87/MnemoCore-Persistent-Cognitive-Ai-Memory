@@ -10,14 +10,16 @@ Usage:
     # 2. Run this file:
     PYTHONPATH=src python examples/ollama_embedder.py
 
-The same shape works for any OpenAI-compatible ``/v1/embeddings``
-endpoint: point ``base_url`` at it and pass an ``api_key`` if needed.
+To adapt this for an OpenAI-compatible ``/v1/embeddings`` endpoint,
+change the request path and payload shape, and add an
+``Authorization: Bearer <api_key>`` header if the endpoint needs one.
 """
 
 from __future__ import annotations
 
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
@@ -40,6 +42,8 @@ class OllamaEmbedder:
             raise ValueError("model must be a non-empty string")
         if timeout <= 0:
             raise ValueError("timeout must be positive")
+        if urllib.parse.urlparse(base_url).scheme not in {"http", "https"}:
+            raise ValueError("base_url must use http or https")
         self._model = model.strip()
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
