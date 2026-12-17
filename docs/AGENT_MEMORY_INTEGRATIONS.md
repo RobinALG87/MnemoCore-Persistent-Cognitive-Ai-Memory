@@ -1,6 +1,6 @@
-# MnemoCore v7.0.0 Integrations Guide
+# MnemoCore v7.0 Integrations Guide
 
-MnemoCore integrates cleanly with coding agents and web services through a **zero-daemon stdio MCP server** (`mnemocore-mcp`), project-scoped **Claude Code** and **OpenAI Codex** templates, and an optional **scoped FastAPI** HTTP layer (`mnemocore[server]`).
+MnemoCore integrates cleanly with coding agents and web services through a **zero-daemon stdio MCP server** (`mnemocore-mcp`), project-scoped **Claude Code**, **OpenAI Codex**, **Cursor**, and **Windsurf** configurations, and an optional **scoped FastAPI** HTTP layer (`mnemocore[server]`).
 
 ---
 
@@ -86,7 +86,41 @@ PYTHONPATH=src python examples/assisted_memory_review_demo.py
 
 ---
 
-## 4. Optional FastAPI HTTP Surface (`mnemocore[server]`)
+## 4. Cursor & Windsurf Integration
+
+Both **Cursor** (`.cursor/mcp.json` in your project root or `~/.cursor/mcp.json`) and **Windsurf** (`~/.codeium/windsurf/mcp_config.json`) support stdio MCP servers directly.
+
+### Read-Only Default (Recommended Starting Point)
+
+Using `uvx` (no global install needed) or a local `mnemocore-mcp` binary:
+
+```json
+{
+  "mcpServers": {
+    "mnemocore": {
+      "command": "uvx",
+      "args": [
+        "--from", "mnemocore", "mnemocore-mcp",
+        "--db", "./.mnemocore/memory.db",
+        "--tenant", "local",
+        "--user", "default",
+        "--agent", "cursor",
+        "--workspace", "my-project"
+      ]
+    }
+  }
+}
+```
+
+If you already installed `mnemocore` into your environment, replace `"command": "uvx"` and the first two args with `"command": "mnemocore-mcp"`.
+
+- **Read-only by default:** Without `--allow-write`, the agent can search, inspect history, and verify commitments, but cannot mutate or delete stored memories.
+- **Opt-in writes:** Append `"--allow-write", "--admission", "strict"` to `args` only when you want the agent to persist new memories with pre-write secret/noise filtering and deduplication enabled.
+- **For Windsurf:** Use the same `mcpServers` block in `~/.codeium/windsurf/mcp_config.json` (and set `--agent` to `"windsurf"` if you want separate agent-scoped records).
+
+---
+
+## 5. Optional FastAPI HTTP Surface (`mnemocore[server]`)
 
 For deployments that need a scoped HTTP API rather than local stdio MCP, install `pip install "mnemocore[server]"` and wire `create_v3_app` with an explicit `ScopeAuthorizer`:
 

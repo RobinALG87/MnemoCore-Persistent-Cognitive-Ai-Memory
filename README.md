@@ -45,6 +45,8 @@ Optional extras: `mnemocore[semantic]` (local ONNX embeddings), `mnemocore[serve
 
 ## Quickstart
 
+### Python (zero runtime dependencies)
+
 ```python
 from mnemocore import MemoryScope, SyncAgentMemory
 
@@ -54,7 +56,31 @@ with SyncAgentMemory.open("demo.db", scope=MemoryScope(user_id="dev", agent_id="
     print(hits[0].memory.content)
 ```
 
-Provenance, quarantine and prompt-cache-stable context:
+### MCP Client (Claude Code, Codex, Cursor, Windsurf)
+
+Read-only by default — pass `--allow-write --admission strict` only when you want the agent to persist new memories:
+
+```json
+{
+  "mcpServers": {
+    "mnemocore": {
+      "command": "uvx",
+      "args": [
+        "--from", "mnemocore", "mnemocore-mcp",
+        "--db", "./memory.db",
+        "--tenant", "local",
+        "--user", "default",
+        "--agent", "default"
+      ]
+    }
+  }
+}
+```
+
+Or from the shell: `mnemocore-v3 --db ./memory.db remember "Use WAL mode for SQLite."` and `mnemocore-v3 --db ./memory.db recall "SQLite journal mode"`. `mnemocore-v3` and `mnemocore-mcp` share the same scope defaults, so both operate on the same memories. See [docs/CLI.md](docs/CLI.md) and [docs/AGENT_MEMORY_INTEGRATIONS.md](docs/AGENT_MEMORY_INTEGRATIONS.md) for Claude Code, Codex, Cursor, and Windsurf configs.
+
+<details>
+<summary><strong>Advanced example: provenance, monotonic taint, quarantine &amp; prompt-cache-stable context</strong></summary>
 
 ```python
 from mnemocore import (
@@ -105,24 +131,11 @@ with SyncAgentMemory.open("./memory.db", scope=scope) as memory:
     )
 ```
 
-Use it from an MCP client (read-only unless you pass `--allow-write`):
-
-```json
-{
-  "mcpServers": {
-    "mnemocore": {
-      "command": "mnemocore-mcp",
-      "args": ["--db", "./memory.db", "--tenant", "local", "--user", "default", "--agent", "default"]
-    }
-  }
-}
-```
-
-Or from the shell: `mnemocore-v3 --db ./memory.db remember "Use WAL mode for SQLite."` and `mnemocore-v3 --db ./memory.db recall "SQLite journal mode"`. `mnemocore-v3` and `mnemocore-mcp` share the same scope defaults, so both operate on the same memories. See [docs/CLI.md](docs/CLI.md) and [integrations/README.md](integrations/README.md).
+</details>
 
 ## Status
 
-MnemoCore is a beta (see [docs/BETA_POLICY.md](docs/BETA_POLICY.md)): no production-readiness claim, no compatibility guarantee between beta releases, and you should keep backups.
+MnemoCore `7.0.x` is classified as **Production/Stable** on PyPI for its stable surface and SQLite schema v3. Always keep backups of your SQLite store before upgrades; experimental modules under `mnemocore.experimental` are excluded from semantic-version guarantees (see [docs/BETA_POLICY.md](docs/BETA_POLICY.md) for historical beta caveats).
 
 - **Released version:** 7.0.2 on PyPI. What comes next (end-to-end QA benchmarks, a Linux baseline, smaller source files): [docs/ROADMAP.md](docs/ROADMAP.md).
 - **Stable surface:** the 117 names exported from `mnemocore`, the CLI, the MCP server and the REST layer.
@@ -154,18 +167,18 @@ Reproduce with `PYTHONPATH=src python benchmarks/retrieval_eval.py`. Scores near
 - [Bounded dreamer](docs/DREAM.md) · [Guided onboarding](docs/ONBOARDING.md)
 - [Integrations](integrations/README.md) and [framework adapters](docs/AGENT_MEMORY_INTEGRATIONS.md). Live adapters ship in `src/mnemocore/integrations/` and `mnemocore.mcp`; the top-level `integrations/` directory holds client templates only.
 - Optional REST API: `pip install "mnemocore[server]"`, then `mnemocore.api.create_v3_app(sqlite_path, scope_authorizer=...)`.
-- Registry manifests: [server.json](server.json) (official MCP Registry, `io.github.robinalg87/mnemocore-mcp`), [smithery.yaml](smithery.yaml), [glama.json](glama.json)
-- [Roadmap](docs/ROADMAP.md) · [Status snapshot](docs/status/2026-12-15-v6.2.0-status.md) · [Changelog](CHANGELOG.md) · [Archived pre-v3 notes](docs/archive/README.md)
+- Registry manifests: [server.json](server.json) (official MCP Registry, `io.github.RobinALG87/mnemocore-mcp`), [smithery.yaml](smithery.yaml), [glama.json](glama.json)
+- [Roadmap](docs/ROADMAP.md) · [Changelog](CHANGELOG.md) · [Historical v6.2.0 status snapshot](docs/status/2026-12-15-v6.2.0-status.md) · [Archived pre-v3 notes](docs/archive/README.md)
 - [Full-system review, 2026-12-15](docs/reviews/2026-12-15-full-system-review.md): what was audited, every finding with its evidence, what was fixed and what was deliberately left as documented behaviour — 40 findings in pass 1 (§1-§12) plus 20 in the follow-up pass over the fixed state (§13)
 - [Security policy](SECURITY.md) · [Beta policy](docs/BETA_POLICY.md) · [Contributing](CONTRIBUTING.md)
 
 ## Related Tools
 
 - **[agent-evidence](https://github.com/RobinALG87/agent-evidence)** — Deterministic, zero-dependency trace verification, claim grounding, and fail-closed release gate for AI agents (CLI, Python, MCP, GitHub Action, in-toto DSSE). Pairs naturally with MnemoCore for end-to-end auditable agent workflows.
+- **[agent-firewall](https://github.com/RobinALG87/agent-firewall)** — Deterministic, zero-dependency stdio MCP security proxy with tool pinning, durable taint tracking, and secret scrubbing.
 
 ## License
 
 MIT, see [LICENSE](LICENSE).
 
 <!-- mcp-name: io.github.RobinALG87/mnemocore-mcp -->
-- **[agent-firewall](https://github.com/RobinALG87/agent-firewall)** — Deterministic, zero-dependency stdio MCP security proxy with tool pinning, durable taint tracking, and secret scrubbing.

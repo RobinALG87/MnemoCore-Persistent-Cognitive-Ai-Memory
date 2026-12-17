@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-This repository is currently in beta. Security fixes land on `main` and ship in the next release.
+Security fixes land on `main` and ship in the next patch release.
 
 | Version | Supported |
 | --- | --- |
