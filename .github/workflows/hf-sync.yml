@@ -368,9 +368,8 @@ jobs:
           api = HfApi(token=token)
           title = "Local-First Zero-Dependency AI Agent Stack"
           description = (
-              "Zero-dependency, auditable, local-first Python & MCP building blocks for AI agents: "
-              "MnemoCore (bitemporal SQLite memory), agent-evidence (trace verification & claim grounding), "
-              "agent-firewall (stdio MCP security proxy), live playgrounds, and security evals."
+              "Zero-dependency, local-first Python & MCP building blocks for AI agents: "
+              "MnemoCore, agent-evidence, agent-firewall, demos & evals."
           )
           collection = api.create_collection(
               title=title,
