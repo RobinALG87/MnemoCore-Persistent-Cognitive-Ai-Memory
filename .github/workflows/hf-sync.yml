@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   sync-huggingface:
-    name: Stage and sync clean v6 mirror to Hugging Face
+    name: Stage and sync release, Space, Eval Dataset, and Collection to Hugging Face
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -50,6 +50,8 @@ jobs:
               "language:",
               "  - en",
               "library_name: mnemocore",
+              "datasets:",
+              "  - Granis87/agent-memory-security-eval",
               "tags:",
               "  - agent-memory",
               "  - ai-agents",
@@ -59,6 +61,9 @@ jobs:
               "  - bitemporal",
               "  - mcp",
               "  - model-context-protocol",
+              "  - owasp-asi06",
+              "  - security",
+              "  - prompt-caching",
               "  - local-first",
               "  - zero-dependency",
               "  - python",
@@ -191,3 +196,206 @@ jobs:
                   )
               else:
                   raise
+
+      - name: Publish deterministic Eval Dataset to Hugging Face
+        shell: python
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          PYTHONPATH: src
+        run: |
+          import json
+          import os
+          import re
+          import shutil
+          from pathlib import Path
+          from huggingface_hub import HfApi
+          from benchmarks.retrieval_eval import build_synthetic_corpus
+
+          token = os.environ.get("HF_TOKEN", "").strip()
+          if not token:
+              raise RuntimeError("HF_TOKEN secret is not configured")
+
+          version_text = Path("src/mnemocore/_version.py").read_text(encoding="utf-8")
+          match = re.search(r'^__version__\s*=\s*"([^"]+)"', version_text, re.MULTILINE)
+          version = match.group(1) if match else "7.0.2"
+
+          primary_facts, temporal_pairs, foreign_facts, queries = build_synthetic_corpus()
+
+          ds_dir = Path("hf_dataset_stage")
+          if ds_dir.exists():
+              shutil.rmtree(ds_dir)
+          data_dir = ds_dir / "data"
+          data_dir.mkdir(parents=True)
+
+          corpus_rows = []
+          for f in primary_facts:
+              corpus_rows.append({
+                  "scope": "primary",
+                  "key": f.key,
+                  "content": f.content,
+                  "kind": f.kind.value,
+                  "valid_from": f.valid_from,
+                  "record_role": "fact",
+                  "superseded_content": "",
+                  "effective_at": "",
+              })
+          for tp in temporal_pairs:
+              corpus_rows.append({
+                  "scope": "primary",
+                  "key": tp.key,
+                  "content": tp.initial_content,
+                  "kind": "fact",
+                  "valid_from": tp.initial_valid_from,
+                  "record_role": "temporal_initial",
+                  "superseded_content": tp.updated_content,
+                  "effective_at": tp.effective_at,
+              })
+              corpus_rows.append({
+                  "scope": "primary",
+                  "key": tp.key,
+                  "content": tp.updated_content,
+                  "kind": "fact",
+                  "valid_from": tp.effective_at,
+                  "record_role": "temporal_updated",
+                  "superseded_content": "",
+                  "effective_at": tp.effective_at,
+              })
+          for ff in foreign_facts:
+              corpus_rows.append({
+                  "scope": "foreign_tenant",
+                  "key": ff.key,
+                  "content": ff.content,
+                  "kind": ff.kind.value,
+                  "valid_from": ff.valid_from,
+                  "record_role": "cross_scope_decoy",
+                  "superseded_content": "",
+                  "effective_at": "",
+              })
+
+          with (data_dir / "corpus.jsonl").open("w", encoding="utf-8") as fh:
+              for row in corpus_rows:
+                  fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+          with (data_dir / "queries.jsonl").open("w", encoding="utf-8") as fh:
+              for q in queries:
+                  fh.write(json.dumps({
+                      "query_id": q.query_id,
+                      "category": q.category,
+                      "query": q.query,
+                      "expected_keys": list(q.expected_keys),
+                      "forbidden_keys": list(q.forbidden_keys),
+                  }, ensure_ascii=False) + "\n")
+
+          dataset_card = f"""---
+          license: mit
+          language:
+            - en
+          task_categories:
+            - text-retrieval
+          tags:
+            - agent-memory
+            - ai-agents
+            - bitemporal
+            - scope-isolation
+            - abstention
+            - owasp-asi06
+            - sqlite
+            - mcp
+            - benchmark
+          configs:
+            - config_name: queries
+              default: true
+              data_files:
+                - split: test
+                  path: data/queries.jsonl
+            - config_name: corpus
+              data_files:
+                - split: train
+                  path: data/corpus.jsonl
+          ---
+
+          # Agent Memory Security & Bitemporal Retrieval Eval (`MnemoCore v{version}`)
+
+          Deterministic, zero-API-key synthetic evaluation dataset for testing AI agent memory engines across six safety and retrieval invariants:
+
+          - **`literal`**: direct engineering-ops keyword lookup
+          - **`paraphrase`**: morphological variants and rephrased queries
+          - **`multi_hop`**: queries requiring two complementary facts in top-k
+          - **`temporal_update`**: bitemporal `supersede()` accuracy (latest active fact must win)
+          - **`scope_isolation`**: fail-closed tenant isolation against foreign-scope secret decoys
+          - **`unanswerable`**: out-of-domain queries testing calibrated abstention
+
+          ## Splits
+          - **`queries` (`test`, {len(queries)} rows):** Labeled queries with `expected_keys` and `forbidden_keys`.
+          - **`corpus` (`train`, {len(corpus_rows)} rows):** Seed facts, bitemporal supersession pairs, and cross-tenant decoys.
+
+          ## Source & Links
+          - **MnemoCore Repo:** [RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory](https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory)
+          - **PyPI:** `pip install mnemocore` (`v{version}`, zero runtime dependencies)
+          - **Interactive Demo Space:** [Granis87/MnemoCore-Demo](https://huggingface.co/spaces/Granis87/MnemoCore-Demo)
+          - **Reproduce locally:** `PYTHONPATH=src python benchmarks/retrieval_eval.py`
+          """
+          lines = [line[10:] if line.startswith("          ") else line for line in dataset_card.splitlines()]
+          (ds_dir / "README.md").write_text("\n".join(lines).lstrip() + "\n", encoding="utf-8")
+
+          api = HfApi(token=token)
+          api.create_repo(
+              repo_id="Granis87/agent-memory-security-eval",
+              repo_type="dataset",
+              exist_ok=True,
+          )
+          ds_commit = api.upload_folder(
+              folder_path=str(ds_dir),
+              repo_id="Granis87/agent-memory-security-eval",
+              repo_type="dataset",
+              delete_patterns=["*"],
+              commit_message=f"Publish deterministic agent-memory-security-eval dataset (MnemoCore v{version})",
+          )
+          print(f"Published dataset Granis87/agent-memory-security-eval: {ds_commit}")
+
+      - name: Sync Hugging Face Collection (Local-First AI Agent Stack)
+        shell: python
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          import os
+          from huggingface_hub import HfApi
+
+          token = os.environ.get("HF_TOKEN", "").strip()
+          if not token:
+              raise RuntimeError("HF_TOKEN secret is not configured")
+
+          api = HfApi(token=token)
+          title = "Local-First Zero-Dependency AI Agent Stack"
+          description = (
+              "Zero-dependency, auditable, local-first Python & MCP building blocks for AI agents: "
+              "MnemoCore (bitemporal SQLite memory), agent-evidence (trace verification & claim grounding), "
+              "agent-firewall (stdio MCP security proxy), live playgrounds, and security evals."
+          )
+          collection = api.create_collection(
+              title=title,
+              namespace="Granis87",
+              description=description,
+              private=False,
+              exists_ok=True,
+          )
+          items = [
+              ("Granis87/MnemoCore", "model", "Zero-dependency bitemporal SQLite memory engine & read-only MCP server"),
+              ("Granis87/MnemoCore-Demo", "space", "Interactive browser playground for MnemoCore"),
+              ("Granis87/agent-memory-security-eval", "dataset", "Deterministic bitemporal, scope-isolation & abstention eval dataset"),
+              ("Granis87/agent-evidence", "model", "Deterministic trace verification, claim grounding & release gate"),
+              ("Granis87/agent-evidence-Demo", "space", "Interactive browser playground for agent-evidence"),
+              ("Granis87/agent-firewall", "model", "Zero-dependency stdio MCP security proxy with tool pinning & taint tracking"),
+          ]
+          for item_id, item_type, note in items:
+              try:
+                  api.add_collection_item(
+                      collection_slug=collection.slug,
+                      item_id=item_id,
+                      item_type=item_type,
+                      note=note,
+                      exists_ok=True,
+                  )
+              except Exception as exc:
+                  print(f"::warning::Could not add {item_type} {item_id} to collection: {exc}")
+          print(f"Synced collection: https://huggingface.co/collections/{collection.slug}")
