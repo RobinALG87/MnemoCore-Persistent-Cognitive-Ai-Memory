@@ -57,3 +57,8 @@ def test_embed_missing_embedding_suggests_pull() -> None:
     ):
         with pytest.raises(ValueError, match="ollama pull missing-model"):
             embedder.embed("hello")
+
+
+def test_rejects_non_http_base_url() -> None:
+    with pytest.raises(ValueError, match="http or https"):
+        OllamaEmbedder(base_url="file:///etc/passwd")
