@@ -10,12 +10,14 @@ All benchmarks run directly from a source checkout (`PYTHONPATH=src`) or an edit
 | --- | --- | --- |
 | `benchmarks/retrieval_eval.py` | Recall@1, Recall@5, MRR, scope isolation against cross-scope decoys, bitemporal supersession accuracy, score-shape abstention, latency (p50/p95), `tracemalloc` peak RAM, `ScopedHDVCache` hit rate, and `pack_context` retention at 256 & 512 token budgets. | `PYTHONPATH=src python benchmarks/retrieval_eval.py` |
 | `benchmarks/consequence_eval.py` | Offline synthetic Sleep-with-Ground-Truth benchmark across strictly disjoint train vs held-out splits (distinct `task_id`, `situation_key`, and `expected_answer`) at equal `context_size = 3`: consequence lift, poisoning retirement, and cross-model split-utility hiding. | `PYTHONPATH=src python benchmarks/consequence_eval.py` |
+| `benchmarks/source_revision_eval.py` | Offline deterministic derived-memory staleness eval: FACT -> handoff -> checklist chains replayed from declarative scenarios (ABA supersession at depth 1 and 2 with every ancestor outside the token budget, unrelated-service and arbitrary port-swap controls, per-note `revalidate()` with an identical-text sibling, quarantined ancestor). Scores the `compile_context()` verdict against two text-only strategies (`text_diff`, `value_presence`); exits 1 on any MnemoCore miss. | `PYTHONPATH=src python benchmarks/source_revision_eval.py` |
 | `benchmarks/agent_memory_baseline.py` | Fresh-subprocess SQLite latency (`remember`, lexical hit/miss/selectivity, bitemporal before/after recall, `compile_context`), WAL checkpoint status, SQLite main/WAL/SHM file bytes, and sampled worker RSS with outbound network access denied. | `PYTHONPATH=src python -m benchmarks.agent_memory_baseline --smoke` |
 | `benchmarks/long_horizon_eval.py` | Long-horizon, four-competency memory benchmark (default 1,000 memories plus distractors): accurate retrieval incl. zero-overlap paraphrases (FTS5+HDV vs two-stage 1-bit quantized semantic retrieval and sidecar cold-start reload), multi-hop associative reasoning (`ScopedGraphIndex` + `bitemporal_ppr` vs flat retrieval), conflict resolution and bitemporal tracking (write-time contradiction detection, current-state and historical `valid_at` recall), and selective forgetting and abstention (zero leakage after `forget()`, `quarantine()`, and `erase()` across `memory.db` and `memory.db.hybrid.db`). | `PYTHONPATH=src python benchmarks/long_horizon_eval.py --scale 1000` |
 | `benchmarks/production_bench.py` | Production-scale stdlib benchmark: real SQLite and FTS5/BinaryHDV hybrid retrieval at several corpus sizes, multi-threaded `SyncAgentMemory` write contention, physical GDPR `erase()` with hash-chain verification, portable bundle round-trip, and adversarial DoS latency guards. | `PYTHONPATH=src python benchmarks/production_bench.py --scales 100 1000` |
 | `benchmarks/longmemeval_eval.py` | End-to-end QA accuracy on LongMemEval (your local copy of the official dataset): per question type, abstention, context tokens, p50/p95 latency, LLM calls and estimated cost, laid out like the Mem0 paper tables. Needs an OpenAI-compatible API key unless `--dry-run`. | `PYTHONPATH=src python benchmarks/longmemeval_eval.py --dry-run` |
 | `benchmarks/locomo_eval.py` | The same for LoCoMo (single-hop, multi-hop, open-domain, temporal; adversarial reported separately). | `PYTHONPATH=src python benchmarks/locomo_eval.py --dry-run` |
 | `benchmarks/test_public_eval_harness.py` | Offline pytest suite for both harnesses (dry run, schema, budget guard, retry client, loaders). | `PYTHONPATH=src python -m pytest benchmarks/test_public_eval_harness.py -q` |
+| `benchmarks/test_source_revision_eval.py` | Pytest contract tests for `source_revision_eval.py`: fixed case list, baseline-defeating property per case, determinism, dataset rows, exit codes. | `PYTHONPATH=src python -m pytest benchmarks/test_source_revision_eval.py -q` |
 | `benchmarks/test_agent_memory_baseline.py` | Pytest contract tests verifying `agent_memory_baseline.py` schema, manifest pinning, and network denial. | `PYTHONPATH=src python -m pytest benchmarks/test_agent_memory_baseline.py -q` |
 
 ## Usage
@@ -42,6 +44,22 @@ PYTHONPATH=src python benchmarks/consequence_eval.py
 # Emit deterministic JSON metrics
 PYTHONPATH=src python benchmarks/consequence_eval.py --json
 ```
+
+### 2b. Source-Revision Staleness Eval (`benchmarks/source_revision_eval.py`)
+
+```bash
+# Markdown summary and per-probe table
+PYTHONPATH=src python benchmarks/source_revision_eval.py
+
+# Deterministic JSON report (no memory ids, no timings)
+PYTHONPATH=src python benchmarks/source_revision_eval.py --json
+
+# Engine-agnostic scenario rows (published as the `source_revision` config of
+# the Granis87/agent-memory-security-eval dataset)
+PYTHONPATH=src python benchmarks/source_revision_eval.py --dataset-jsonl
+```
+
+Each probe compiles context and reads `source_revised_since_derivation` from the selected item. `text_diff` (current ancestor text vs. its text at derivation) is blind to ABA, quarantine and per-note revalidation; `value_presence` (is every port the note mentions still in an active fact?) is blind to ABA, value swaps and per-note revalidation. MnemoCore decides from ids and supersession heads only, so it must score every probe.
 
 ### 3. Reproducible AgentMemory SQLite Baseline (`benchmarks/agent_memory_baseline.py`)
 
@@ -160,7 +178,9 @@ benchmarks/
 ├── locomo_eval.py
 ├── longmemeval_eval.py
 ├── retrieval_eval.py
+├── source_revision_eval.py
 ├── test_agent_memory_baseline.py
 ├── test_public_eval_harness.py
+├── test_source_revision_eval.py
 └── README.md
 ```
