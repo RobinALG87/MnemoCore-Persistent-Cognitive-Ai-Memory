@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.1.0] - 2026-12-18
+
 Driven by community feedback in Hugging Face Forum topic #194015: a derived handoff stayed in context, unmarked, after the fact it was derived from had been revised, and memories that did not fit the token budget disappeared without a trace. The database schema is unchanged (version 3), the bundle format is unchanged, and there are no new dependencies.
 
 ### Added
