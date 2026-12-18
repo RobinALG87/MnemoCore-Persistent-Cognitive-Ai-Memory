@@ -7,6 +7,7 @@ import builtins
 import sqlite3
 import weakref
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, TypeVar
 
@@ -39,6 +40,7 @@ from .models import (
     MemoryScope,
     MemoryStatus,
     RecallResult,
+    SourceRevision,
 )
 from .provenance import DownstreamBlastRadius, SourceTrust
 from .sqlite_codecs import _row_to_lifecycle_record
@@ -53,6 +55,11 @@ from .sqlite_rebuild import _rebuild
 from .sqlite_recall import _apply_hdv_rerank as _recall_apply_hdv_rerank
 from .sqlite_recall import _recall
 from .sqlite_recall import _rows_to_recall_results as _recall_rows_to_recall_results
+from .sqlite_revision import (
+    DEFAULT_MAX_LINEAGE_DEPTH,
+    _revalidate_sqlite,
+    _source_revisions_sqlite,
+)
 from .sqlite_writes import (
     _bind_connection,
     _canonical_json,
@@ -110,6 +117,37 @@ def _scope_watermark(
         ),
     ).fetchone()
     return (int(row[0]), int(row[1]), str(row[2]))
+
+
+def _explain_with_source_revision(
+    path: Path,
+    scope: MemoryScope,
+    memory_id: str,
+    *,
+    valid_at: Optional[str],
+    known_at: Optional[str],
+) -> MemoryReceipt:
+    """Explain a memory and, for a present-time query, stamp its staleness.
+
+    The source-revision verdict describes the store as it is now, so it is
+    stamped only when neither ``valid_at`` nor ``known_at`` asks about the past.
+    The receipt and the verdict are two separate read transactions taken under
+    the same database operation lock (which excludes this store's own writers),
+    not one SQLite snapshot.
+    """
+    receipt = _explain(path, scope, memory_id, valid_at=valid_at, known_at=known_at)
+    if valid_at is not None or known_at is not None or receipt.memory is None:
+        return receipt
+    revision = _source_revisions_sqlite(path, scope, (receipt.memory.id,)).get(
+        receipt.memory.id
+    )
+    if revision is None or not revision.source_revised_since_derivation:
+        return receipt
+    return replace(
+        receipt,
+        source_revised_since_derivation=True,
+        stale_source_ids=revision.stale_source_ids,
+    )
 
 
 def _apply_hdv_rerank(
@@ -405,6 +443,34 @@ class SQLiteMemoryStore:
     ) -> DownstreamBlastRadius:
         return await self._run(_trace_downstream_sqlite, scope, memory_id)
 
+    async def source_revisions(
+        self,
+        scope: MemoryScope,
+        memory_ids: Sequence[str],
+        *,
+        max_depth: int = DEFAULT_MAX_LINEAGE_DEPTH,
+    ) -> dict[str, SourceRevision]:
+        return await self._run(
+            _source_revisions_sqlite, scope, memory_ids, max_depth=max_depth
+        )
+
+    async def revalidate(
+        self,
+        scope: MemoryScope,
+        memory_id: str,
+        *,
+        reason: str = "",
+        actor: str = "",
+    ) -> SourceRevision:
+        return await self._run(
+            _revalidate_sqlite,
+            scope,
+            memory_id,
+            reason=reason,
+            actor=actor,
+            hmac_key=self._hmac_key,
+        )
+
     async def supersede(
         self,
         scope: MemoryScope,
@@ -521,7 +587,7 @@ class SQLiteMemoryStore:
         known_at: Optional[str] = None,
     ) -> MemoryReceipt:
         return await self._run(
-            _explain,
+            _explain_with_source_revision,
             scope,
             memory_id,
             valid_at=valid_at,

@@ -553,6 +553,8 @@ def test_memory_receipt_normalizes_and_detaches_collections():
         "relations",
         "history",
         "explanation",
+        "source_revised_since_derivation",
+        "stale_source_ids",
     ]
     assert receipt.evidence_event_ids == ("event-1",)
     assert receipt.evidence_memory_ids == ("source-1",)

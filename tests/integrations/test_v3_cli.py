@@ -282,6 +282,7 @@ def test_cli_mcp_subcommand_delegates_to_v3_stdio(tmp_path: Path) -> None:
         "memory_forget",
         "memory_quarantine",
         "memory_restore",
+        "memory_revalidate",
         "memory_record_outcome",
         "memory_block_append",
         "memory_block_replace",

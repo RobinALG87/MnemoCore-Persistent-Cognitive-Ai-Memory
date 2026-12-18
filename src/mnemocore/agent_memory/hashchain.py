@@ -19,6 +19,14 @@ from .models import utc_now
 
 GENESIS = "0" * 64
 _COMMITMENT_PREFIX = "mnemocore:commit:v1:"
+# Journal-only event recording an explicit revalidation of one derived memory
+# against the current supersession heads of its sources. It is deliberately not
+# a MemoryEventType: revalidation never touches the memory projection.
+REVALIDATED_EVENT_TYPE = "revalidated"
+# Optional payload keys that, when present, must hold a SHA-256 hex digest.
+# Unknown extra keys are tolerated so a later additive field does not make an
+# older reader report a valid journal as broken.
+_REVALIDATION_DIGEST_KEYS = ("actor_digest", "reason_digest")
 # Immutability triggers that must exist on audit_journal for the chain to be
 # enforceable. schema.py builds these triggers under exactly these names, and
 # verify_chain() fails when any of them is missing (they are droppable by a
@@ -137,6 +145,11 @@ class CommitmentVerificationResult:
     ``unanchored_ids`` lists memories with no per-memory journal entry (legacy
     v2-migrated or bundle-imported); they are checked against their stored
     commitment only, and are not a failure.
+    ``revalidation_mismatched_ids`` lists memories whose latest live
+    ``revalidated`` journal entry is malformed, internally inconsistent (its
+    unkeyed ``ancestry_digest`` disagrees with its ancestor map), or no longer
+    bound to the memory's current content commitment. These are consistency
+    checks; authenticity of the entry itself rests on a keyed ``verify_chain``.
     """
 
     scope_key: str
@@ -148,6 +161,8 @@ class CommitmentVerificationResult:
     block_checked_count: int = 0
     block_mismatched_labels: tuple[str, ...] = ()
     block_unanchored_labels: tuple[str, ...] = ()
+    revalidation_checked_count: int = 0
+    revalidation_mismatched_ids: tuple[str, ...] = ()
 
 
 def _safe_commitment_matches(salt: Any, text: Any, expected: Any) -> bool:
@@ -202,6 +217,89 @@ def _commitment_anchors(
         elif memory_id is not None and commitment is not None:
             anchors.setdefault(str(memory_id), (commitment, payload_json))
     return anchors
+
+
+def revalidation_ancestry_digest(ancestors: Mapping[str, str | None]) -> str:
+    """Return the canonical SHA-256 of a revalidation's ``ancestor -> head`` map.
+
+    This is an unkeyed consistency check over data that the journal entry hash
+    already covers: it detects a payload whose map and digest disagree
+    (corruption or a careless writer), not forgery. Forgery resistance comes
+    only from verifying the chain with its HMAC key (``verify_chain``).
+    """
+    return canonical_sha256(dict(ancestors))
+
+
+def _revalidation_anchors(
+    conn: sqlite3.Connection, scope_key: str
+) -> dict[str, tuple[Any, Any]]:
+    """Return the latest live ``revalidated`` entry per memory in *scope_key*.
+
+    One ordered pass over the scope's journal, mirroring
+    :func:`_commitment_anchors`: a later revalidation replaces an earlier one,
+    and an ``erased`` entry naming a memory discards its revalidation, so a
+    re-imported or re-remembered id never inherits one written before erasure.
+    Values are ``(commitment, payload_json)``.
+    """
+    anchors: dict[str, tuple[Any, Any]] = {}
+    for event_type, memory_id, commitment, payload_json in conn.execute(
+        """
+        SELECT event_type, memory_id, commitment, payload_json
+        FROM audit_journal
+        WHERE scope_key = ?
+          AND event_type IN (?, 'erased')
+        ORDER BY seq
+        """,
+        (scope_key, REVALIDATED_EVENT_TYPE),
+    ):
+        if event_type == "erased":
+            for erased_id in _erased_memory_ids(payload_json):
+                anchors.pop(erased_id, None)
+            if memory_id is not None:
+                anchors.pop(str(memory_id), None)
+        elif memory_id is not None:
+            anchors[str(memory_id)] = (commitment, payload_json)
+    return anchors
+
+
+def _parse_revalidation_payload(payload_json: Any) -> dict[str, str | None] | None:
+    """Return the ``ancestor -> head`` map of a well-formed revalidation payload.
+
+    A head is a memory id, or ``None`` for an ancestor that was absent from the
+    scope when the memory was revalidated. Fails closed (``None``) when a known
+    key is missing or malformed: a status other than ``active``, an empty map, a
+    non-string ancestor id or head, a present but non-digest ``actor_digest`` /
+    ``reason_digest``, or an ``ancestry_digest`` that disagrees with the map
+    (see :func:`revalidation_ancestry_digest`). Unknown extra keys are ignored.
+    """
+    if not isinstance(payload_json, str):
+        return None
+    try:
+        payload = canonical_loads(payload_json)
+    except ValidationError:
+        return None
+    if not isinstance(payload, dict) or payload.get("status") != "active":
+        return None
+    ancestors = payload.get("ancestors")
+    if (
+        not isinstance(ancestors, dict)
+        or not ancestors
+        or not all(
+            isinstance(ancestor, str)
+            and ancestor
+            and (head is None or (isinstance(head, str) and head))
+            for ancestor, head in ancestors.items()
+        )
+    ):
+        return None
+    for key in _REVALIDATION_DIGEST_KEYS:
+        if key in payload and not _is_valid_hex_digest(payload[key]):
+            return None
+    if not _digests_equal(
+        payload.get("ancestry_digest"), revalidation_ancestry_digest(ancestors)
+    ):
+        return None
+    return dict(ancestors)
 
 
 def _block_anchors(conn: sqlite3.Connection, scope_key: str) -> dict[str, Any]:
@@ -364,9 +462,28 @@ def _verify_commitments_snapshot(
         block_mismatched,
         block_unanchored,
     ) = _verify_block_commitments_snapshot(conn, scope_key)
+    content_hashes = {row[0]: row[5] for row in rows}
+    revalidation_checked: list[str] = []
+    revalidation_mismatched: list[str] = []
+    for memory_id, (commitment, payload_json) in _revalidation_anchors(
+        conn, scope_key
+    ).items():
+        if memory_id not in content_hashes:
+            continue
+        revalidation_checked.append(memory_id)
+        if (
+            not _digests_equal(content_hashes[memory_id], commitment)
+            or _parse_revalidation_payload(payload_json) is None
+        ):
+            revalidation_mismatched.append(memory_id)
     return CommitmentVerificationResult(
         scope_key=scope_key,
-        valid=not mismatched and not missing and not block_mismatched,
+        valid=(
+            not mismatched
+            and not missing
+            and not block_mismatched
+            and not revalidation_mismatched
+        ),
         checked_count=len(rows),
         mismatched_ids=tuple(sorted(mismatched)),
         missing_ids=tuple(sorted(missing)),
@@ -374,6 +491,8 @@ def _verify_commitments_snapshot(
         block_checked_count=block_checked_count,
         block_mismatched_labels=tuple(sorted(block_mismatched)),
         block_unanchored_labels=tuple(sorted(block_unanchored)),
+        revalidation_checked_count=len(revalidation_checked),
+        revalidation_mismatched_ids=tuple(sorted(revalidation_mismatched)),
     )
 
 
@@ -855,6 +974,7 @@ def verify_chain(
 __all__ = [
     "REQUIRED_AUDIT_TRIGGERS",
     "REQUIRED_AUDIT_TRIGGER_SQL",
+    "REVALIDATED_EVENT_TYPE",
     "ChainVerificationResult",
     "CommitmentVerificationResult",
     "GENESIS",
@@ -863,6 +983,7 @@ __all__ = [
     "compute_entry_hash",
     "generate_salt",
     "journal_head",
+    "revalidation_ancestry_digest",
     "salted_commitment",
     "verify_chain",
     "verify_commitments",

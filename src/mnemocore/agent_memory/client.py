@@ -30,6 +30,7 @@ from .models import (
     MemoryScope,
     MemoryStatus,
     RecallResult,
+    SourceRevision,
 )
 from .provenance import (
     DownstreamBlastRadius,
@@ -91,6 +92,11 @@ async def _compile_context(
     token_budget: int,
     include_ancestors: bool,
 ) -> ContextPack:
+    """Recall every context level and pack it with source-revision verdicts.
+
+    A custom store without ``source_revisions`` compiles without verdicts
+    (see :func:`_recall_source_revisions`).
+    """
     results_by_level = {}
     for level, kinds in CONTEXT_LEVELS:
         results_by_level[level] = await store.recall(
@@ -104,7 +110,41 @@ async def _compile_context(
         query,
         token_budget=token_budget,
         results_by_level=results_by_level,
+        source_revisions=await _recall_source_revisions(store, results_by_level),
     )
+
+
+async def _recall_source_revisions(
+    store: MemoryStore,
+    results_by_level: Mapping[str, Sequence[RecallResult]],
+) -> dict[str, SourceRevision]:
+    """Return staleness verdicts for every active recalled memory.
+
+    Each memory's lineage is walked in its own exact scope, which is the scope
+    recall already returned it from (ancestor scopes included). Verdicts never
+    depend on the token budget: a memory is judged even when its sources are
+    not selected.
+
+    Legacy compatibility, fail-open by necessity: a custom store that does not
+    implement ``source_revisions`` yields no verdicts, so its packs compile
+    exactly as before, without staleness flags, instead of failing.
+    """
+    lookup = getattr(store, "source_revisions", None)
+    if lookup is None:
+        return {}
+    ids_by_scope: dict[MemoryScope, dict[str, None]] = {}
+    for results in results_by_level.values():
+        for result in results:
+            if (
+                isinstance(result, RecallResult)
+                and result.memory.status is MemoryStatus.ACTIVE
+            ):
+                memory = result.memory
+                ids_by_scope.setdefault(memory.scope, {})[memory.id] = None
+    revisions: dict[str, SourceRevision] = {}
+    for memory_scope, memory_ids in ids_by_scope.items():
+        revisions.update(await lookup(memory_scope, tuple(memory_ids)))
+    return revisions
 
 
 class AgentMemory:
@@ -359,6 +399,34 @@ class AgentMemory:
         """Trace all memories in this scope transitively derived from ``memory_id``."""
         self._ensure_open()
         return await self._store.trace_downstream(self._scope, memory_id)
+
+    async def source_revisions(
+        self, memory_ids: Sequence[str]
+    ) -> dict[str, SourceRevision]:
+        """Return whether each memory's transitive sources were revised since it was derived.
+
+        Read-only. Ids that do not exist in this exact scope are omitted.
+        """
+        self._ensure_open()
+        return await self._store.source_revisions(self._scope, memory_ids)
+
+    async def revalidate(
+        self,
+        memory_id: str,
+        *,
+        reason: str = "",
+        actor: str = "",
+    ) -> SourceRevision:
+        """Record that an active derived memory still holds for its current sources.
+
+        Appends one content-free audit-journal entry; the memory itself, its
+        trust and its attestation are never changed. Only the reason's digest
+        is journaled, never its text.
+        """
+        self._ensure_open()
+        return await self._store.revalidate(
+            self._scope, memory_id, reason=reason, actor=actor
+        )
 
     async def rebuild(self) -> int:
         """Repair this exact scope's projections from its immutable ledger."""
@@ -867,6 +935,20 @@ class SyncAgentMemory:
     def trace_downstream(self, memory_id: str) -> DownstreamBlastRadius:
         return self._run(lambda: self._client.trace_downstream(memory_id))
 
+    def source_revisions(self, memory_ids: Sequence[str]) -> dict[str, SourceRevision]:
+        return self._run(lambda: self._client.source_revisions(memory_ids))
+
+    def revalidate(
+        self,
+        memory_id: str,
+        *,
+        reason: str = "",
+        actor: str = "",
+    ) -> SourceRevision:
+        return self._run(
+            lambda: self._client.revalidate(memory_id, reason=reason, actor=actor)
+        )
+
     def rebuild(self) -> int:
         return self._run(self._client.rebuild)
 
@@ -1244,6 +1326,13 @@ class MemorySession:
         self._ensure_open()
         return await self._store.history(self._scope, memory_id)
 
+    async def source_revisions(
+        self, memory_ids: Sequence[str]
+    ) -> dict[str, SourceRevision]:
+        """Return source-revision verdicts for memories in the session scope."""
+        self._ensure_open()
+        return await self._store.source_revisions(self._scope, memory_ids)
+
     async def forget(
         self,
         memory_id: str,
@@ -1431,6 +1520,9 @@ class SyncMemorySession:
 
     def history(self, memory_id: str) -> builtins.list[MemoryHistoryEntry]:
         return self._run(lambda: self._session.history(memory_id))
+
+    def source_revisions(self, memory_ids: Sequence[str]) -> dict[str, SourceRevision]:
+        return self._run(lambda: self._session.source_revisions(memory_ids))
 
     def forget(
         self,

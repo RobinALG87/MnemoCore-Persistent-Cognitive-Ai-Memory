@@ -20,6 +20,7 @@ from typing import Any, BinaryIO
 from uuid import uuid4
 
 from ._util import format_utc_micro
+from ._util import iter_chunks as _iter_chunks
 from .errors import (
     MemoryConflictError,
     MemoryNotFoundError,
@@ -30,7 +31,6 @@ from .hashchain import append_journal_entry
 from .models import utc_now
 from .schema import _IMMUTABLE_TRIGGER_SQL
 
-_SQL_CHUNK_SIZE = 399
 _SQL_PAIR_CHUNK_SIZE = 199
 _SIDECAR_CLOSERS_LOCK = threading.Lock()
 _SIDECAR_CLOSERS_BY_PATH: dict[str, list[weakref.ref[Any]]] = {}
@@ -210,13 +210,6 @@ def _finalize_hybrid_sidecar_scrub(sidecar_path: Path, tmp_sidecar: Path) -> Non
     for suffix in ("-wal", "-shm"):
         Path(f"{sidecar_path}{suffix}").unlink(missing_ok=True)
     _restrict_file_permissions(sidecar_path)
-
-
-def _iter_chunks(
-    items: Sequence[str], size: int = _SQL_CHUNK_SIZE
-) -> Iterator[Sequence[str]]:
-    for start in range(0, len(items), size):
-        yield items[start : start + size]
 
 
 @dataclass(frozen=True, slots=True)

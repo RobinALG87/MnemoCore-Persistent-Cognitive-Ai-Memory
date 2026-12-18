@@ -24,7 +24,17 @@ operations that break it, all of which are detectable from the compile inputs:
 - backdated imports (a record whose ``created_at`` sorts before an
   already-seen record inserts mid-log) and caller-side filtering such as
   ``hidden_for`` — these are only visible across turns, via
-  :func:`measure_prefix_stability` (``is_append_only is False``).
+  :func:`measure_prefix_stability` (``is_append_only is False``);
+- source revision of a derived record (a ``source_revisions`` verdict with
+  ``source_revised_since_derivation`` marks its line with
+  :data:`~mnemocore.agent_memory.context.SOURCE_REVISED_MARKER`);
+- revalidation of such a record, which removes the marker mid-log again and
+  is only visible across turns, via :func:`measure_prefix_stability`.
+
+Stored text that imitates the marker is rewritten to
+``SOURCE_REVISED_PLACEHOLDER`` even when no verdicts are supplied.  This is
+intentional hardening: on upgrade it changes prefix bytes once for stores
+that contain such text.
 
 Pure Python standard library; lazily invokes MnemoCore's own submodular
 ``pack_context`` for the dynamic tail to avoid circular package imports.
@@ -42,7 +52,12 @@ from typing import TYPE_CHECKING, Any
 
 from ._util import is_positive_int
 from .blocks import MemoryBlock, render_blocks_prompt
-from .context import estimate_tokens
+from .context import (
+    SOURCE_REVISED_MARKER,
+    SOURCE_REVISED_PLACEHOLDER,
+    estimate_tokens,
+    neutralize_source_revised_marker,
+)
 from .errors import ValidationError
 from .models import (
     MemoryEventType,
@@ -50,6 +65,7 @@ from .models import (
     MemoryKind,
     MemoryRecord,
     MemoryStatus,
+    SourceRevision,
 )
 from .provenance import Provenance, extract_provenance
 from .untrusted import escape_untrusted_line as _escape_untrusted_line
@@ -73,8 +89,56 @@ DYNAMIC_TAIL_END = "<<<END_UNTRUSTED_STORED_CONTENT>>>"
 # included-vs-supplied counts on ``CacheStableContextResult``.
 TRUNCATION_NOTICE_PREFIX = "<!-- mnemocore:truncation "
 
+# ``CacheStableContextResult.skipped_ids`` lists at most this many ids;
+# ``skipped_count`` always carries the true total.
+MAX_REPORTED_SKIPPED_IDS = 100
+
 _UNTRUSTED_DEFAULT_TRUST = "untrusted-stored-content"
 _QUARANTINE_CAVEAT_PREFIX = "quarantined:"
+
+
+def _escape_content(content: str) -> str:
+    """Escape untrusted record content for one prompt line, marker included."""
+    return neutralize_source_revised_marker(_escape_untrusted_line(content))
+
+
+def _render_entry(
+    fields: Sequence[str], content: str, *, source_revised: bool
+) -> tuple[str, str]:
+    """Render one ``- [fields] content`` line, marking a source-revised record.
+
+    Returns ``(line, budget_line)``: the emitted line and the same line without
+    the marker.  The marker is trusted framing like the header: it sits between
+    the escaped header and the escaped content, never inside either, and token
+    budgets are charged on ``budget_line`` so a verdict never changes which
+    records fit.
+    """
+    head = f"- [{' | '.join(fields)}] "
+    body = _escape_content(content)
+    budget_line = f"{head}{body}"
+    if not source_revised:
+        return (budget_line, budget_line)
+    return (f"{head}{SOURCE_REVISED_MARKER} {body}", budget_line)
+
+
+def _validate_source_revisions(
+    source_revisions: Mapping[str, SourceRevision] | None,
+) -> frozenset[str]:
+    """Return the ids whose verdict says a source was revised since derivation."""
+    if source_revisions is None:
+        return frozenset()
+    if not isinstance(source_revisions, Mapping) or any(
+        not isinstance(revision, SourceRevision) or revision.memory_id != memory_id
+        for memory_id, revision in source_revisions.items()
+    ):
+        raise ValidationError(
+            "source_revisions must map each memory id to its own SourceRevision"
+        )
+    return frozenset(
+        memory_id
+        for memory_id, revision in source_revisions.items()
+        if revision.source_revised_since_derivation
+    )
 
 
 def _truncation_notice(kind: str, kept: int, supplied: int) -> str:
@@ -260,8 +324,9 @@ def _format_observation_line(
     max_caveats: int,
     max_caveat_chars: int,
     extra_caveats: Sequence[str] = (),
-) -> str:
-    safe_content = _escape_untrusted_line(record.content)
+    source_revised: bool = False,
+) -> tuple[str, str]:
+    """Return ``(line, budget_line)`` for *record*; see :func:`_render_entry`."""
     safe_id = _escape_header_field(record.id)
     kind_raw = (
         record.kind.value if isinstance(record.kind, MemoryKind) else str(record.kind)
@@ -291,7 +356,7 @@ def _format_observation_line(
             )
         )
     fields.append(f"id={safe_id}")
-    return f"- [{' | '.join(fields)}] {safe_content}"
+    return _render_entry(fields, record.content, source_revised=source_revised)
 
 
 @dataclass(frozen=True, slots=True)
@@ -343,6 +408,18 @@ class CacheStableContextResult:
     ``prefix_invalidated`` is True when the inputs show history that breaks
     byte-for-byte prefix stability (see the module docstring for the exact
     list of invalidating operations).
+
+    ``skipped_count`` counts every eligible record or hit that was left out of
+    both sections by the observation or tail packing (budget or near-duplicate
+    packing); ``skipped_ids`` names the first :data:`MAX_REPORTED_SKIPPED_IDS`
+    of them in log-then-tail order, so ``skipped_count > len(skipped_ids)``
+    means the list was cut.  Neither ever counts a rendered id.
+    ``source_revised_ids`` names the rendered ids marked with
+    :data:`~mnemocore.agent_memory.context.SOURCE_REVISED_MARKER`.
+
+    Token budgets are charged on unmarked lines, so verdicts never change the
+    selection; ``prefix_tokens_est`` / ``tail_tokens_est`` measure the text
+    actually emitted, markers included.
     """
 
     stable_prefix: str
@@ -364,6 +441,19 @@ class CacheStableContextResult:
     observation_truncated: bool = False
     tail_items_supplied: int = 0
     tail_truncated: bool = False
+    skipped_ids: tuple[str, ...] = ()
+    source_revised_ids: tuple[str, ...] = ()
+    skipped_count: int = 0
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.skipped_count, bool)
+            or not isinstance(self.skipped_count, int)
+            or self.skipped_count < len(self.skipped_ids)
+        ):
+            raise ValidationError(
+                "skipped_count must be an integer of at least len(skipped_ids)"
+            )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -382,6 +472,9 @@ class CacheStableContextResult:
             "tail_items_supplied": self.tail_items_supplied,
             "tail_truncated": self.tail_truncated,
             "tail_ids": list(self.tail_ids),
+            "skipped_ids": list(self.skipped_ids),
+            "skipped_count": self.skipped_count,
+            "source_revised_ids": list(self.source_revised_ids),
             "prefix_tokens_est": self.prefix_tokens_est,
             "tail_tokens_est": self.tail_tokens_est,
             "prefix_share": self.prefix_share,
@@ -421,10 +514,17 @@ def _pack_dynamic_tail(
     history_by_id: Mapping[str, Sequence[MemoryHistoryEntry]] | None = None,
     max_caveats: int = 8,
     max_caveat_chars: int = 200,
-) -> tuple[list[str], tuple[str, ...], int, bool]:
-    """Pack the dynamic tail; returns (lines, ids, supplied, truncated)."""
+    source_revised_ids: frozenset[str] = frozenset(),
+) -> tuple[list[str], tuple[str, ...], int, bool, tuple[str, ...]]:
+    """Pack the dynamic tail.
+
+    Returns ``(lines, ids, supplied, truncated, eligible_ids)`` where
+    ``eligible_ids`` lists, in input order and deduplicated, every hit that
+    survived the status/exclusion filters, so the eligible ids missing from
+    ``ids`` are exactly what the packer left out.
+    """
     if not dynamic_hits:
-        return ([], (), 0, False)
+        return ([], (), 0, False, ())
 
     from mnemocore.hybrid.context_packer import PackableItem, pack_context
     from mnemocore.hybrid.contracts import HybridRecallResult
@@ -470,7 +570,7 @@ def _pack_dynamic_tail(
             )
 
     if not packable:
-        return ([], (), 0, False)
+        return ([], (), 0, False, ())
 
     packed = pack_context(
         packable,
@@ -480,7 +580,6 @@ def _pack_dynamic_tail(
     lines: list[str] = []
     tail_ids: list[str] = []
     for item in packed.items:
-        safe_content = _escape_untrusted_line(item.content)
         safe_item_id = _escape_header_field(item.item_id)
         item_meta = (
             item.metadata
@@ -509,12 +608,23 @@ def _pack_dynamic_tail(
                     max_caveat_chars=max_caveat_chars,
                 )
             )
-        lines.append(f"- [{' | '.join(fields)}] {safe_content}")
+        line, _budget_line = _render_entry(
+            fields,
+            item.content,
+            source_revised=item.item_id in source_revised_ids,
+        )
+        lines.append(line)
         tail_ids.append(item.item_id)
     supplied = len(packable)
     included = len(tail_ids)
     truncated = included < supplied
-    return (lines, tuple(tail_ids), supplied, truncated)
+    eligible_ids = tuple(
+        dict.fromkeys(
+            entry.item_id if isinstance(entry, PackableItem) else entry.memory.id
+            for entry in packable
+        )
+    )
+    return (lines, tuple(tail_ids), supplied, truncated, eligible_ids)
 
 
 def compile_cache_stable_context(
@@ -525,6 +635,7 @@ def compile_cache_stable_context(
     config: CacheStableContextConfig | None = None,
     term_weights: Mapping[str, float] | None = None,
     history_by_id: Mapping[str, Sequence[MemoryHistoryEntry]] | None = None,
+    source_revisions: Mapping[str, SourceRevision] | None = None,
 ) -> CacheStableContextResult:
     """Compile pinned blocks, append-only observations, and dynamic tail for prompt caching.
 
@@ -547,14 +658,32 @@ def compile_cache_stable_context(
     ``quarantined:<ts>:<reason>`` caveat is appended to its line.
 
     Truncation is never silent: the result carries ``*_truncated`` flags plus
-    included-vs-supplied counts, and explicit ``mnemocore:truncation`` notices
-    are emitted in the dynamic tail.
+    included-vs-supplied counts, the left-out total in ``skipped_count`` with
+    the first :data:`MAX_REPORTED_SKIPPED_IDS` ids in ``skipped_ids``, and
+    explicit ``mnemocore:truncation`` notices are emitted in the dynamic tail.
+
+    ``source_revisions`` maps memory ids to their read-time
+    :class:`~mnemocore.agent_memory.models.SourceRevision` verdicts.  A
+    rendered record whose verdict reports ``source_revised_since_derivation``
+    stays visible but carries ``SOURCE_REVISED_MARKER`` between its trusted
+    header and its escaped content, in the prefix and the tail alike, and
+    marks the prefix invalidated.  Budgets are charged on unmarked lines, so
+    verdicts never change which records are selected; without a revised
+    verdict the output is unchanged.
+
+    Stored text (record content, block labels, values and descriptions) that
+    imitates the marker is rewritten to ``SOURCE_REVISED_PLACEHOLDER`` with or
+    without verdicts; see
+    :func:`~mnemocore.agent_memory.context.neutralize_source_revised_marker`.
+    Header fields (ids, kinds, trust, origin, caveats, quarantine reasons)
+    escape ``[`` and ``]``, so they cannot contain the marker at all.
     """
     cfg = CacheStableContextConfig() if config is None else config
     if not isinstance(cfg, CacheStableContextConfig):
         raise ValidationError("config must be a CacheStableContextConfig or None")
     if history_by_id is not None and not isinstance(history_by_id, Mapping):
         raise ValidationError("history_by_id must be a mapping or None")
+    revised_ids = _validate_source_revisions(source_revisions)
     if isinstance(records, (str, bytes)) or not isinstance(records, Sequence):
         raise ValidationError("records must be a sequence of MemoryRecord instances")
     if isinstance(blocks, (str, bytes)) or not isinstance(blocks, Sequence):
@@ -574,8 +703,13 @@ def compile_cache_stable_context(
     sorted_blocks = sorted(
         blocks, key=lambda blk: (blk.label, blk.version, blk.updated_at)
     )
+    # Block labels, values and descriptions are stored text; the framing that
+    # wraps them never resembles the marker, so neutralizing the whole rendered
+    # section is exact.
     raw_pinned = (
-        render_blocks_prompt(sorted_blocks, mark_untrusted=True)
+        neutralize_source_revised_marker(
+            render_blocks_prompt(sorted_blocks, mark_untrusted=True)
+        )
         if sorted_blocks
         else ""
     )
@@ -612,14 +746,16 @@ def compile_cache_stable_context(
             history_by_id.get(rec.id) if history_by_id is not None else None
         )
         extra_caveats = (restore_caveat,) if restore_caveat is not None else ()
-        line = _format_observation_line(
+        line, budget_line = _format_observation_line(
             rec,
             include_triple_timestamps=cfg.include_triple_timestamps,
             max_caveats=cfg.max_caveats_per_record,
             max_caveat_chars=cfg.max_caveat_chars,
             extra_caveats=extra_caveats,
+            source_revised=rec.id in revised_ids,
         )
-        line_tokens = estimate_tokens(line)
+        # Charged on the unmarked line: a verdict never changes what fits.
+        line_tokens = estimate_tokens(budget_line)
         if used_obs_tokens + line_tokens > cfg.observation_token_budget:
             # Keep the oldest observations (prefix-stable) and flag the rest as
             # explicitly truncated instead of dropping them silently.
@@ -642,14 +778,33 @@ def compile_cache_stable_context(
 
     # 3. Dynamic tail placed strictly AFTER closing delimiter + cache breakpoint.
     exclude_ids = frozenset(obs_ids) if cfg.deduplicate_tail else frozenset()
-    tail_lines, tail_ids, tail_items_supplied, tail_truncated = _pack_dynamic_tail(
-        dynamic_hits,
-        tail_token_budget=cfg.tail_token_budget,
-        exclude_ids=exclude_ids,
-        term_weights=term_weights,
-        history_by_id=history_by_id,
-        max_caveats=cfg.max_caveats_per_record,
-        max_caveat_chars=cfg.max_caveat_chars,
+    tail_lines, tail_ids, tail_items_supplied, tail_truncated, tail_eligible_ids = (
+        _pack_dynamic_tail(
+            dynamic_hits,
+            tail_token_budget=cfg.tail_token_budget,
+            exclude_ids=exclude_ids,
+            term_weights=term_weights,
+            history_by_id=history_by_id,
+            max_caveats=cfg.max_caveats_per_record,
+            max_caveat_chars=cfg.max_caveat_chars,
+            source_revised_ids=revised_ids,
+        )
+    )
+    rendered_ids = {*obs_ids, *tail_ids}
+    all_skipped_ids = tuple(
+        dict.fromkeys(
+            memory_id
+            for memory_id in (
+                *(rec.id for rec in eligible_records),
+                *tail_eligible_ids,
+            )
+            if memory_id not in rendered_ids
+        )
+    )
+    source_revised_ids = tuple(
+        dict.fromkeys(
+            memory_id for memory_id in (*obs_ids, *tail_ids) if memory_id in revised_ids
+        )
     )
 
     tail_parts = [OBSERVATION_LOG_END, CACHE_BREAKPOINT_MARKER]
@@ -682,7 +837,9 @@ def compile_cache_stable_context(
 
     # 4. Prefix invalidation: any supplied input that proves the log/blocks are
     # not a pure append of what a previous turn would have compiled.
-    prefix_invalidated = cfg.compact_before is not None
+    prefix_invalidated = cfg.compact_before is not None or not revised_ids.isdisjoint(
+        obs_ids
+    )
     if not prefix_invalidated:
         for rec in records:
             if rec.status is not MemoryStatus.ACTIVE:
@@ -729,6 +886,9 @@ def compile_cache_stable_context(
         observation_truncated=observation_truncated,
         tail_items_supplied=tail_items_supplied,
         tail_truncated=tail_truncated,
+        skipped_ids=all_skipped_ids[:MAX_REPORTED_SKIPPED_IDS],
+        source_revised_ids=source_revised_ids,
+        skipped_count=len(all_skipped_ids),
     )
 
 
@@ -788,6 +948,7 @@ class CacheStableContextCompiler:
         config: CacheStableContextConfig | None = None,
         term_weights: Mapping[str, float] | None = None,
         history_by_id: Mapping[str, Sequence[MemoryHistoryEntry]] | None = None,
+        source_revisions: Mapping[str, SourceRevision] | None = None,
     ) -> CacheStableContextResult:
         return compile_cache_stable_context(
             records,
@@ -796,6 +957,7 @@ class CacheStableContextCompiler:
             config=self._config if config is None else config,
             term_weights=term_weights,
             history_by_id=history_by_id,
+            source_revisions=source_revisions,
         )
 
 
@@ -809,8 +971,10 @@ __all__ = [
     "DEFAULT_MAX_PINNED_LINES",
     "DYNAMIC_TAIL_END",
     "DYNAMIC_TAIL_START",
+    "MAX_REPORTED_SKIPPED_IDS",
     "OBSERVATION_LOG_END",
     "OBSERVATION_LOG_START",
+    "SOURCE_REVISED_PLACEHOLDER",
     "compile_cache_stable_context",
     "measure_prefix_stability",
     "quarantine_restore_caveat",

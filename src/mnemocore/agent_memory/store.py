@@ -17,6 +17,7 @@ from .models import (
     MemoryScope,
     MemoryStatus,
     RecallResult,
+    SourceRevision,
     _coerce_enum,
     _is_probability,
     _reject_surrogates,
@@ -199,6 +200,23 @@ class MemoryStore(Protocol):
         scope: MemoryScope,
         memory_id: str,
     ) -> DownstreamBlastRadius: ...
+
+    async def source_revisions(
+        self,
+        scope: MemoryScope,
+        memory_ids: Sequence[str],
+        *,
+        max_depth: int = 16,
+    ) -> dict[str, SourceRevision]: ...
+
+    async def revalidate(
+        self,
+        scope: MemoryScope,
+        memory_id: str,
+        *,
+        reason: str = "",
+        actor: str = "",
+    ) -> SourceRevision: ...
 
     async def rebuild(self, scope: MemoryScope) -> int: ...
 

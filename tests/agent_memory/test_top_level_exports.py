@@ -48,6 +48,7 @@ from mnemocore.agent_memory import canonical as canonical_mod
 from mnemocore.agent_memory import checks as checks_mod
 from mnemocore.agent_memory import client as client_mod
 from mnemocore.agent_memory import conflicts as conflicts_mod
+from mnemocore.agent_memory import context as context_mod
 from mnemocore.agent_memory import erasure as erasure_mod
 from mnemocore.agent_memory import errors as errors_mod
 from mnemocore.agent_memory import hashchain as hashchain_mod
@@ -98,7 +99,7 @@ EXPERIMENTAL_FROM_TOP_LEVEL = frozenset(
         "verdict_from_tests",
     }
 )
-STABLE_TOP_LEVEL_EXPORT_COUNT = 117
+STABLE_TOP_LEVEL_EXPORT_COUNT = 120
 
 
 def test_top_level_exports_identity_and_all() -> None:
@@ -158,6 +159,7 @@ def test_top_level_exports_identity_and_all() -> None:
         "ReviewPolicy": review_mod.ReviewPolicy,
         "ReviewSubmissionResult": review_mod.ReviewSubmissionResult,
         "RunResult": sleep_mod.RunResult,
+        "SOURCE_REVISED_MARKER": context_mod.SOURCE_REVISED_MARKER,
         "ScopeError": errors_mod.ScopeError,
         "ScopedEmbeddingCache": semantic_mod.ScopedEmbeddingCache,
         "ScopedFTSIndex": fts_mod.ScopedFTSIndex,
@@ -165,6 +167,7 @@ def test_top_level_exports_identity_and_all() -> None:
         "SemanticEmbedder": semantic_mod.SemanticEmbedder,
         "SleepReport": sleep_mod.SleepReport,
         "SleepTask": sleep_mod.SleepTask,
+        "SourceRevision": models_mod.SourceRevision,
         "SourceTrust": provenance_mod.SourceTrust,
         "StorageError": errors_mod.StorageError,
         "StoreManifest": manifest_mod.StoreManifest,
@@ -201,6 +204,7 @@ def test_top_level_exports_identity_and_all() -> None:
         "pack_context": packer_mod.pack_context,
         "parse_temporal_query": query_parser_mod.parse_temporal_query,
         "render_blocks_prompt": blocks_mod.render_blocks_prompt,
+        "render_context_item": context_mod.render_context_item,
         "run_sleep_cycle": sleep_mod.run_sleep_cycle,
         "verdict_from_checks": checks_mod.verdict_from_checks,
         "verdict_from_tests": checks_mod.verdict_from_tests,
@@ -335,12 +339,15 @@ def test_export_surface_is_consistent_across_both_levels() -> None:
         "MemoryStore",
         "MemoryWrite",
         "RecallResult",
+        "SOURCE_REVISED_MARKER",
+        "SourceRevision",
         "SyncMemorySession",
         "admit_or_skip",
         "append_block",
         "delete_block",
         "get_block",
         "list_blocks",
+        "render_context_item",
         "replace_block",
         "upsert_block",
         "utc_now",

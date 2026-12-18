@@ -8,7 +8,13 @@ from pathlib import Path
 
 from mnemocore.agent_memory import MemoryKind, MemoryScope
 from mnemocore.agent_memory.client import AgentMemory, SyncAgentMemory
-from mnemocore.agent_memory.hashchain import salted_commitment, verify_commitments
+from mnemocore.agent_memory.hashchain import (
+    REVALIDATED_EVENT_TYPE,
+    append_journal_entry,
+    revalidation_ancestry_digest,
+    salted_commitment,
+    verify_commitments,
+)
 from mnemocore.agent_memory.portable import export_bundle, import_bundle
 from mnemocore.cli import v3_cli
 from tests.agent_memory.test_schema_v2 import _create_v2_database
@@ -268,3 +274,104 @@ def test_verify_commitments_reads_one_snapshot_and_leaves_no_transaction(
         assert verify_commitments(conn, SCOPE.scope_key).valid
         assert conn.in_transaction  # a caller-owned transaction is left open
         conn.rollback()
+
+
+# ---------------------------------------------------------------------------
+# Revalidation entries are bound to the memory's content commitment
+# ---------------------------------------------------------------------------
+
+
+def _derived_pair(memory: SyncAgentMemory) -> tuple[str, str]:
+    fact = memory.remember("Atlas listens on 47319.", kind=MemoryKind.FACT)
+    note = memory.remember_derived(
+        "Handoff: Atlas on 47319.", source_memory_ids=[fact.id]
+    )
+    memory.supersede(
+        fact.id, "Atlas listens on 51842.", effective_at="2026-12-01T00:00:00Z"
+    )
+    return fact.id, note.id
+
+
+def _forge_revalidation(db: Path, memory_id: str, **payload_overrides) -> None:
+    """Append a forged ``revalidated`` entry the way a DB writer without the key could."""
+    with closing(sqlite3.connect(db)) as conn:
+        content_hash = conn.execute(
+            "SELECT content_hash FROM memory_commitments WHERE memory_id = ?",
+            (memory_id,),
+        ).fetchone()[0]
+        ancestors = {"forged-ancestor": "forged-ancestor"}
+        payload = {
+            "status": "active",
+            "ancestors": ancestors,
+            "ancestry_digest": revalidation_ancestry_digest(ancestors),
+        }
+        payload.update(payload_overrides)
+        commitment = payload.pop("commitment", content_hash)
+        append_journal_entry(
+            conn,
+            scope_key=SCOPE.scope_key,
+            event_type=REVALIDATED_EVENT_TYPE,
+            memory_id=memory_id,
+            commitment=commitment,
+            payload=payload,
+        )
+        conn.commit()
+
+
+def test_revalidation_is_checked_and_valid(tmp_path: Path) -> None:
+    db = tmp_path / "m.db"
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        _, note_id = _derived_pair(memory)
+        memory.revalidate(note_id, reason="checked")
+        result = memory.verify_commitments()
+    assert result.valid is True
+    assert result.revalidation_checked_count == 1
+    assert result.revalidation_mismatched_ids == ()
+
+
+def test_revalidation_bound_to_another_commitment_is_caught(tmp_path: Path) -> None:
+    db = tmp_path / "m.db"
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        _, note_id = _derived_pair(memory)
+    _forge_revalidation(db, note_id, commitment="0" * 64)
+    result = _verify(db)
+    assert result.valid is False
+    assert result.revalidation_mismatched_ids == (note_id,)
+    assert result.mismatched_ids == ()
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        assert memory.source_revisions([note_id])[note_id].revalidated is False
+
+
+def test_revalidation_with_inconsistent_digest_is_reported(tmp_path: Path) -> None:
+    # ancestry_digest is an unkeyed consistency check, not forgery protection:
+    # an entry whose map and digest disagree is reported, nothing more.
+    db = tmp_path / "m.db"
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        fact_id, note_id = _derived_pair(memory)
+    _forge_revalidation(db, note_id, ancestry_digest="0" * 64)
+    result = _verify(db)
+    assert result.valid is False
+    assert result.revalidation_mismatched_ids == (note_id,)
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        verdict = memory.source_revisions([note_id])[note_id]
+        assert verdict.revalidated is False
+        assert verdict.stale_source_ids == (fact_id,)
+
+
+def test_revalidation_does_not_survive_erase_and_reimport(tmp_path: Path) -> None:
+    db = tmp_path / "m.db"
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        fact_id, note_id = _derived_pair(memory)
+        bundle = memory.export_bundle()
+        memory.revalidate(note_id)
+        assert memory.source_revisions([note_id])[note_id].revalidated is True
+        memory.erase([fact_id], cascade=True)
+        memory.import_bundle(bundle)
+        verdicts = memory.source_revisions([note_id])
+        result = memory.verify_commitments()
+    # The same id is back, with a fresh commitment and no live revalidation.
+    assert set(verdicts) == {note_id}
+    assert verdicts[note_id].revalidated is False
+    assert verdicts[note_id].source_revised_since_derivation is True
+    assert result.valid is True
+    assert result.revalidation_checked_count == 0

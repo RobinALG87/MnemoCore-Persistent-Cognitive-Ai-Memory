@@ -20,6 +20,7 @@ from mnemocore._surface import (
     build_context_config,
     collect_stats_sync,
     compile_context,
+    fetch_source_revisions_sync,
     list_all_sync,
     run_sync,
     serialize_block,
@@ -27,6 +28,7 @@ from mnemocore._surface import (
     serialize_recall_hit,
     serialize_record,
     serialize_scope,
+    serialize_source_revision,
     validate_identifier_text,
 )
 from mnemocore._version import __version__
@@ -38,6 +40,11 @@ from mnemocore.agent_memory import (
     MemoryStatus,
     SyncAgentMemory,
 )
+from mnemocore.agent_memory.context import (
+    SOURCE_REVISED_MARKER,
+    neutralize_source_revised_marker,
+)
+from mnemocore.agent_memory.models import SourceRevision
 from mnemocore.agent_memory.portable import restrict_bundle_file_permissions
 from mnemocore.agent_memory.untrusted import strip_invisible
 from mnemocore.hybrid import DreamError, DreamProviderError, SyncHybridMemoryRuntime
@@ -488,6 +495,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--reason", default=None, help="Optional restoration reason."
     )
 
+    p_revalidate = subparsers.add_parser(
+        "revalidate",
+        help="Re-affirm a derived memory against the current revisions of its sources.",
+    )
+    _add_common_options(p_revalidate, suppress_defaults=True)
+    p_revalidate.add_argument("memory_id", help="Derived memory record ID.")
+    p_revalidate.add_argument(
+        "--reason", default=None, help="Optional revalidation reason."
+    )
+    p_revalidate.add_argument(
+        "--actor", default=None, help="Optional identifier of who revalidated."
+    )
+
     p_trace = subparsers.add_parser(
         "trace-downstream",
         help="Trace all memories transitively derived from a root memory ID.",
@@ -594,6 +614,18 @@ def _terminal_safe(line: str) -> str:
     return strip_invisible(line, preserve_newlines=True)
 
 
+def _marked_content(content: str, revision: SourceRevision | None = None) -> str:
+    """Render stored *content* for the terminal, marked when its sources moved on.
+
+    Marker-like stored text is neutralized first, so only the prefix added
+    here for a revised *revision* can ever read as the marker.
+    """
+    safe = neutralize_source_revised_marker(content)
+    if revision is not None and revision.source_revised_since_derivation:
+        return f"{SOURCE_REVISED_MARKER} {safe}"
+    return safe
+
+
 def _emit(
     out: TextIO, payload: Any, *, as_json: bool, text_lines: Sequence[str]
 ) -> None:
@@ -660,7 +692,8 @@ def main(
                 payload,
                 as_json=as_json,
                 text_lines=[
-                    f"Remembered {record.id} [{record.kind.value}] (status={record.status.value}): {record.content}"
+                    f"Remembered {record.id} [{record.kind.value}] (status={record.status.value}): "
+                    + _marked_content(record.content)
                 ],
             )
             return 0
@@ -668,19 +701,31 @@ def main(
         if args.command == "recall":
             if not 1 <= args.limit <= _MAX_LIMIT:
                 raise ValueError(f"--limit must be between 1 and {_MAX_LIMIT}")
-            with SyncHybridMemoryRuntime.open(db_path, scope=scope) as runtime:
+            with (
+                SyncAgentMemory.open(db_path, scope=scope) as memory,
+                SyncHybridMemoryRuntime(memory, scope=scope) as runtime,
+            ):
                 kind_filter = MemoryKind(args.kind) if args.kind is not None else None
                 hits = runtime.recall(
                     scope, args.query, limit=args.limit, kind=kind_filter
                 )
+                revisions = fetch_source_revisions_sync(
+                    memory, [hit.memory.id for hit in hits]
+                )
             payload = {
                 "scope": serialize_scope(scope),
                 "count": len(hits),
-                "results": [serialize_recall_hit(hit) for hit in hits],
+                "results": [
+                    serialize_recall_hit(
+                        hit, source_revision=revisions.get(hit.memory.id)
+                    )
+                    for hit in hits
+                ],
             }
             lines = (
                 [
-                    f"{hit.memory.id} [{hit.memory.kind.value}] score={hit.score:.3f}: {hit.memory.content}"
+                    f"{hit.memory.id} [{hit.memory.kind.value}] score={hit.score:.3f}: "
+                    + _marked_content(hit.memory.content, revisions.get(hit.memory.id))
                     for hit in hits
                 ]
                 if hits
@@ -852,7 +897,7 @@ def main(
             for conflict in plan.conflicts[:5]:
                 lines.append(
                     f"  conflict {conflict.cluster_id} ({conflict.kind.value}): "
-                    f"{conflict.reason} across {len(conflict.member_ids)} records"
+                    f"{_marked_content(conflict.reason)} across {len(conflict.member_ids)} records"
                 )
             _emit(out, payload, as_json=as_json, text_lines=lines)
             return 0
@@ -1116,7 +1161,8 @@ def main(
                     }
                     lines = (
                         [
-                            f"{b.label} (v{b.version}, read_only={b.read_only}): {b.value}"
+                            f"{b.label} (v{b.version}, read_only={b.read_only}): "
+                            + _marked_content(b.value)
                             for b in blocks
                         ]
                         if blocks
@@ -1219,6 +1265,26 @@ def main(
                 serialize_record(record),
                 as_json=as_json,
                 text_lines=[f"Restored {record.id} (status={record.status.value})"],
+            )
+            return 0
+
+        if args.command == "revalidate":
+            if args.reason is not None and not args.reason.strip():
+                raise ValueError("--reason must be a non-empty string when provided")
+            actor = (
+                ""
+                if args.actor is None
+                else validate_identifier_text(args.actor, "--actor")
+            )
+            with SyncAgentMemory.open(db_path, scope=scope) as memory:
+                revision = memory.revalidate(
+                    args.memory_id, reason=args.reason or "", actor=actor
+                )
+            _emit(
+                out,
+                serialize_source_revision(revision),
+                as_json=as_json,
+                text_lines=[f"Revalidated {revision.memory_id}"],
             )
             return 0
 

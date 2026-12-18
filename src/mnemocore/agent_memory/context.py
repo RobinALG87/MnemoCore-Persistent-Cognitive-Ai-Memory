@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 
@@ -14,11 +15,90 @@ from .models import (
     MemoryReceipt,
     MemoryStatus,
     RecallResult,
+    SourceRevision,
 )
 
 _ASCII_SYMBOLS = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
 _ASCII_SYMBOL_SET = frozenset(_ASCII_SYMBOLS)
 _STRIP_ASCII_SYMBOLS = str.maketrans("", "", _ASCII_SYMBOLS)
+
+# Prefixed to the rendered text of a derived memory whose sources were revised
+# after it was written, so a model reading the context cannot mistake a stale
+# handoff for a current fact.
+SOURCE_REVISED_MARKER = "[SOURCE REVISED SINCE DERIVATION]"
+
+# Stored text never carries the trusted marker: marker-like runs become this.
+SOURCE_REVISED_PLACEHOLDER = "[ESCAPED_SOURCE_REVISED_MARKER]"
+
+_MARKER_WORD_SEPARATOR = r"[\s_-]*"
+_MARKER_PATTERN = (
+    r"\[\s*"
+    + _MARKER_WORD_SEPARATOR.join(
+        r"\s*".join(word) for word in ("source", "revised", "since", "derivation")
+    )
+    + r"\s*\]"
+)
+# Matched against folded text (see ``_fold_for_marker``), so it is lowercase.
+_FOLDED_MARKER_RE = re.compile(_MARKER_PATTERN)
+_ASCII_MARKER_RE = re.compile(_MARKER_PATTERN, re.IGNORECASE)
+
+
+def _fold_for_marker(text: str) -> tuple[str, list[int]]:
+    """Fold *text* for marker matching and map each folded char to its source.
+
+    Each character is NFKD-decomposed, stripped of combining marks (``Mn``) and
+    invisible format characters (``Cf``), and case-folded; ``index[i]`` is the
+    position in *text* that produced folded character ``i``.
+    """
+    folded: list[str] = []
+    index: list[int] = []
+    for position, char in enumerate(text):
+        for part in unicodedata.normalize("NFKD", char):
+            if unicodedata.category(part) in ("Mn", "Cf"):
+                continue
+            for folded_char in part.casefold():
+                folded.append(folded_char)
+                index.append(position)
+    return "".join(folded), index
+
+
+def neutralize_source_revised_marker(text: str) -> str:
+    """Replace every marker-like run in untrusted *text* with the placeholder.
+
+    Only :data:`SOURCE_REVISED_MARKER` emitted by MnemoCore itself may tell a
+    model that a memory is stale, so stored text must not be able to imitate
+    it.  Matching folds case, NFKC/NFKD compatibility forms (full-width
+    brackets and letters), combining marks, zero-width and other format
+    characters, whitespace between letters, and whitespace, ``_`` or ``-``
+    between words.
+    The rest of *text* is returned unchanged.
+
+    Cross-script homoglyphs (Cyrillic or Greek look-alike letters, exotic
+    bracket characters) are deliberately out of scope.  Such a forgery can only
+    make a current memory look stale, a denial-of-trust false positive; it can
+    never remove the marker from a record that really is stale, because the
+    trusted marker is added outside the neutralized content.
+    """
+    if not isinstance(text, str):
+        raise ValidationError("text must be a string")
+    if text.isascii():
+        return _ASCII_MARKER_RE.sub(SOURCE_REVISED_PLACEHOLDER, text)
+    folded, index = _fold_for_marker(text)
+    spans = [
+        (index[match.start()], index[match.end() - 1] + 1)
+        for match in _FOLDED_MARKER_RE.finditer(folded)
+    ]
+    if not spans:
+        return text
+    parts: list[str] = []
+    cursor = 0
+    for start, end in spans:
+        parts.append(text[cursor:start])
+        parts.append(SOURCE_REVISED_PLACEHOLDER)
+        cursor = end
+    parts.append(text[cursor:])
+    return "".join(parts)
+
 
 CONTEXT_LEVELS: tuple[tuple[str, tuple[MemoryKind, ...]], ...] = (
     ("core", (MemoryKind.PREFERENCE,)),
@@ -88,13 +168,37 @@ def estimate_tokens(content: str) -> int:
     return max(1, estimate)
 
 
+def render_context_item(item: ContextItem) -> str:
+    """Return *item*'s text for a prompt, marking it when its sources moved on.
+
+    A source-revised item stays visible for audit ("what did we tell the next
+    shift?") but is prefixed with :data:`SOURCE_REVISED_MARKER`.  The content
+    itself passes through :func:`neutralize_source_revised_marker` first, so
+    only the prefix can ever read as the marker.
+    """
+    if not isinstance(item, ContextItem):
+        raise ValidationError("item must be a ContextItem")
+    content = neutralize_source_revised_marker(item.content)
+    if item.source_revised_since_derivation:
+        return f"{SOURCE_REVISED_MARKER} {content}"
+    return content
+
+
 def compile_context_pack(
     query: str,
     *,
     token_budget: int,
     results_by_level: Mapping[str, Sequence[RecallResult]],
+    source_revisions: Mapping[str, SourceRevision] | None = None,
 ) -> ContextPack:
-    """Select explainable recall results into a fixed-priority bounded briefing."""
+    """Select explainable recall results into a fixed-priority bounded briefing.
+
+    Active results that match but exceed the remaining budget are reported in
+    ``ContextPack.skipped_ids`` rather than dropped silently.
+    ``source_revisions`` maps memory ids to their read-time staleness verdict;
+    it is stamped onto each selected item's receipt and never affects which
+    items are selected.
+    """
     if not isinstance(query, str) or not query.strip():
         raise ValidationError("query must not be blank")
     if (
@@ -105,10 +209,20 @@ def compile_context_pack(
         raise ValidationError("token_budget must be a positive integer")
     if not isinstance(results_by_level, Mapping):
         raise ValidationError("results_by_level must be a mapping")
+    if source_revisions is None:
+        source_revisions = {}
+    elif not isinstance(source_revisions, Mapping) or any(
+        not isinstance(revision, SourceRevision) or revision.memory_id != memory_id
+        for memory_id, revision in source_revisions.items()
+    ):
+        raise ValidationError(
+            "source_revisions must map each memory id to its own SourceRevision"
+        )
 
     remaining = token_budget
     selected: dict[str, list[ContextItem]] = {level: [] for level, _ in CONTEXT_LEVELS}
     seen_memory_ids: set[str] = set()
+    skipped_ids: dict[str, None] = {}
     for level, _ in CONTEXT_LEVELS:
         level_results = results_by_level.get(level, ())
         if isinstance(level_results, (str, bytes)) or not isinstance(
@@ -129,7 +243,9 @@ def compile_context_pack(
                 continue
             token_count = estimate_tokens(memory.content)
             if token_count > remaining:
+                skipped_ids[memory.id] = None
                 continue
+            revision = source_revisions.get(memory.id)
             selected[level].append(
                 ContextItem(
                     content=memory.content,
@@ -142,10 +258,19 @@ def compile_context_pack(
                         reason=result.reason,
                         evidence_ids=result.evidence_ids,
                         estimated_tokens=token_count,
+                        source_revised_since_derivation=(
+                            revision is not None
+                            and revision.source_revised_since_derivation
+                        ),
+                        stale_source_ids=(
+                            () if revision is None else revision.stale_source_ids
+                        ),
                     ),
                 )
             )
             seen_memory_ids.add(memory.id)
+            # A larger duplicate of this id may have been skipped earlier.
+            skipped_ids.pop(memory.id, None)
             remaining -= token_count
 
     return ContextPack(
@@ -157,4 +282,5 @@ def compile_context_pack(
         episodic=tuple(selected["episodic"]),
         semantic=tuple(selected["semantic"]),
         procedural=tuple(selected["procedural"]),
+        skipped_ids=tuple(skipped_ids),
     )

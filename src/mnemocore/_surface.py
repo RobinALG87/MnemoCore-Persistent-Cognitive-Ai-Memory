@@ -35,7 +35,7 @@ from mnemocore.agent_memory import (
     UtilityStats,
     compile_cache_stable_context,
 )
-from mnemocore.agent_memory.models import MAX_IDENTIFIER_LENGTH
+from mnemocore.agent_memory.models import MAX_IDENTIFIER_LENGTH, SourceRevision
 
 if TYPE_CHECKING:
     from mnemocore.hybrid import HybridMemoryRuntime, HybridRecallResult
@@ -84,8 +84,38 @@ def serialize_scope(scope: MemoryScope) -> dict[str, Any]:
     }
 
 
-def serialize_record(record: MemoryRecord) -> dict[str, Any]:
+def _verdict_fields(revision: SourceRevision) -> dict[str, Any]:
     return {
+        "source_revised_since_derivation": revision.source_revised_since_derivation,
+        "stale_source_ids": list(revision.stale_source_ids),
+        "revalidated": revision.revalidated,
+    }
+
+
+def serialize_source_revision(revision: SourceRevision) -> dict[str, Any]:
+    """Serialize a read-time source revision verdict."""
+    return {"memory_id": revision.memory_id, **_verdict_fields(revision)}
+
+
+def _with_source_revision(
+    payload: dict[str, Any], memory_id: str, revision: SourceRevision | None
+) -> dict[str, Any]:
+    """Append *revision*'s staleness keys to a record payload, if supplied.
+
+    A verdict for another memory is rejected rather than attached.
+    """
+    if revision is None:
+        return payload
+    if not isinstance(revision, SourceRevision) or revision.memory_id != memory_id:
+        raise ValueError(f"source_revision does not describe memory {memory_id!r}")
+    return {**payload, **_verdict_fields(revision)}
+
+
+def serialize_record(
+    record: MemoryRecord, *, source_revision: SourceRevision | None = None
+) -> dict[str, Any]:
+    """Serialize *record*; a supplied verdict adds its three staleness keys."""
+    payload: dict[str, Any] = {
         "id": record.id,
         "scope": serialize_scope(record.scope),
         "kind": record.kind.value,
@@ -100,10 +130,14 @@ def serialize_record(record: MemoryRecord) -> dict[str, Any]:
         "created_at": record.created_at.isoformat(),
         "updated_at": record.updated_at.isoformat(),
     }
+    return _with_source_revision(payload, record.id, source_revision)
 
 
-def serialize_recall_hit(hit: HybridRecallResult) -> dict[str, Any]:
-    return {
+def serialize_recall_hit(
+    hit: HybridRecallResult, *, source_revision: SourceRevision | None = None
+) -> dict[str, Any]:
+    """Serialize *hit*; a supplied verdict adds its three staleness keys."""
+    payload: dict[str, Any] = {
         "id": hit.memory.id,
         "kind": hit.memory.kind.value,
         "content": hit.memory.content,
@@ -121,6 +155,7 @@ def serialize_recall_hit(hit: HybridRecallResult) -> dict[str, Any]:
         "valid_to": hit.memory.valid_to.isoformat() if hit.memory.valid_to else None,
         "created_at": hit.memory.created_at.isoformat(),
     }
+    return _with_source_revision(payload, hit.memory.id, source_revision)
 
 
 def serialize_history_entry(entry: MemoryHistoryEntry) -> dict[str, Any]:
@@ -289,6 +324,22 @@ def build_context_config(arguments: Mapping[str, Any]) -> CacheStableContextConf
     return CacheStableContextConfig(**values)
 
 
+async def fetch_source_revisions(
+    memory: AgentMemory, memory_ids: Sequence[str]
+) -> Mapping[str, SourceRevision]:
+    """Read source revision verdicts for *memory_ids* in one read-only call.
+
+    Ids are deduplicated in order.  A legacy duck-typed memory facade without
+    ``source_revisions`` yields no verdicts; storage errors propagate.
+    """
+    unique_ids = list(dict.fromkeys(memory_ids))
+    read_verdicts = getattr(memory, "source_revisions", None)
+    if not unique_ids or read_verdicts is None:
+        return {}
+    revisions: Mapping[str, SourceRevision] = await read_verdicts(unique_ids)
+    return revisions
+
+
 async def compile_context(
     memory: AgentMemory,
     scope: MemoryScope,
@@ -304,7 +355,8 @@ async def compile_context(
     Records hidden for *model_id* are removed from both the stable prefix and
     the dynamic tail.  When *query* is set and no *runtime* is supplied, a
     temporary exact-scope runtime is used for the tail recall (it never closes
-    the borrowed *memory*).
+    the borrowed *memory*).  Source revision verdicts for every candidate are
+    read in one call, so stale derived records carry the staleness marker.
     """
     if runtime is not None:
         cached_active = await runtime.active_records_snapshot()
@@ -342,12 +394,20 @@ async def compile_context(
                 )
             finally:
                 temp_runtime._release_projections()
+    source_revisions = await fetch_source_revisions(
+        memory,
+        [
+            *(record.id for record in active_records),
+            *(hit.memory.id for hit in dynamic_hits),
+        ],
+    )
     return compile_cache_stable_context(
         active_records,
         blocks=blocks,
         dynamic_hits=dynamic_hits,
         config=config,
         history_by_id=history_by_id,
+        source_revisions=source_revisions,
     )
 
 
@@ -386,3 +446,9 @@ def list_all_sync(
 
 def collect_stats_sync(memory: SyncAgentMemory, scope: MemoryScope) -> dict[str, Any]:
     return run_sync(memory, lambda client: collect_stats(client, scope))
+
+
+def fetch_source_revisions_sync(
+    memory: SyncAgentMemory, memory_ids: Sequence[str]
+) -> Mapping[str, SourceRevision]:
+    return run_sync(memory, lambda client: fetch_source_revisions(client, memory_ids))

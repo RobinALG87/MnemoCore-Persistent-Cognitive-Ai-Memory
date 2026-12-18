@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Sequence
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, TypeVar
 
 from .errors import ValidationError
+
+# Stays below SQLite's historical 999 bound-parameter limit with headroom for
+# the extra parameters a statement binds alongside an ``IN (...)`` list.
+SQL_CHUNK_SIZE = 399
+
+_T = TypeVar("_T")
 
 
 def format_utc_micro(value: datetime) -> str:
@@ -47,3 +54,11 @@ def key_to_bytes(key: Any, name: str, error: type[Exception], expected: str) -> 
 
 def is_positive_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def iter_chunks(
+    items: Sequence[_T], size: int = SQL_CHUNK_SIZE
+) -> Iterator[Sequence[_T]]:
+    """Yield consecutive slices of *items* of at most *size* elements."""
+    for start in range(0, len(items), size):
+        yield items[start : start + size]

@@ -44,6 +44,7 @@ from .models import (
 )
 from .provenance import MAX_CAVEAT_COUNT, Provenance, SourceTrust
 from .sqlite_codecs import _timestamp_from_storage, _timestamp_to_storage
+from .sqlite_revision import derivation_lineage
 from .sqlite_writes import _canonical_json, _record_observation_payload
 from .tx import write_tx
 from .utility import UtilityLedger
@@ -349,9 +350,9 @@ def _export_memories(
     ).fetchall()
     memories: list[dict[str, Any]] = []
     exported_ids: set[str] = set()
+    decoded: list[tuple[str, dict[str, Any]]] = []
     for row in rows:
         memory_id = str(row[0])
-        exported_ids.add(memory_id)
         try:
             metadata = json.loads(str(row[3]))
         except (TypeError, ValueError) as error:
@@ -360,6 +361,15 @@ def _export_memories(
             ) from error
         if not isinstance(metadata, dict):
             raise BundleError(f"metadata_json for memory {memory_id!r} must be a dict")
+        decoded.append((memory_id, metadata))
+    lineage = derivation_lineage(
+        conn,
+        scope_key,
+        [memory_id for memory_id, metadata in decoded if _provenance_sources(metadata)],
+    )
+    for row, (memory_id, metadata) in zip(rows, decoded):
+        exported_ids.add(memory_id)
+        metadata = _resolve_revision_sources(metadata, lineage.get(memory_id))
         memories.append(
             {
                 "id": memory_id,
@@ -388,6 +398,47 @@ def _export_memories(
             }
         )
     return memories, exported_ids
+
+
+def _provenance_sources(metadata: Mapping[str, Any]) -> list[Any]:
+    provenance = metadata.get("provenance")
+    if isinstance(provenance, Mapping):
+        sources = provenance.get("derived_from")
+        if isinstance(sources, list):
+            return sources
+    return []
+
+
+def _resolve_revision_sources(
+    metadata: dict[str, Any],
+    lineage: tuple[frozenset[str], tuple[str, ...]] | None,
+) -> dict[str, Any]:
+    """Export a replacement's revision edge as derivation, not as a dangling id.
+
+    ``supersede()`` records the predecessor in the replacement's
+    ``provenance.derived_from`` for traceability. Superseded rows are never
+    exported, so a bundle would otherwise carry a derivation edge to a memory
+    the importer cannot resolve. Each predecessor id is replaced by the
+    predecessor's own effective derivation sources (the transparent rule shared
+    with source-revision verdicts), so a plain replacement exports with no
+    sources and a replacement of a derived fact exports with that fact's
+    sources. Memories without predecessors are exported unchanged.
+    """
+    if lineage is None:
+        return metadata
+    predecessors, parents = lineage
+    if not predecessors:
+        return metadata
+    kept = [
+        source
+        for source in _provenance_sources(metadata)
+        if not (isinstance(source, str) and source.strip() in predecessors)
+    ]
+    kept.extend(parent for parent in parents if parent not in kept)
+    return {
+        **metadata,
+        "provenance": {**metadata["provenance"], "derived_from": kept},
+    }
 
 
 def _export_relations(

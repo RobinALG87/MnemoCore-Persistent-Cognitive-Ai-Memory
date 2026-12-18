@@ -42,6 +42,7 @@ from .conflicts import (
     detect_contradictions,
     find_contradictions,
 )
+from .context import SOURCE_REVISED_MARKER, render_context_item
 from .erasure import ErasureReceipt
 from .errors import (
     AgentMemoryError,
@@ -79,6 +80,7 @@ from .models import (
     MemoryScope,
     MemoryStatus,
     RecallResult,
+    SourceRevision,
     utc_now,
 )
 from .portable import (
@@ -173,8 +175,10 @@ __all__ = [
     "ReviewItem",
     "ReviewPolicy",
     "ReviewSubmissionResult",
+    "SOURCE_REVISED_MARKER",
     "STATEFUL_CONTRADICTION_KINDS",
     "ScopeError",
+    "SourceRevision",
     "SourceTrust",
     "StorageError",
     "StoreManifest",
@@ -203,6 +207,7 @@ __all__ = [
     "list_blocks",
     "measure_prefix_stability",
     "render_blocks_prompt",
+    "render_context_item",
     "replace_block",
     "upsert_block",
     "utc_now",

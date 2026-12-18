@@ -513,6 +513,77 @@ def _normalize_context_items(
     return items
 
 
+def _normalize_memory_id_tuple(value: Any, name: str) -> tuple[str, ...]:
+    """Return *value* as an order-preserving, deduplicated tuple of memory ids."""
+    if isinstance(value, (str, bytes)):
+        raise ValidationError(f"{name} must be a sequence of strings")
+    try:
+        items = tuple(value)
+    except TypeError as error:
+        raise ValidationError(f"{name} must be a sequence of strings") from error
+    if any(not isinstance(item, str) or not item for item in items):
+        raise ValidationError(f"{name} must contain non-empty strings")
+    for item in items:
+        _reject_surrogates(item, name)
+    return tuple(dict.fromkeys(items))
+
+
+def _normalize_source_revision_fields(
+    revised: Any, stale_source_ids: Any
+) -> tuple[str, ...]:
+    """Validate the paired staleness fields and return the normalized ids.
+
+    The flag and the id list always travel together: a revised memory names at
+    least one stale source, and a memory that is not revised names none.
+    """
+    if not isinstance(revised, bool):
+        raise ValidationError("source_revised_since_derivation must be a boolean")
+    stale_ids = _normalize_memory_id_tuple(stale_source_ids, "stale_source_ids")
+    if revised and not stale_ids:
+        raise ValidationError(
+            "source_revised_since_derivation requires at least one stale_source_id"
+        )
+    if stale_ids and not revised:
+        raise ValidationError(
+            "stale_source_ids requires source_revised_since_derivation"
+        )
+    return stale_ids
+
+
+@dataclass(frozen=True, slots=True)
+class SourceRevision:
+    """Read-time verdict on whether a derived memory's sources moved on.
+
+    ``source_revised_since_derivation`` is true when any transitive
+    ``derived_from`` ancestor is no longer the live, active revision the memory
+    was derived from, and no explicit revalidation of this exact memory still
+    holds. ``stale_source_ids`` names those ancestors. ``revalidated`` is true
+    only while a recorded revalidation of this memory matches every ancestor's
+    current supersession head.
+    """
+
+    memory_id: str
+    source_revised_since_derivation: bool = False
+    stale_source_ids: tuple[str, ...] = ()
+    revalidated: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.memory_id, str) or not self.memory_id:
+            raise ValidationError("memory_id must be a non-empty string")
+        _reject_surrogates(self.memory_id, "memory_id")
+        object.__setattr__(
+            self,
+            "stale_source_ids",
+            _normalize_source_revision_fields(
+                self.source_revised_since_derivation, self.stale_source_ids
+            ),
+        )
+        if not isinstance(self.revalidated, bool):
+            raise ValidationError("revalidated must be a boolean")
+        if self.revalidated and self.source_revised_since_derivation:
+            raise ValidationError("a revalidated memory cannot also be source-revised")
+
+
 @dataclass(frozen=True, slots=True)
 class MemoryReceipt:
     """Provenance for either a timeline explanation or a compiled context item."""
@@ -531,8 +602,17 @@ class MemoryReceipt:
     relations: tuple[MemoryRelation, ...] = ()
     history: tuple[MemoryHistoryEntry, ...] = ()
     explanation: str = ""
+    source_revised_since_derivation: bool = False
+    stale_source_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "stale_source_ids",
+            _normalize_source_revision_fields(
+                self.source_revised_since_derivation, self.stale_source_ids
+            ),
+        )
         if self.memory is not None:
             if not isinstance(self.memory, MemoryRecord):
                 raise ValidationError("memory must be a MemoryRecord")
@@ -604,6 +684,16 @@ class ContextItem:
         if not isinstance(self.receipt, MemoryReceipt):
             raise ValidationError("receipt must be a MemoryReceipt")
 
+    @property
+    def source_revised_since_derivation(self) -> bool:
+        """Whether a source of this item was revised after it was derived."""
+        return self.receipt.source_revised_since_derivation
+
+    @property
+    def stale_source_ids(self) -> tuple[str, ...]:
+        """The transitive sources that make this item stale, if any."""
+        return self.receipt.stale_source_ids
+
 
 @dataclass(frozen=True, slots=True)
 class ContextPack:
@@ -617,6 +707,8 @@ class ContextPack:
     episodic: tuple[ContextItem, ...] = ()
     semantic: tuple[ContextItem, ...] = ()
     procedural: tuple[ContextItem, ...] = ()
+    # Active recall results that matched but did not fit the remaining budget.
+    skipped_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.query, str) or not self.query.strip():
@@ -632,3 +724,7 @@ class ContextPack:
         for name in ("core", "working", "episodic", "semantic", "procedural"):
             items = _normalize_context_items(getattr(self, name), name, seen_memory_ids)
             object.__setattr__(self, name, items)
+        skipped_ids = _normalize_memory_id_tuple(self.skipped_ids, "skipped_ids")
+        if not seen_memory_ids.isdisjoint(skipped_ids):
+            raise ValidationError("skipped_ids must not name a selected memory_id")
+        object.__setattr__(self, "skipped_ids", skipped_ids)
