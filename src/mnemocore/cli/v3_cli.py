@@ -10,7 +10,7 @@ import sqlite3
 import stat
 import sys
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
@@ -20,6 +20,7 @@ from mnemocore._surface import (
     build_context_config,
     collect_stats_sync,
     compile_context,
+    export_jsonl_records_sync,
     fetch_source_revisions_sync,
     list_all_sync,
     run_sync,
@@ -351,23 +352,33 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     p_export = subparsers.add_parser(
-        "export", help="Export a portable hash-verified memory bundle."
+        "export",
+        help="Export a portable hash-verified memory bundle or JSONL memory records.",
     )
     _add_common_options(p_export, suppress_defaults=True)
     p_export.add_argument(
+        "--format",
+        default="json",
+        choices=("json", "jsonl"),
+        help=(
+            "Export format: 'json' portable bundle (default) or "
+            "'jsonl' newline-delimited memory records."
+        ),
+    )
+    p_export.add_argument(
         "--output",
         default=None,
-        help="Optional output JSON file path (prints to stdout when omitted).",
+        help="Optional output file path (prints to stdout when omitted).",
     )
     p_export.add_argument(
         "--no-blocks",
         action="store_true",
-        help="Exclude pinned memory blocks from the exported bundle.",
+        help="Exclude pinned memory blocks from the exported JSON bundle.",
     )
     p_export.add_argument(
         "--no-utility",
         action="store_true",
-        help="Exclude utility ledger statistics from the exported bundle.",
+        help="Exclude utility ledger statistics from the exported JSON bundle.",
     )
     p_export.add_argument(
         "--allow-secrets",
@@ -377,7 +388,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_export.add_argument(
         "--signing-key-env",
         default=None,
-        help="Environment variable name containing the HMAC-SHA256 bundle signing key.",
+        help=(
+            "Environment variable name containing the HMAC-SHA256 bundle signing key "
+            "(--format json only)."
+        ),
     )
 
     p_import = subparsers.add_parser(
@@ -624,6 +638,24 @@ def _marked_content(content: str, revision: SourceRevision | None = None) -> str
     if revision is not None and revision.source_revised_since_derivation:
         return f"{SOURCE_REVISED_MARKER} {safe}"
     return safe
+
+
+def _format_jsonl_records(records: Sequence[Mapping[str, Any]]) -> str:
+    """Serialize exported memory records as deterministic UTF-8 JSONL."""
+    return "".join(
+        json.dumps(
+            record,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        .replace("\u0085", "\\u0085")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+        + "\n"
+        for record in records
+    )
 
 
 def _emit(
@@ -1089,6 +1121,40 @@ def main(
             return 0
 
         if args.command == "export":
+            if args.format == "jsonl":
+                if args.signing_key_env is not None:
+                    raise ValueError(
+                        "--signing-key-env is not supported with --format jsonl "
+                        "(JSONL exports are unsigned)"
+                    )
+                with SyncAgentMemory.open(db_path, scope=scope) as memory:
+                    records = export_jsonl_records_sync(
+                        memory,
+                        allow_secrets=args.allow_secrets,
+                    )
+                jsonl_text = _format_jsonl_records(records)
+                if args.output is not None:
+                    _write_restricted_text(Path(args.output), jsonl_text)
+                    summary = {
+                        "output": str(args.output),
+                        "format": "jsonl",
+                        "memories": len(records),
+                    }
+                    _emit(
+                        out,
+                        summary,
+                        as_json=as_json,
+                        text_lines=[
+                            f"Exported {summary['memories']} memories to {args.output} "
+                            "(format=jsonl)"
+                        ],
+                    )
+                else:
+                    if jsonl_text:
+                        out.write(jsonl_text)
+                    out.flush()
+                return 0
+
             signing_key = _read_signing_key_from_env(args.signing_key_env)
             with SyncAgentMemory.open(db_path, scope=scope) as memory:
                 bundle = memory.export_bundle(

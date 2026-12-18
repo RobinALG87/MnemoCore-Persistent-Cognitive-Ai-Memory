@@ -333,9 +333,9 @@ def _scope_payload(scope: MemoryScope) -> dict[str, Any]:
     }
 
 
-def _export_memories(
+def _load_exportable_memories(
     conn: sqlite3.Connection, scope_key: str
-) -> tuple[list[dict[str, Any]], set[str]]:
+) -> list[dict[str, Any]]:
     placeholders = ", ".join("?" for _ in _EXCLUDED_EXPORT_STATUSES)
     rows = conn.execute(
         f"""
@@ -348,8 +348,6 @@ def _export_memories(
         """,
         (scope_key, *_EXCLUDED_EXPORT_STATUSES),
     ).fetchall()
-    memories: list[dict[str, Any]] = []
-    exported_ids: set[str] = set()
     decoded: list[tuple[str, dict[str, Any]]] = []
     for row in rows:
         memory_id = str(row[0])
@@ -367,19 +365,17 @@ def _export_memories(
         scope_key,
         [memory_id for memory_id, metadata in decoded if _provenance_sources(metadata)],
     )
+    memories: list[dict[str, Any]] = []
     for row, (memory_id, metadata) in zip(rows, decoded):
-        exported_ids.add(memory_id)
         metadata = _resolve_revision_sources(metadata, lineage.get(memory_id))
         memories.append(
             {
                 "id": memory_id,
                 "kind": str(row[1]),
                 "content": str(row[2]),
-                "metadata": _encode_value(metadata, f"memories[{memory_id}].metadata"),
+                "metadata": metadata,
                 "status": str(row[4]),
-                "confidence_milli": _float_to_milli(
-                    float(row[5]), f"memories[{memory_id}].confidence"
-                ),
+                "confidence": float(row[5]),
                 "observed_at": _parse_timestamp(
                     row[6], f"memories[{memory_id}].observed_at"
                 ),
@@ -397,7 +393,20 @@ def _export_memories(
                 ),
             }
         )
-    return memories, exported_ids
+    return memories
+
+
+def _export_memories(
+    conn: sqlite3.Connection, scope_key: str
+) -> tuple[list[dict[str, Any]], set[str]]:
+    memories = _load_exportable_memories(conn, scope_key)
+    for record in memories:
+        prefix = f"memories[{record['id']}]"
+        record["metadata"] = _encode_value(record["metadata"], f"{prefix}.metadata")
+        record["confidence_milli"] = _float_to_milli(
+            record.pop("confidence"), f"{prefix}.confidence"
+        )
+    return memories, {record["id"] for record in memories}
 
 
 def _provenance_sources(metadata: Mapping[str, Any]) -> list[Any]:
@@ -638,14 +647,9 @@ def _compute_bundle_hmac(body: Mapping[str, Any], signing_key: bytes | str) -> s
     return hmac.new(key_bytes, canonical_body, hashlib.sha256).hexdigest()
 
 
-def _scan_exported_bundle_secrets(
+def _scan_memory_secrets(
     memories: Sequence[Mapping[str, Any]],
     decoded_metadata_by_id: Mapping[str, Mapping[str, Any]],
-    relations: Sequence[Mapping[str, Any]],
-    blocks: Sequence[Mapping[str, Any]],
-    utility: Sequence[Mapping[str, Any]],
-    utility_context: Sequence[Mapping[str, Any]],
-    model_decisions: Sequence[Mapping[str, Any]] = (),
 ) -> None:
     for idx, mem in enumerate(memories):
         mem_id = str(mem["id"])
@@ -655,6 +659,18 @@ def _scan_exported_bundle_secrets(
         _scan_secrets_recursive(
             decoded_metadata_by_id[mem_id], f"export.memories[{idx}].metadata"
         )
+
+
+def _scan_exported_bundle_secrets(
+    memories: Sequence[Mapping[str, Any]],
+    decoded_metadata_by_id: Mapping[str, Mapping[str, Any]],
+    relations: Sequence[Mapping[str, Any]],
+    blocks: Sequence[Mapping[str, Any]],
+    utility: Sequence[Mapping[str, Any]],
+    utility_context: Sequence[Mapping[str, Any]],
+    model_decisions: Sequence[Mapping[str, Any]] = (),
+) -> None:
+    _scan_memory_secrets(memories, decoded_metadata_by_id)
     for idx, rel in enumerate(relations):
         rel_type = str(rel["relation_type"])
         if rel_type:
@@ -759,6 +775,18 @@ def export_bundle(
     if signature is not None:
         envelope["hmac_sha256"] = signature
     return envelope
+
+
+def export_jsonl_records(
+    conn: sqlite3.Connection, scope: MemoryScope, *, allow_secrets: bool = False
+) -> list[dict[str, Any]]:
+    """Export the same memories as a bundle, keeping ordinary JSON numbers."""
+    memories = _load_exportable_memories(conn, scope.scope_key)
+    if not allow_secrets:
+        _scan_memory_secrets(memories, {m["id"]: m["metadata"] for m in memories})
+    for record in memories:
+        record["scope"] = _scope_payload(scope)
+    return memories
 
 
 def verify_bundle(

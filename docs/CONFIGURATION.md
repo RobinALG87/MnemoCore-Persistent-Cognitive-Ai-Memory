@@ -201,7 +201,7 @@ Key subcommand flags:
 - `recall --limit <N> --kind <kind>` — Pre-truncation `MemoryKind` filter
 - `compile-context [--query <text>] [--limit <N>]` — Compile prompt-cache-stable context
 - `quarantine <memory_id> --reason <text>` / `restore <memory_id> [--reason <text>]` / `trace-downstream <memory_id>`
-- `export [--output <path>] [--no-blocks] [--no-utility] [--allow-secrets] [--signing-key-env <VAR>]`
+- `export [--format {json,jsonl}] [--output <path>] [--no-blocks] [--no-utility] [--allow-secrets] [--signing-key-env <VAR>]`
 - `import <bundle_path> [--trust-ledger] [--allow-rescope] [--signing-key-env <VAR>]`
 
 ### Stdio MCP Server Flags (`mnemocore-mcp`)

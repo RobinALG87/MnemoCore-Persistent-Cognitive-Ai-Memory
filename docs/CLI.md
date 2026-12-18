@@ -36,7 +36,7 @@ python -m mnemocore.cli.v3_cli --help
 | `mnemocore-v3 manifest` | - | Emit the content-free self-hashing store manifest. |
 | `mnemocore-v3 dream` | `--similarity` `--batch-size` `--max-clusters` `--max-usd` `--model` `--include-superseded` | Plan a bounded, offline memory-dreaming pass (no model calls). |
 | `mnemocore-v3 onboard` | `--answers` `--apply` | Plan or apply guided scope onboarding (dry-run by default). |
-| `mnemocore-v3 export` | `--output` `--no-blocks` `--no-utility` `--allow-secrets` `--signing-key-env` | Export a portable hash-verified memory bundle. |
+| `mnemocore-v3 export` | `--format` `--output` `--no-blocks` `--no-utility` `--allow-secrets` `--signing-key-env` | Export a portable hash-verified memory bundle or JSONL memory records. |
 | `mnemocore-v3 import` | `<bundle_path>` `--trust-ledger` `--allow-rescope` `--signing-key-env` | Verify and import a portable memory bundle into the scope. |
 | `mnemocore-v3 blocks` | - | Manage pinned core memory blocks in the bound scope. |
 | `mnemocore-v3 blocks list` | - | List pinned memory blocks. |
@@ -326,22 +326,38 @@ mnemocore-v3 --db ./memory.db manifest --json
 
 ### `export`
 
-Export a canonical, hash-verified `mnemocore.portable/1` bundle. Secrets are scanned and rejected by default (`--allow-secrets` required to override). Bundle files written with `--output` are created atomically and restricted to the current user: `0600` on POSIX, and on Windows a current-user-only ACL applied through `icacls` (inherited permissions removed). Both paths use `restrict_bundle_file_permissions` from `mnemocore.agent_memory.portable`. On Windows the export fails closed with `BundleError` (exit status `1`) if the ACL cannot be applied, and symlink targets are rejected on every platform. Covered by `tests/integrations/test_v3_cli.py::test_cli_export_restricts_bundle_with_portable_helper` and `test_cli_export_fails_closed_when_acl_cannot_be_applied`.
+Export a canonical, hash-verified `mnemocore.portable/1` bundle (default, `--format json`) or newline-delimited memory records (`--format jsonl`) for downstream tools. Secrets are scanned and rejected by default in both formats (`--allow-secrets` required to override). Files written with `--output` are created atomically and restricted to the current user: `0600` on POSIX, and on Windows a current-user-only ACL applied through `icacls` (inherited permissions removed). Both paths use `restrict_bundle_file_permissions` from `mnemocore.agent_memory.portable`. On Windows the export fails closed with `BundleError` (exit status `1`) if the ACL cannot be applied, and symlink targets are rejected on every platform. Covered by `tests/integrations/test_v3_cli.py::test_cli_export_restricts_bundle_with_portable_helper` and `test_cli_export_fails_closed_when_acl_cannot_be_applied`.
+
+Use `--format jsonl` to pipe the exact scope's exportable memories to tools such as `jq`.
+Each line is a UTF-8 JSON object with sorted keys, including the scope, content, metadata
+and full-precision confidence. Records follow creation time and then ID. An empty
+scope produces zero bytes. Blocks, relations and utility data are omitted.
+
+JSONL is unsigned and intended for analysis. Use the default JSON bundle for
+`import` or signing. With `--output`, the CLI writes the records to the file
+and reports the count on stdout.
 
 ```bash
 export MNEMOCORE_BUNDLE_KEY="replace-with-strong-secret"
 mnemocore-v3 --db ./memory.db export \
   --output backup.json \
   --signing-key-env MNEMOCORE_BUNDLE_KEY
+
+# Stream active memories for the exact bound scope as JSONL (zero bytes if empty)
+mnemocore-v3 --db ./memory.db --workspace dev export --format jsonl
+
+# Write JSONL atomically to an owner-only file
+mnemocore-v3 --db ./memory.db --workspace dev export --format jsonl --output memories.jsonl
 ```
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `--output PATH` | stdout | Write bundle atomically to `PATH`, owner-only (`0600` on POSIX, current-user ACL on Windows). |
-| `--no-blocks` | `false` | Exclude pinned memory blocks from the bundle. |
-| `--no-utility` | `false` | Exclude utility ledger statistics from the bundle. |
+| `--format {json,jsonl}` | `json` | Choose a portable JSON bundle or one memory record per line. |
+| `--output PATH` | stdout | Write export atomically to `PATH`, owner-only (`0600` on POSIX, current-user ACL on Windows). |
+| `--no-blocks` | `false` | Exclude pinned memory blocks from the exported JSON bundle (`--format jsonl` always omits blocks). |
+| `--no-utility` | `false` | Exclude utility ledger statistics from the exported JSON bundle (`--format jsonl` always omits utility metadata). |
 | `--allow-secrets` | `false` | Permit exporting records flagged by `AdmissionFilter` secret checks. |
-| `--signing-key-env VAR` | *(none)* | Environment variable holding an HMAC-SHA256 signing key for bundle authenticity. |
+| `--signing-key-env VAR` | *(none)* | Environment variable holding an HMAC-SHA256 signing key for JSON bundle authenticity (`--format json` only; rejected with `--format jsonl`). |
 
 ### `import`
 

@@ -772,6 +772,23 @@ class SQLiteMemoryStore:
             ),
         )
 
+    async def export_jsonl_records(
+        self,
+        scope: MemoryScope,
+        *,
+        allow_secrets: bool = False,
+    ) -> builtins.list[dict[str, Any]]:
+        from .portable import export_jsonl_records as _export_jsonl_records
+
+        return await self._run(
+            _with_conn,
+            lambda conn: _export_jsonl_records(
+                conn,
+                scope,
+                allow_secrets=allow_secrets,
+            ),
+        )
+
     async def import_bundle(
         self,
         scope: MemoryScope,

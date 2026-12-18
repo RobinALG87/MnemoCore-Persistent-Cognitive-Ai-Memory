@@ -1208,3 +1208,107 @@ def test_cli_text_output_never_emits_terminal_escape_sequences(tmp_path: Path) -
         == 0
     )
     assert json.loads(json_out.getvalue())["count"] >= 1
+
+
+def test_cli_export_jsonl_scoped_records(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from mnemocore.agent_memory import MemoryKind, MemoryScope, SyncAgentMemory
+
+    db = tmp_path / "scoped.db"
+    scope = MemoryScope(
+        tenant_id="acme", user_id="alice", agent_id="bot", project_id="api"
+    )
+    for field in ("tenant_id", "user_id", "agent_id", "project_id", "session_id"):
+        with SyncAgentMemory.open(db, scope=replace(scope, **{field: "other"})) as mem:
+            mem.remember(f"Different {field}")
+
+    with SyncAgentMemory.open(db, scope=scope) as mem:
+        first = mem.remember(
+            "First line\n第二行",
+            confidence=0.8765,
+            metadata={"z": {"d": 0.12345, "b": True}, "a": 1},
+        )
+        old = mem.remember("Old port 8000", kind=MemoryKind.FACT)
+        new = mem.supersede(
+            old.id, "New port 9000", effective_at="2026-02-01T00:00:00Z"
+        )
+
+    args = [
+        "--db",
+        str(db),
+        "--tenant",
+        "acme",
+        "--user",
+        "alice",
+        "--agent",
+        "bot",
+        "--workspace",
+        "api",
+        "export",
+    ]
+    bundle = io.StringIO()
+    assert main(args, stdout=bundle) == 0
+    data = json.loads(bundle.getvalue())
+    assert data["format"] == "mnemocore.portable/1"
+    args.extend(["--format", "jsonl"])
+    out = io.StringIO()
+    assert main(args, stdout=out) == 0
+    lines = out.getvalue().splitlines()
+    assert len(lines) == 2
+    rows = [json.loads(line) for line in lines]
+    assert [row["id"] for row in rows] == [
+        row["id"] for row in data["body"]["memories"]
+    ]
+    assert {row["id"] for row in rows} == {first.id, new.id}
+    row = next(item for item in rows if item["id"] == first.id)
+    assert row["content"] == first.content
+    assert row["confidence"] == first.confidence
+    assert row["metadata"] == first.metadata
+    assert row["scope"]["user_id"] == "alice"
+    for line, row in zip(lines, rows):
+        assert line == json.dumps(
+            row, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+        )
+
+    path = tmp_path / "records.jsonl"
+    summary = io.StringIO()
+    assert main([*args, "--output", str(path), "--json"], stdout=summary) == 0
+    assert path.read_bytes() == ("\n".join(lines) + "\n").encode("utf-8")
+    assert json.loads(summary.getvalue())["memories"] == len(rows)
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_cli_export_jsonl_empty_scope(tmp_path: Path) -> None:
+    db = tmp_path / "memory.db"
+    path = tmp_path / "empty.jsonl"
+    assert (
+        main(["--db", str(db), "remember", "Default project"], stdout=io.StringIO())
+        == 0
+    )
+    args = ["--db", str(db), "export", "--workspace", "empty", "--format", "jsonl"]
+    out = io.StringIO()
+    assert main(args, stdout=out) == 0
+    assert out.getvalue() == ""
+    assert main([*args, "--output", str(path)], stdout=io.StringIO()) == 0
+    assert path.read_bytes() == b""
+
+
+def test_cli_export_jsonl_refusals_leave_output_untouched(tmp_path: Path) -> None:
+    db = ["--db", str(tmp_path / "sensitive.db")]
+    marker = "sk-" + "proj-" + ("AbCdEfGh1234567890" * 2)
+    assert main([*db, "remember", "Private token " + marker], stdout=io.StringIO()) == 0
+    path = tmp_path / "records.jsonl"
+    path.write_bytes(b"previous")
+    args = [*db, "export", "--format", "jsonl"]
+    for flags in ([], ["--allow-secrets", "--signing-key-env", "EXAMPLE"]):
+        out, err = io.StringIO(), io.StringIO()
+        assert main([*args, "--output", str(path), *flags], stdout=out, stderr=err) == 1
+        assert marker not in out.getvalue() + err.getvalue()
+        assert path.read_bytes() == b"previous"
+        if flags:
+            assert "--signing-key-env" in err.getvalue()
+    allowed = io.StringIO()
+    assert main([*args, "--allow-secrets"], stdout=allowed) == 0
+    assert marker in json.loads(allowed.getvalue())["content"]

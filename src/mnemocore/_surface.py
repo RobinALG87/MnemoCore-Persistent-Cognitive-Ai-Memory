@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from mnemocore.agent_memory import (
     AgentMemory,
+    BundleError,
     CacheStableContextConfig,
     CacheStableContextResult,
     MemoryBlock,
@@ -452,3 +453,20 @@ def fetch_source_revisions_sync(
     memory: SyncAgentMemory, memory_ids: Sequence[str]
 ) -> Mapping[str, SourceRevision]:
     return run_sync(memory, lambda client: fetch_source_revisions(client, memory_ids))
+
+
+def export_jsonl_records_sync(
+    memory: SyncAgentMemory, *, allow_secrets: bool = False
+) -> list[dict[str, Any]]:
+    """Read plain records from the CLI client's bound scope."""
+    from mnemocore.agent_memory.sqlite_store import SQLiteMemoryStore
+
+    async def read(client: AgentMemory) -> list[dict[str, Any]]:
+        client._ensure_open()
+        if not isinstance(client._store, SQLiteMemoryStore):
+            raise BundleError("JSONL export requires a SQLite memory store")
+        return await client._store.export_jsonl_records(
+            client._scope, allow_secrets=allow_secrets
+        )
+
+    return run_sync(memory, read)
