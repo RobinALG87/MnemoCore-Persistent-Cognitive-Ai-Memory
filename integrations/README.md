@@ -8,7 +8,7 @@ SQLite file — no REST server, no API key, no Docker required:
 | Surface | Where it lives | What it is |
 | --- | --- | --- |
 | **Stdio MCP server** | `mnemocore.mcp` (`mnemocore-mcp` / `python -m mnemocore.mcp.v3_stdio`) | JSON-RPC 2.0 over stdio, read-only by default |
-| **v3 CLI** | `mnemocore.cli` (`mnemocore-v3`, also aliased as `mnemocore-cli`) | <!-- BEGIN GENERATED: cli-command-names -->`remember` / `recall` / `history` / `stats` / `mcp` / `verify` / `manifest` / `dream` / `onboard` / `export` / `import` / `blocks` / `compile-context` / `quarantine` / `restore` / `trace-downstream`<!-- END GENERATED: cli-command-names --> |
+| **v3 CLI** | `mnemocore.cli` (`mnemocore-v3`, also aliased as `mnemocore-cli`) | <!-- BEGIN GENERATED: cli-command-names -->`remember` / `recall` / `history` / `stats` / `mcp` / `verify` / `manifest` / `dream` / `onboard` / `export` / `import` / `blocks` / `compile-context` / `quarantine` / `restore` / `revalidate` / `trace-downstream`<!-- END GENERATED: cli-command-names --> |
 | **Framework adapters** | `mnemocore.integrations` (`src/mnemocore/integrations/`) | `AgentMemoryBridge`, `LangGraphMemory`, `CrewAIMemoryTools`, `OpenClawMemory`, `MCPMemoryTools` |
 | **Optional HTTP API** | `mnemocore.api.v3_app.create_v3_app` (`mnemocore[server]`) | Scoped FastAPI `/v3/memories` routes with an injected `ScopeAuthorizer` |
 | **Client templates** | `integrations/claude_code/`, `integrations/codex/` (this directory) | Assisted memory-review subagent templates |
@@ -59,6 +59,7 @@ Read-only by default. Tools served and the flag that enables each:
 | `memory_record_outcome` | write | `--allow-write` | Record an outcome observation for a memory in the bound scope. |
 | `memory_remember` | write | `--allow-write` | Persist a new memory record in the bound scope. |
 | `memory_restore` | write | `--allow-write` | Restore a previously quarantined memory record back to active status. |
+| `memory_revalidate` | write | `--allow-write` | Re-affirm one active derived memory against the current revisions of its sources, clearing its source_revised_since_derivation flag until a source is revised again. |
 | `memory_export` | export | `--allow-export` | Export a portable hash-verified JSON memory bundle for the bound scope. |
 | `memory_maintenance_status` | review (proposals only) | `--memory-review assisted` (requires `--workspace`) | Return metadata-only assisted memory review eligibility, pending approved count, and session budget limits without exposing any stored note text. |
 | `memory_review_next` | review (proposals only) | `--memory-review assisted` (requires `--workspace`) | Fetch the next bounded, expiring batch of explicitly approved memories for proposals-only review. |
@@ -100,6 +101,7 @@ mnemocore-v3 --db ./memory.db --tenant local --user default --agent default stat
 | `mnemocore-v3 compile-context` | `--query` `--limit` `--model` `--max-pinned-bytes` `--max-pinned-lines` `--observation-token-budget` `--tail-token-budget` | Compile a prompt-cache-stable context from blocks, active records, and optional query. |
 | `mnemocore-v3 quarantine` | `<memory_id>` `--reason` | Quarantine an active memory record from default recall, export, and review. |
 | `mnemocore-v3 restore` | `<memory_id>` `--reason` | Restore a quarantined memory record back to active status. |
+| `mnemocore-v3 revalidate` | `<memory_id>` `--reason` `--actor` | Re-affirm a derived memory against the current revisions of its sources. |
 | `mnemocore-v3 trace-downstream` | `<memory_id>` | Trace all memories transitively derived from a root memory ID. |
 
 Scope and output options (`--db`, `--tenant`, `--user`, `--agent`, `--workspace`, `--json`) apply to every command and are omitted from the options column.

@@ -15,7 +15,7 @@ MnemoCore integrates cleanly with coding agents and web services through a **zer
 | `--db <path>` | `mnemocore_v3.db` | Local SQLite database file (rejects directories cleanly). |
 | `--tenant`, `--user`, `--agent` | `local`, `default`, `default` | Fixed server-side `MemoryScope` identity. |
 | `--workspace <id>` | `None` | Project/workspace scope ID (required for `--memory-review assisted`). |
-| `--allow-write` | off | Enables write tools (`memory_remember`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`). |
+| `--allow-write` | off | Enables write tools (`memory_remember`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`). |
 | `--allow-export` | off | Enables `memory_export` (portable bundle export). |
 | `--admission off\|content\|strict` | `off` | Pre-write `AdmissionFilter` secret/noise gate (`strict` also deduplicates). |
 | `--model <id>` | `None` | Pins caller model ID for per-model `hidden_for` filtering (falls back to MCP `clientInfo.name`). |
@@ -29,6 +29,7 @@ MnemoCore integrates cleanly with coding agents and web services through a **zer
 ### Safety Invariants in MCP
 - **Read-only by default**: Without `--allow-write` or `--allow-export`, only read-only tools are advertised and dispatchable.
 - **Untrusted content framing**: Every returned record, recall hit, history entry, and review item carries `"trust": "untrusted-stored-content"` (and delimiter-wrapped `framed_text` in assisted review).
+- **Source-revision markers without writes**: `memory_search` and `memory_get` return `source_revised_since_derivation`, `stale_source_ids` and `revalidated` for each record, and `memory_compile_cache_context` marks stale derived records `[SOURCE REVISED SINCE DERIVATION]` and reports budget drops in `skipped_count` / `skipped_ids` (capped at 100). These verdicts are computed on read, so they work in the default read-only mode. Clearing one with `memory_revalidate` is a write tool, served only with `--allow-write` and never in `--memory-review assisted` mode.
 - **Online-only MCP outcomes**: `memory_record_outcome` accepts only `source="online"` (explicitly rejecting `counterfactual` or `verified_check` without recording) so untrusted MCP calls can never manipulate utility rankings, hiding, or retirement.
 - **Isolated assisted review mode (`--memory-review assisted`)**:
   - Exposes **only** the 3 review tools (`memory_maintenance_status`, `memory_review_next`, `memory_review_submit`) — general memory, write, and export tools are completely hidden and rejected on direct JSON-RPC calls.

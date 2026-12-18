@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Driven by community feedback in Hugging Face Forum topic #194015: a derived handoff stayed in context, unmarked, after the fact it was derived from had been revised, and memories that did not fit the token budget disappeared without a trace. The database schema is unchanged (version 3), the bundle format is unchanged, and there are no new dependencies.
+
+### Added
+
+- **Source-revision staleness.** A memory written with `remember_derived()` is reported as `source_revised_since_derivation`, with the responsible ancestors in `stale_source_ids`, when any transitive `derived_from` ancestor has been superseded, quarantined, forgotten or erased. The verdict is computed at read time from memory ids and supersession heads, never from text, so a fact revised and then reverted to its original wording (A to B to A) is still detected. It does not depend on the token budget and performs no writes, so it also works in read-only `mnemocore-mcp`. Supersession predecessors are transparent: a plain replacement is not derived, and a replacement of a derived fact inherits that fact's sources. The lineage walk is cycle-safe, exact-scope and bounded (`max_depth`, default 16; predecessor hops do not count); a lineage cut off by the bound is reported as stale. New stable names: `SourceRevision`, `SOURCE_REVISED_MARKER`, `render_context_item` (`len(mnemocore.__all__)` 117 -> 120), plus `source_revisions(memory_ids)` on `AgentMemory`, `SyncAgentMemory`, `MemorySession` and `SyncMemorySession`.
+- **Staleness on every read surface.** `MemoryReceipt` and `ContextItem` carry `source_revised_since_derivation` and `stale_source_ids` (`compile_context()`, and `explain()` for present-time queries). Rendered context keeps the derived memory visible for audit but prefixes it with `[SOURCE REVISED SINCE DERIVATION]`: `render_context_item()`, `compile_cache_stable_context(..., source_revisions=...)` (prefix and tail, with `source_revised_ids` on the result), CLI `recall` and `compile-context`, and MCP `memory_compile_cache_context`. MCP `memory_search` / `memory_get` and CLI `recall --json` return `source_revised_since_derivation`, `stale_source_ids` and `revalidated` per record. Budgets are charged on the unmarked line, so verdicts never change which records are selected.
+- **`revalidate(memory_id, *, reason="", actor="")`** on `AgentMemory` and `SyncAgentMemory`, CLI `mnemocore-v3 revalidate`, and MCP `memory_revalidate` (served only with `--allow-write`). It appends one content-free, hash-chained `revalidated` audit-journal entry, bound to the memory's content commitment, that records the current supersession head of every transitive ancestor, or `null` for an ancestor absent from the scope. The flag clears for that memory only and only while every recorded head is still current and every absent ancestor is still absent; any later revision of a source flags it again.
+- **`skipped_ids`** on `ContextPack`, and `skipped_count` plus `skipped_ids` (the first `MAX_REPORTED_SKIPPED_IDS` = 100) on `CacheStableContextResult` (CLI `compile-context --json`, MCP `memory_compile_cache_context`): active memories that matched but did not fit the budget are reported instead of dropped silently. Existing positional and keyword construction of `ContextPack` is unchanged.
+- **`neutralize_source_revised_marker()`** and `SOURCE_REVISED_PLACEHOLDER` in `mnemocore.agent_memory.context`.
+- **`verify_commitments()`** also checks revalidation entries and reports `revalidation_checked_count` and `revalidation_mismatched_ids`; a malformed or internally inconsistent entry, or one no longer bound to the memory's content, makes the result invalid.
+- **`benchmarks/source_revision_eval.py`**: 7 deterministic cases (ABA at depth 1 and 2 with every ancestor outside the token budget, unrelated-service and port-swap controls, per-note revalidation with an identical-text sibling, quarantined ancestor) scoring the `compile_context()` verdict against two text-only strategies, with pytest contract tests in `benchmarks/test_source_revision_eval.py`.
+
+### Changed
+
+- The `MemoryStore` protocol declares `source_revisions()` and `revalidate()`. `compile_context()` on a custom store that lacks `source_revisions()` still works and returns items without staleness verdicts.
+- Stored text that imitates the staleness marker is rewritten to `[ESCAPED_SOURCE_REVISED_MARKER]` wherever content is rendered as text, with or without verdicts. For stores that contain such text, the prompt-cache-stable prefix bytes change once on upgrade.
+- Bundle export writes a supersession replacement's `provenance.derived_from` as its predecessor's effective sources (empty for a plain replacement) instead of naming the superseded predecessor, which is never exported.
+
+### Security
+
+- `revalidate()` never changes `SourceTrust`, attestation, the memory row, its events or its history. It rejects targets that are not active or not derived, lineages deeper than the bound, and lineages with a quarantined or forgotten ancestor or one without a single active revision. Neither the reason nor the actor is stored, only their SHA-256 digests (`reason_digest`, `actor_digest`), because the journal is immutable and survives erasure; `actor` rejects control and Unicode format characters. The entry's `ancestry_digest` is an unkeyed consistency check; authenticity comes from `verify_chain()` with an HMAC key.
+- The staleness marker cannot be forged or masked by stored text in compiled context (records and pinned blocks), `render_context_item()` or CLI text output: marker-like runs are matched across case, compatibility forms, combining marks, invisible format characters and separators.
+- `memory_revalidate` is never advertised or dispatchable in read-only or `--memory-review assisted` mode.
+
+### Known limits
+
+- Revalidations live only in the audit journal: they do not appear in `history()` and are not carried in portable bundles, so an imported memory starts unrevalidated. A derived note whose source was superseded before export is still flagged after import, because that source is missing.
+- Databases imported from bundles written by earlier versions can show replacement facts as source-revised, because their `derived_from` still names the unexported predecessor. Check them and call `revalidate()`, which accepts absent ancestors.
+- Cross-script look-alike letters (for example Cyrillic or Greek) are not recognised as the marker. Such text can only make a current memory look stale; it cannot hide the marker on a stale one.
+- The REST layer (`create_v3_app`) does not return staleness verdicts.
+
 ## [7.0.2] - 2026-12-15
 
 ### Fixed

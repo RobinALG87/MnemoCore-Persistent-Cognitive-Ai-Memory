@@ -85,4 +85,8 @@ assert result.valid is True
 
 No memory content, salts, or raw metadata appear anywhere in the manifest or audit journal.
 
+### Journal-only revalidation entries
+
+`revalidate()` appends an `audit_journal` entry with `event_type = "revalidated"` and no matching `memory_events` row: it is not a `MemoryEventType`, does not change the memory projection, and is not replayed by `rebuild()` (which leaves the journal untouched, so the revalidation stays in effect). Its payload holds `status`, the `ancestors` map of each transitive source to its current supersession head (`null` for a source absent from the scope), an `ancestry_digest` of that map and, optionally, `actor_digest` and `reason_digest` (SHA-256; neither the actor nor the reason text is stored). Its `commitment` field is the memory's content commitment, and `verify_commitments()` reports a malformed or mismatched entry in `revalidation_mismatched_ids`; unknown extra payload keys are ignored. `ancestry_digest` is an unkeyed consistency check, not forgery protection: authenticity comes from `verify_chain()` with an HMAC key. A later `erased` entry for the memory discards its revalidation.
+
 See [FORGETTING.md](FORGETTING.md) for how `erase()` updates `audit_journal` cleanly via `ErasureReceipt`, and [CLI.md](CLI.md) for `mnemocore-v3 verify` and `mnemocore-v3 manifest`.

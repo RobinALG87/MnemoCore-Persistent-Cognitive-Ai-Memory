@@ -45,6 +45,7 @@ python -m mnemocore.cli.v3_cli --help
 | `mnemocore-v3 compile-context` | `--query` `--limit` `--model` `--max-pinned-bytes` `--max-pinned-lines` `--observation-token-budget` `--tail-token-budget` | Compile a prompt-cache-stable context from blocks, active records, and optional query. |
 | `mnemocore-v3 quarantine` | `<memory_id>` `--reason` | Quarantine an active memory record from default recall, export, and review. |
 | `mnemocore-v3 restore` | `<memory_id>` `--reason` | Restore a quarantined memory record back to active status. |
+| `mnemocore-v3 revalidate` | `<memory_id>` `--reason` `--actor` | Re-affirm a derived memory against the current revisions of its sources. |
 | `mnemocore-v3 trace-downstream` | `<memory_id>` | Trace all memories transitively derived from a root memory ID. |
 
 Scope and output options (`--db`, `--tenant`, `--user`, `--agent`, `--workspace`, `--json`) apply to every command and are omitted from the options column.
@@ -105,6 +106,8 @@ mnemocore-v3 --db ./memory.db recall "SQLite journal mode" --limit 5 --kind deci
 | `query` | *(required)* | Natural-language or keyword search query. |
 | `--limit` | `10` | Maximum number of hits to return. |
 | `--kind` | *(none)* | Optional `MemoryKind` filter applied before ranking and truncation. |
+
+Each `--json` result carries `source_revised_since_derivation`, `stale_source_ids` and `revalidated` (see [`revalidate`](#revalidate)); the text output prefixes a source-revised hit with `[SOURCE REVISED SINCE DERIVATION]`, and stored text that imitates the marker is printed as `[ESCAPED_SOURCE_REVISED_MARKER]`.
 
 > **Single-record lookup**: Use `history <memory_id>` for full event history on the CLI, `memory.get(memory_id)` in Python, or `memory_get` over MCP.
 
@@ -193,6 +196,8 @@ mnemocore-v3 --db ./memory.db compile-context --query "SQLite" --model claude-so
 
 Budget flags that are omitted fall back to the `CacheStableContextConfig` defaults, so output without them is unchanged. Each budget flag must be an integer from `1` up to a per-flag maximum (`build_context_config` in `src/mnemocore/_surface.py`); anything else is rejected with a message on `stderr` and exit status `1`. Covered by `tests/integrations/test_v3_cli.py::test_cli_compile_context_shares_mcp_options_and_output`.
 
+`--json` also reports `skipped_count` (eligible records and tail hits left out by the budgets), `skipped_ids` (the first 100 of them; `skipped_count > len(skipped_ids)` means the list was truncated) and `source_revised_ids` (rendered records marked `[SOURCE REVISED SINCE DERIVATION]` because a source of theirs was revised after they were derived).
+
 ---
 
 ## Trust, Quarantine & Lineage Operations
@@ -212,6 +217,16 @@ Restore a quarantined memory back to `active` status.
 ```bash
 mnemocore-v3 --db ./memory.db restore <memory_id> --reason "verified_clean"
 ```
+
+### `revalidate`
+
+Record that a derived memory was re-checked against the current revisions of its sources. This clears its `source_revised_since_derivation` flag until any source is revised again. It appends one content-free `revalidated` audit-journal entry and changes nothing else; trust and attestation are never raised. Only SHA-256 digests of `--reason` and `--actor` are stored. `--reason`, when given, must not be blank or whitespace-only.
+
+```bash
+mnemocore-v3 --db ./memory.db revalidate <memory_id> --reason "re-checked with on-call" --actor oncall --json
+```
+
+The command fails (exit status `1`) for a memory that is not active or is not derived, for a lineage deeper than the depth bound, and when a source is quarantined or forgotten or has no single active revision. A source that is absent from the scope (for example erased) does not block it; it is recorded as absent, and the flag returns if that source reappears.
 
 ### `trace-downstream`
 
@@ -299,7 +314,7 @@ Verify the per-scope SHA-256 hash-chained `audit_journal` for tamper detection a
 mnemocore-v3 --db ./memory.db verify --json
 ```
 
-`--json` prints `{"chain": <ChainVerificationResult>, "commitments": <CommitmentVerificationResult>}`. The text output adds a `Commitments valid=... checked=... mismatched=... missing=... unanchored=...` line. `commitments.mismatched_ids` lists memories whose content or metadata no longer match their commitment or journal anchor, `missing_ids` lists memories with no commitment row, and `unanchored_ids` lists memories with no per-memory journal entry (migrated from schema v2, or imported from a bundle); unanchored memories are reported but do not make the result invalid. The exit code is `0` only when both the chain and the commitments are valid, otherwise `1`.
+`--json` prints `{"chain": <ChainVerificationResult>, "commitments": <CommitmentVerificationResult>}`. The text output adds a `Commitments valid=... checked=... mismatched=... missing=... unanchored=...` line. `commitments.mismatched_ids` lists memories whose content or metadata no longer match their commitment or journal anchor, `missing_ids` lists memories with no commitment row, and `unanchored_ids` lists memories with no per-memory journal entry (migrated from schema v2, or imported from a bundle); unanchored memories are reported but do not make the result invalid. `revalidation_checked_count` and `revalidation_mismatched_ids` (JSON only) cover `revalidate` entries; a mismatch makes the result invalid. The exit code is `0` only when both the chain and the commitments are valid, otherwise `1`.
 
 ### `manifest`
 

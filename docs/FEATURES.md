@@ -6,7 +6,7 @@ This page lists what MnemoCore does, split by stability. The README is the short
 
 | Tier | Where it lives | Promise |
 | --- | --- | --- |
-| **Stable** | Names exported from `mnemocore` (`len(mnemocore.__all__) == 117`, pinned by `tests/agent_memory/test_top_level_exports.py`), the `mnemocore-v3` CLI, the `mnemocore-mcp` stdio server, the `create_v3_app` REST layer, `mnemocore.integrations` and `mnemocore.onboarding` | Semantic versioning. A shipped surface calls the feature at runtime, or it is core storage and retrieval. |
+| **Stable** | Names exported from `mnemocore` (`len(mnemocore.__all__) == 120`, pinned by `tests/agent_memory/test_top_level_exports.py`), the `mnemocore-v3` CLI, the `mnemocore-mcp` stdio server, the `create_v3_app` REST layer, `mnemocore.integrations` and `mnemocore.onboarding` | Semantic versioning. A shipped surface calls the feature at runtime, or it is core storage and retrieval. |
 | **Experimental** | `mnemocore.experimental` (36 names) | No semver promise. Implemented and tested, but no shipped surface calls these at runtime. They may change or be removed in any minor release. Their continued existence is decided by benchmark evidence. |
 
 The experimental contract is written in the module docstring of [`src/mnemocore/experimental.py`](../src/mnemocore/experimental.py). The real implementations stay in `mnemocore.hybrid` and `mnemocore.agent_memory`; `mnemocore.experimental` is the one supported place to import them from.
@@ -45,6 +45,9 @@ The whole project is also covered by the [Beta Policy](BETA_POLICY.md).
 
 - **Provenance anti-laundering.** `remember_derived()` applies monotonic taint through `SourceTrust` and `derive_provenance()`, and preserves caveats. Plain `remember()` is stored as `external_untrusted`.
 - **Quarantine forensics.** `quarantine()`, `restore()` and `trace_downstream()` (blast radius) are reversible and journaled (`MemoryStatus.QUARANTINED`).
+- **Source-revision staleness.** A derived memory whose transitive sources were superseded, quarantined, forgotten or erased is flagged `source_revised_since_derivation` at read time, from ids and supersession heads (so A to B to A is caught), independent of the token budget and without writes. Context marks it `[SOURCE REVISED SINCE DERIVATION]`. `revalidate()` clears the flag for one memory until a source changes again, through a content-free journal entry that never touches trust. See [API.md](API.md#source-revision-staleness).
+- **No silent budget drops.** `ContextPack.skipped_ids` lists active matches that did not fit the budget; the cache-stable result reports `skipped_count` and the first 100 ids in `skipped_ids`.
+- **Source-revision eval.** `benchmarks/source_revision_eval.py` replays 7 deterministic FACT -> handoff -> checklist cases (ABA at depth 1 and 2 with ancestors outside the budget, unrelated-service and port-swap controls, per-note revalidation with an identical sibling, quarantined ancestor) and compares the `compile_context()` verdict with two text-only strategies. See [benchmarks/README.md](../benchmarks/README.md).
 - **Hash-chained audit journal.** Each scope keeps a content-free SHA-256 chain (`verify_chain()`) and a self-hashing `StoreManifest` (`manifest()`). `verify_commitments()` recomputes every salted 256-bit content commitment against the stored rows and, where they exist, per-memory journal anchors.
 - **Provable forgetting.** `erase()` physically destroys content, salts and utility rows while `verify_chain()` stays valid. Details and limits are in [FORGETTING.md](FORGETTING.md).
 - **Portable bundles (`mnemocore.portable/1`).** `export_bundle` / `verify_bundle` / `import_bundle` use canonical JSON with optional HMAC signing, atomic `AdmissionFilter` secret scanning and `trust_ledger=False` by default. Unsigned bundles cannot overwrite existing pinned blocks (`overwrite_blocks=False`) or backdate knowledge time. The CLI writes bundle files owner-only (`0600` on POSIX, a current-user-only ACL on Windows).
@@ -57,7 +60,7 @@ The whole project is also covered by the [Beta Policy](BETA_POLICY.md).
 ### Surfaces
 
 - **`mnemocore-mcp` stdio server.** JSON-RPC 2.0 over stdio, read-only by default, every payload tagged `untrusted-stored-content`. `--allow-write` enables mutations, `--allow-export` enables bundle export, `--model` pins per-model hiding and `--memory-review assisted` exposes an isolated proposals-only review endpoint.
-- **`mnemocore-v3` CLI.** Remember, recall, history, stats, blocks, compile-context, quarantine, restore, trace-downstream, verify, manifest, export, import, onboard, dream (plan only) and `mcp`. See [CLI.md](CLI.md).
+- **`mnemocore-v3` CLI.** Remember, recall, history, stats, blocks, compile-context, quarantine, restore, revalidate, trace-downstream, verify, manifest, export, import, onboard, dream (plan only) and `mcp`. See [CLI.md](CLI.md).
 - **Optional REST API.** `mnemocore.api.create_v3_app(...)` (extra `mnemocore[server]`) with a caller-supplied `ScopeAuthorizer`.
 - **Integrations.** Framework-neutral adapters in `src/mnemocore/integrations/` (the top-level `integrations/` directory holds client templates only). See [AGENT_MEMORY_INTEGRATIONS.md](AGENT_MEMORY_INTEGRATIONS.md).
 - **Guided onboarding.** `plan_onboarding` / `apply_onboarding` and `mnemocore-v3 onboard`: dry-run first, secret-scanned, idempotent. See [ONBOARDING.md](ONBOARDING.md).

@@ -203,6 +203,55 @@ with SyncAgentMemory.open("forensics.db", scope=scope) as memory:
     memory.restore(untrusted.id, reason="confirmed by release manager")
 ```
 
+### Source-revision staleness and revalidation
+
+A derived note can outlive the facts it was written from. When any transitive source of a `remember_derived()` memory is superseded, quarantined, forgotten or erased, reads report the note as `source_revised_since_derivation` and rendered context prefixes it with `[SOURCE REVISED SINCE DERIVATION]`. The check uses memory ids and supersession heads, not text, so a fact that is changed and then changed back is still detected. Nothing is written on read. `revalidate()` records, in the audit journal only, that one note was re-checked against the current sources:
+
+```python
+from mnemocore import MemoryKind, MemoryScope, SyncAgentMemory, render_context_item
+
+scope = MemoryScope(user_id="alice", agent_id="ops-bot", project_id="atlas")
+
+with SyncAgentMemory.open("handoff.db", scope=scope) as memory:
+    port = memory.remember("Atlas listens on port 47319.", kind=MemoryKind.FACT)
+    handoff = memory.remember_derived(
+        "Handoff: restart Atlas on port 47319.", source_memory_ids=[port.id]
+    )
+
+    # A -> B -> A: the fact is revised, then reverted to the original wording.
+    moved = memory.supersede(
+        port.id, "Atlas listens on port 51842.", effective_at="2026-12-16T09:00:00+00:00"
+    )
+    reverted = memory.supersede(
+        moved.id, "Atlas listens on port 47319.", effective_at="2026-12-17T09:00:00+00:00"
+    )
+
+    verdict = memory.source_revisions([handoff.id])[handoff.id]
+    assert verdict.source_revised_since_derivation
+    assert verdict.stale_source_ids == (port.id,)
+
+    # The verdict does not depend on the budget. Here the current fact does not
+    # fit, so it is listed in skipped_ids instead of being dropped silently.
+    pack = memory.compile_context("restart Atlas handoff", token_budget=12)
+    assert reverted.id in pack.skipped_ids
+    (item,) = pack.semantic
+    print(render_context_item(item))
+    # [SOURCE REVISED SINCE DERIVATION] Handoff: restart Atlas on port 47319.
+
+    # An operator re-checks the handoff against the current sources.
+    memory.revalidate(handoff.id, reason="port re-checked with on-call", actor="oncall")
+    assert memory.source_revisions([handoff.id])[handoff.id].revalidated
+
+    # Any later revision of a source flags the handoff again.
+    memory.supersede(
+        reverted.id, "Atlas listens on port 51842.", effective_at="2026-12-18T09:00:00+00:00"
+    )
+    assert memory.source_revisions([handoff.id])[handoff.id].source_revised_since_derivation
+    assert memory.verify_chain().valid and memory.verify_commitments().valid
+```
+
+Revalidation never changes trust or attestation, applies only to the memory named, stores only digests of `reason` and `actor`, and is not carried in exported bundles. The lineage walk is bounded (16 levels by default) and reports a deeper lineage as stale. Full contract: [API.md](API.md#source-revision-staleness).
+
 ---
 
 ## 6. Signed Portable Bundles & Cryptographic GDPR Erasure
