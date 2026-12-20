@@ -2,7 +2,7 @@
 
 **Local-first, zero-dependency, bitemporal SQLite memory engine for AI agents**
 
-Version: 7.1.0 · License: MIT · **This file is the single canonical roadmap.**
+Version: 7.2.0 · License: MIT · **This file is the single canonical roadmap.**
 
 ---
 
@@ -15,7 +15,7 @@ retrieval, abstention, and graph reasoning.
 
 ---
 
-## Current Status (`v7.1.0`)
+## Current Status (`v7.2.0`)
 
 Evidence: on release commit `2b63d0ee6a04d77d8ee24b7e85f3bf57ae103d2c` (`v7.1.0`),
 the CI `test-v3` selection (`tests/agent_memory`, `tests/hybrid`,
@@ -30,16 +30,16 @@ retrieval-only replays are freshly reproduced in [PERFORMANCE.md](PERFORMANCE.md
 and the packaging smoke (wheel + sdist, clean venv, entry points, `py.typed`)
 is green.
 
-### Release channel status (verified 2026-12-18)
+### Release channel status (verified 2026-12-20)
 
 | Channel | Published version | Notes |
 | --- | --- | --- |
-| GitHub `main` | `7.1.0` (`2b63d0e`) | Release PR #73 |
-| GitHub Release | `v7.1.0` | Published 2026-12-18 |
-| PyPI (`mnemocore`) | `7.1.0` | `Development Status :: 5 - Production/Stable` |
-| Hugging Face Model (`Granis87/MnemoCore`) | `7.1.0` | Synced via `hf-sync.yml` |
-| Hugging Face Space (`Granis87/MnemoCore-Demo`) | `7.1.0` | `RUNNING` (`sdk: static`) |
-| Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`) | `7.0.2` | Repo `server.json` is `7.1.0`; registry republish pending |
+| GitHub `main` | `7.2.0` | Release PR #77 |
+| GitHub Release | `v7.2.0` | Published 2026-12-20 |
+| PyPI (`mnemocore`) | `7.2.0` | `Development Status :: 5 - Production/Stable` |
+| Hugging Face Model (`Granis87/MnemoCore`) | `7.2.0` | Synced via `release-publish.yml` / `hf-sync.yml` |
+| Hugging Face Space (`Granis87/MnemoCore-Demo`) | `7.2.0` | `RUNNING` (`sdk: static`) |
+| Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`) | `7.0.2` | Repo `server.json` is `7.2.0`; registry republish pending |
 
 See [`CHANGELOG.md`](../CHANGELOG.md) for the per-release record,
 [`PERFORMANCE.md`](PERFORMANCE.md) for the single source of benchmark and latency
