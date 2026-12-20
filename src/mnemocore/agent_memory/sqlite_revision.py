@@ -391,8 +391,32 @@ def _compute_source_revisions(
             source_revised_since_derivation=bool(stale),
             stale_source_ids=tuple(sorted(stale)),
             revalidated=recorded is not None and not stale,
+            unavailable_source_ids=tuple(
+                sorted(
+                    ancestor
+                    for ancestor in stale
+                    if _unavailable(graph, ancestor, heads.get(ancestor))
+                )
+            ),
         )
     return verdicts
+
+
+def _unavailable(graph: _LineageGraph, ancestor: str, head: str | None) -> bool:
+    """Whether a stale *ancestor* has no trustworthy current revision at all.
+
+    True for an ancestor with no row in the scope (erased or never imported)
+    and for one that :func:`_anchor` cannot re-anchor: quarantined, forgotten
+    or unknown status, or a supersession chain whose head is forked, cyclic or
+    not active. A routinely superseded or contradicted ancestor whose chain
+    ends in an active head is merely revised, not unavailable. An ancestor
+    that is stale only because the lineage walk was truncated there is not
+    unavailable either.
+    """
+    if graph.status[ancestor] is None:
+        return True
+    anchorable, _ = _anchor(graph, ancestor, head)
+    return not anchorable
 
 
 def _source_revisions_sqlite(

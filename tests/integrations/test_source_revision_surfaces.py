@@ -41,7 +41,12 @@ SCOPE = MemoryScope(
     tenant_id="local", user_id="default", agent_id="default", project_id="ops"
 )
 SCOPE_ARGS = ["--workspace", "ops"]
-STALENESS_KEYS = ("source_revised_since_derivation", "stale_source_ids", "revalidated")
+STALENESS_KEYS = (
+    "source_revised_since_derivation",
+    "stale_source_ids",
+    "revalidated",
+    "unavailable_source_ids",
+)
 
 
 @dataclass(frozen=True)
@@ -192,6 +197,7 @@ def test_serializers_add_staleness_keys_only_when_a_verdict_is_supplied(
         "source_revised_since_derivation": True,
         "stale_source_ids": [chain.fact],
         "revalidated": False,
+        "unavailable_source_ids": [],
     }
 
 
@@ -357,6 +363,7 @@ def test_memory_revalidate_clears_only_the_revalidated_note(chain: Chain) -> Non
         "source_revised_since_derivation": False,
         "stale_source_ids": [],
         "revalidated": True,
+        "unavailable_source_ids": [],
     }
     assert _verdict(_structured(responses[2])) == (False, [], True)
     assert _verdict(_structured(responses[3])) == (True, [chain.fact], False)
@@ -444,6 +451,7 @@ def test_cli_revalidate_subcommand(chain: Chain) -> None:
         "source_revised_since_derivation": False,
         "stale_source_ids": [],
         "revalidated": True,
+        "unavailable_source_ids": [],
     }
 
     code, out, _ = _cli("revalidate", chain.handoff, *db, "--actor", "ops")

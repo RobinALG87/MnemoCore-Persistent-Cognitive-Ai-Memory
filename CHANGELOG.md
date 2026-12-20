@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `MemoryReceipt.revalidated` and `ContextItem.revalidated` (HF forum #24, #25). After `revalidate()` a derived note reads `source_revised_since_derivation=False, stale_source_ids=()` exactly like a note freshly derived from the current head; `revalidated` now travels with the compiled item and the `explain()` receipt, so the two can be told apart without a separate `source_revisions()` call.
+- Source-revision coverage counts (HF forum #23). `source_revisions_checked` stays `True` for any supplied mapping, including a partial one, so `ContextPack` and `CacheStableContextResult` now also report `source_revisions_expected_count`, `source_revisions_checked_count` and `source_revisions_unchecked_ids` (in `to_dict()`, so in the `memory_compile_cache_context` MCP result and `mnemocore-v3 compile-context --json`). Each receipt carries `source_revision_checked`.
+- `SourceRevision.unavailable_source_ids` and the companion marker `SOURCE_UNAVAILABLE_MARKER` (`"[SOURCE QUARANTINED OR REMOVED]"`) (HF forum #27). A stale source that was quarantined, forgotten, erased or left without a single active revision is now named separately from a routinely superseded one, and its rendered text reads `[SOURCE REVISED SINCE DERIVATION] [SOURCE QUARANTINED OR REMOVED] ...`. The main marker is always kept, so existing detectors keep working. `neutralize_source_revised_marker()` also rewrites imitations of the new marker to `SOURCE_UNAVAILABLE_PLACEHOLDER`. The JSON verdict fields of MCP `memory_search` / `memory_get` / `memory_revalidate` and the CLI gain `unavailable_source_ids`.
+
 ## [7.2.0] - 2026-12-20
 
 ### Added

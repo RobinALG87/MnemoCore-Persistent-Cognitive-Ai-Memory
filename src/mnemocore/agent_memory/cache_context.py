@@ -27,12 +27,15 @@ operations that break it, all of which are detectable from the compile inputs:
   :func:`measure_prefix_stability` (``is_append_only is False``);
 - source revision of a derived record (a ``source_revisions`` verdict with
   ``source_revised_since_derivation`` marks its line with
-  :data:`~mnemocore.agent_memory.context.SOURCE_REVISED_MARKER`);
+  :data:`~mnemocore.agent_memory.context.SOURCE_REVISED_MARKER`, followed by
+  :data:`~mnemocore.agent_memory.context.SOURCE_UNAVAILABLE_MARKER` when a
+  stale source was quarantined, forgotten or removed);
 - revalidation of such a record, which removes the marker mid-log again and
   is only visible across turns, via :func:`measure_prefix_stability`.
 
-Stored text that imitates the marker is rewritten to
-``SOURCE_REVISED_PLACEHOLDER`` even when no verdicts are supplied.  This is
+Stored text that imitates either marker is rewritten to
+``SOURCE_REVISED_PLACEHOLDER`` (or ``SOURCE_UNAVAILABLE_PLACEHOLDER``) even
+when no verdicts are supplied.  This is
 intentional hardening: on upgrade it changes prefix bytes once for stores
 that contain such text.
 
@@ -53,10 +56,11 @@ from typing import TYPE_CHECKING, Any
 from ._util import is_positive_int
 from .blocks import MemoryBlock, render_blocks_prompt
 from .context import (
-    SOURCE_REVISED_MARKER,
     SOURCE_REVISED_PLACEHOLDER,
+    SOURCE_UNAVAILABLE_PLACEHOLDER,
     estimate_tokens,
     neutralize_source_revised_marker,
+    source_revision_marker,
 )
 from .errors import ValidationError
 from .models import (
@@ -103,7 +107,7 @@ def _escape_content(content: str) -> str:
 
 
 def _render_entry(
-    fields: Sequence[str], content: str, *, source_revised: bool
+    fields: Sequence[str], content: str, *, source_marker: str | None
 ) -> tuple[str, str]:
     """Render one ``- [fields] content`` line, marking a source-revised record.
 
@@ -116,17 +120,23 @@ def _render_entry(
     head = f"- [{' | '.join(fields)}] "
     body = _escape_content(content)
     budget_line = f"{head}{body}"
-    if not source_revised:
+    if source_marker is None:
         return (budget_line, budget_line)
-    return (f"{head}{SOURCE_REVISED_MARKER} {body}", budget_line)
+    return (f"{head}{source_marker} {body}", budget_line)
 
 
 def _validate_source_revisions(
     source_revisions: Mapping[str, SourceRevision] | None,
-) -> frozenset[str]:
-    """Return the ids whose verdict says a source was revised since derivation."""
+) -> dict[str, str]:
+    """Map each id whose sources were revised to its trusted marker text.
+
+    The marker is
+    :data:`~mnemocore.agent_memory.context.SOURCE_REVISED_MARKER`, followed by
+    :data:`~mnemocore.agent_memory.context.SOURCE_UNAVAILABLE_MARKER` when a
+    stale source is unavailable (see :func:`source_revision_marker`).
+    """
     if source_revisions is None:
-        return frozenset()
+        return {}
     if not isinstance(source_revisions, Mapping) or any(
         not isinstance(revision, SourceRevision) or revision.memory_id != memory_id
         for memory_id, revision in source_revisions.items()
@@ -134,11 +144,11 @@ def _validate_source_revisions(
         raise ValidationError(
             "source_revisions must map each memory id to its own SourceRevision"
         )
-    return frozenset(
-        memory_id
+    return {
+        memory_id: source_revision_marker(revision.unavailable_source_ids)
         for memory_id, revision in source_revisions.items()
         if revision.source_revised_since_derivation
-    )
+    }
 
 
 def _truncation_notice(kind: str, kept: int, supplied: int) -> str:
@@ -324,7 +334,7 @@ def _format_observation_line(
     max_caveats: int,
     max_caveat_chars: int,
     extra_caveats: Sequence[str] = (),
-    source_revised: bool = False,
+    source_marker: str | None = None,
 ) -> tuple[str, str]:
     """Return ``(line, budget_line)`` for *record*; see :func:`_render_entry`."""
     safe_id = _escape_header_field(record.id)
@@ -356,7 +366,7 @@ def _format_observation_line(
             )
         )
     fields.append(f"id={safe_id}")
-    return _render_entry(fields, record.content, source_revised=source_revised)
+    return _render_entry(fields, record.content, source_marker=source_marker)
 
 
 @dataclass(frozen=True, slots=True)
@@ -418,7 +428,11 @@ class CacheStableContextResult:
     :data:`~mnemocore.agent_memory.context.SOURCE_REVISED_MARKER`.
     ``source_revisions_checked`` is True only when verdicts were supplied; when
     it is False an empty ``source_revised_ids`` means "not checked", not
-    "no source revised".
+    "no source revised".  It stays True for a partial mapping, so coverage is
+    reported separately: ``source_revisions_expected_count`` counts the
+    distinct rendered ids, ``source_revisions_checked_count`` how many of them
+    had a verdict, and ``source_revisions_unchecked_ids`` names the rest in
+    log-then-tail order (every rendered id when verdicts were not read).
 
     Token budgets are charged on unmarked lines, so verdicts never change the
     selection; ``prefix_tokens_est`` / ``tail_tokens_est`` measure the text
@@ -448,10 +462,39 @@ class CacheStableContextResult:
     source_revised_ids: tuple[str, ...] = ()
     skipped_count: int = 0
     source_revisions_checked: bool = False
+    source_revisions_expected_count: int = 0
+    source_revisions_checked_count: int = 0
+    source_revisions_unchecked_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.source_revisions_checked, bool):
             raise ValidationError("source_revisions_checked must be a boolean")
+        expected = self.source_revisions_expected_count
+        checked = self.source_revisions_checked_count
+        for name, value in (
+            ("source_revisions_expected_count", expected),
+            ("source_revisions_checked_count", checked),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValidationError(f"{name} must be a non-negative integer")
+        unchecked = self.source_revisions_unchecked_ids
+        if (
+            isinstance(unchecked, (str, bytes))
+            or not isinstance(unchecked, tuple)
+            or any(not isinstance(item, str) for item in unchecked)
+        ):
+            raise ValidationError(
+                "source_revisions_unchecked_ids must be a tuple of strings"
+            )
+        if checked > expected or len(unchecked) != expected - checked:
+            raise ValidationError(
+                "source_revisions_checked_count plus the unchecked ids must "
+                "equal source_revisions_expected_count"
+            )
+        if checked and not self.source_revisions_checked:
+            raise ValidationError(
+                "source_revisions_checked_count requires source_revisions_checked"
+            )
         if (
             isinstance(self.skipped_count, bool)
             or not isinstance(self.skipped_count, int)
@@ -482,6 +525,9 @@ class CacheStableContextResult:
             "skipped_count": self.skipped_count,
             "source_revised_ids": list(self.source_revised_ids),
             "source_revisions_checked": self.source_revisions_checked,
+            "source_revisions_expected_count": self.source_revisions_expected_count,
+            "source_revisions_checked_count": self.source_revisions_checked_count,
+            "source_revisions_unchecked_ids": list(self.source_revisions_unchecked_ids),
             "prefix_tokens_est": self.prefix_tokens_est,
             "tail_tokens_est": self.tail_tokens_est,
             "prefix_share": self.prefix_share,
@@ -521,7 +567,7 @@ def _pack_dynamic_tail(
     history_by_id: Mapping[str, Sequence[MemoryHistoryEntry]] | None = None,
     max_caveats: int = 8,
     max_caveat_chars: int = 200,
-    source_revised_ids: frozenset[str] = frozenset(),
+    source_markers: Mapping[str, str] | None = None,
 ) -> tuple[list[str], tuple[str, ...], int, bool, tuple[str, ...]]:
     """Pack the dynamic tail.
 
@@ -618,7 +664,7 @@ def _pack_dynamic_tail(
         line, _budget_line = _render_entry(
             fields,
             item.content,
-            source_revised=item.item_id in source_revised_ids,
+            source_marker=(source_markers or {}).get(item.item_id),
         )
         lines.append(line)
         tail_ids.append(item.item_id)
@@ -679,7 +725,9 @@ def compile_cache_stable_context(
     verdict the output is unchanged.  ``source_revisions=None`` means the
     verdicts were not read, and the result reports
     ``source_revisions_checked=False``; any mapping, even an empty one,
-    reports True.
+    reports True.  Rendered ids missing from a mapping are listed in
+    ``source_revisions_unchecked_ids`` and left out of
+    ``source_revisions_checked_count``, so partial coverage stays visible.
 
     Stored text (record content, block labels, values and descriptions) that
     imitates the marker is rewritten to ``SOURCE_REVISED_PLACEHOLDER`` with or
@@ -762,7 +810,7 @@ def compile_cache_stable_context(
             max_caveats=cfg.max_caveats_per_record,
             max_caveat_chars=cfg.max_caveat_chars,
             extra_caveats=extra_caveats,
-            source_revised=rec.id in revised_ids,
+            source_marker=revised_ids.get(rec.id),
         )
         # Charged on the unmarked line: a verdict never changes what fits.
         line_tokens = estimate_tokens(budget_line)
@@ -797,7 +845,7 @@ def compile_cache_stable_context(
             history_by_id=history_by_id,
             max_caveats=cfg.max_caveats_per_record,
             max_caveat_chars=cfg.max_caveat_chars,
-            source_revised_ids=revised_ids,
+            source_markers=revised_ids,
         )
     )
     rendered_ids = {*obs_ids, *tail_ids}
@@ -815,6 +863,11 @@ def compile_cache_stable_context(
         dict.fromkeys(
             memory_id for memory_id in (*obs_ids, *tail_ids) if memory_id in revised_ids
         )
+    )
+    distinct_rendered_ids = tuple(dict.fromkeys((*obs_ids, *tail_ids)))
+    verdict_ids = frozenset(() if source_revisions is None else source_revisions)
+    unchecked_ids = tuple(
+        memory_id for memory_id in distinct_rendered_ids if memory_id not in verdict_ids
     )
 
     tail_parts = [OBSERVATION_LOG_END, CACHE_BREAKPOINT_MARKER]
@@ -847,8 +900,8 @@ def compile_cache_stable_context(
 
     # 4. Prefix invalidation: any supplied input that proves the log/blocks are
     # not a pure append of what a previous turn would have compiled.
-    prefix_invalidated = cfg.compact_before is not None or not revised_ids.isdisjoint(
-        obs_ids
+    prefix_invalidated = (
+        cfg.compact_before is not None or not revised_ids.keys().isdisjoint(obs_ids)
     )
     if not prefix_invalidated:
         for rec in records:
@@ -900,6 +953,9 @@ def compile_cache_stable_context(
         source_revised_ids=source_revised_ids,
         skipped_count=len(all_skipped_ids),
         source_revisions_checked=source_revisions is not None,
+        source_revisions_expected_count=len(distinct_rendered_ids),
+        source_revisions_checked_count=len(distinct_rendered_ids) - len(unchecked_ids),
+        source_revisions_unchecked_ids=unchecked_ids,
     )
 
 
@@ -986,6 +1042,7 @@ __all__ = [
     "OBSERVATION_LOG_END",
     "OBSERVATION_LOG_START",
     "SOURCE_REVISED_PLACEHOLDER",
+    "SOURCE_UNAVAILABLE_PLACEHOLDER",
     "compile_cache_stable_context",
     "measure_prefix_stability",
     "quarantine_restore_caveat",

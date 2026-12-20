@@ -87,6 +87,13 @@ def _stale(memory_id: str, *stale_ids: str) -> SourceRevision:
     )
 
 
+def _removed(memory_id: str, *stale_ids: str) -> SourceRevision:
+    """A stale verdict whose stale sources are all quarantined or removed."""
+    return replace(
+        _stale(memory_id, *stale_ids), unavailable_source_ids=tuple(sorted(stale_ids))
+    )
+
+
 def _rows(db: Path, sql: str, params: tuple = ()) -> list[tuple]:
     with closing(sqlite3.connect(db)) as conn:
         return conn.execute(sql, params).fetchall()
@@ -303,7 +310,7 @@ async def test_quarantined_ancestor_flags_descendants_until_restored(
 
     await memory.quarantine(handoff.id, reason="poisoned handoff")
     verdicts = await memory.source_revisions([handoff.id, checklist.id])
-    assert verdicts[checklist.id] == _stale(checklist.id, handoff.id)
+    assert verdicts[checklist.id] == _removed(checklist.id, handoff.id)
     assert verdicts[handoff.id] == SourceRevision(memory_id=handoff.id)
 
     await memory.restore(handoff.id, reason="reviewed")
@@ -313,8 +320,8 @@ async def test_quarantined_ancestor_flags_descendants_until_restored(
 
     await memory.quarantine(fact.id, reason="poisoned fact")
     verdicts = await memory.source_revisions([handoff.id, checklist.id])
-    assert verdicts[handoff.id] == _stale(handoff.id, fact.id)
-    assert verdicts[checklist.id] == _stale(checklist.id, fact.id)
+    assert verdicts[handoff.id] == _removed(handoff.id, fact.id)
+    assert verdicts[checklist.id] == _removed(checklist.id, fact.id)
 
 
 async def test_forgotten_ancestor_flags_descendants(memory: AgentMemory):
@@ -323,8 +330,8 @@ async def test_forgotten_ancestor_flags_descendants(memory: AgentMemory):
 
     verdicts = await memory.source_revisions([handoff.id, checklist.id])
 
-    assert verdicts[handoff.id] == _stale(handoff.id, fact.id)
-    assert verdicts[checklist.id] == _stale(checklist.id, fact.id)
+    assert verdicts[handoff.id] == _removed(handoff.id, fact.id)
+    assert verdicts[checklist.id] == _removed(checklist.id, fact.id)
 
 
 async def test_missing_ancestor_row_flags_descendants(tmp_path: Path):
@@ -342,8 +349,8 @@ async def test_missing_ancestor_row_flags_descendants(tmp_path: Path):
 
     async with await AgentMemory.open(db, scope=SCOPE) as memory:
         verdicts = await memory.source_revisions([handoff.id, checklist.id])
-        assert verdicts[handoff.id] == _stale(handoff.id, fact.id)
-        assert verdicts[checklist.id] == _stale(checklist.id, fact.id)
+        assert verdicts[handoff.id] == _removed(handoff.id, fact.id)
+        assert verdicts[checklist.id] == _removed(checklist.id, fact.id)
 
 
 async def test_cascade_erase_removes_the_whole_lineage(memory: AgentMemory):
@@ -397,7 +404,7 @@ async def test_ambiguous_supersession_head_blocks_revalidation(
 
     async with await AgentMemory.open(db, scope=SCOPE) as memory:
         verdict = (await memory.source_revisions([handoff.id]))[handoff.id]
-        assert verdict == _stale(handoff.id, fact.id)
+        assert verdict == _removed(handoff.id, fact.id)
         with pytest.raises(MemoryConflictError, match=fact.id):
             await memory.revalidate(handoff.id)
 
@@ -576,7 +583,7 @@ async def test_revalidate_retriggers_on_ancestor_quarantine(memory: AgentMemory)
     await memory.revalidate(checklist.id)
 
     await memory.quarantine(handoff.id, reason="suspicious")
-    assert (await memory.source_revisions([checklist.id]))[checklist.id] == _stale(
+    assert (await memory.source_revisions([checklist.id]))[checklist.id] == _removed(
         checklist.id, handoff.id
     )
     await memory.restore(handoff.id)
@@ -915,11 +922,11 @@ async def test_three_long_predecessor_chain_is_transparent(memory: AgentMemory):
     await memory.quarantine(root.id, reason="poisoned root")
 
     verdicts = await memory.source_revisions([node.id, note.id])
-    assert verdicts[node.id] == _stale(node.id, root.id)
-    assert verdicts[note.id] == _stale(note.id, root.id)
+    assert verdicts[node.id] == _removed(node.id, root.id)
+    assert verdicts[note.id] == _removed(note.id, root.id)
     # Predecessor hops do not count as derivation depth: root is 2 levels up.
     shallow = await memory._store.source_revisions(SCOPE, [note.id], max_depth=2)
-    assert shallow[note.id] == _stale(note.id, root.id)
+    assert shallow[note.id] == _removed(note.id, root.id)
 
 
 async def test_plain_fact_revised_many_times_is_clean_and_cheap(memory: AgentMemory):
@@ -963,8 +970,8 @@ async def test_revalidate_accepts_absent_ancestor_until_it_reappears(tmp_path: P
         await imported.import_bundle(bundle)
         # The superseded source was not exported: fail closed.
         verdicts = await imported.source_revisions([handoff.id, checklist.id])
-        assert verdicts[handoff.id] == _stale(handoff.id, fact.id)
-        assert verdicts[checklist.id] == _stale(checklist.id, fact.id)
+        assert verdicts[handoff.id] == _removed(handoff.id, fact.id)
+        assert verdicts[checklist.id] == _removed(checklist.id, fact.id)
 
         assert (await imported.revalidate(checklist.id)).revalidated
         payload = json.loads(
@@ -979,7 +986,7 @@ async def test_revalidate_accepts_absent_ancestor_until_it_reappears(tmp_path: P
         assert verdicts[checklist.id] == SourceRevision(
             memory_id=checklist.id, revalidated=True
         )
-        assert verdicts[handoff.id] == _stale(handoff.id, fact.id)
+        assert verdicts[handoff.id] == _removed(handoff.id, fact.id)
         assert (await imported.verify_commitments()).valid
         assert (await imported.verify_chain()).valid
 
@@ -996,7 +1003,7 @@ async def test_revalidate_accepts_absent_ancestor_until_it_reappears(tmp_path: P
         conn.execute(f"INSERT INTO memories VALUES ({','.join('?' for _ in row)})", row)
     async with await AgentMemory.open(target_db, scope=SCOPE) as imported:
         verdict = (await imported.source_revisions([checklist.id]))[checklist.id]
-        assert verdict == _stale(checklist.id, fact.id)
+        assert verdict == _removed(checklist.id, fact.id)
 
 
 async def test_absent_ancestor_does_not_unblock_quarantined_or_forgotten(
@@ -1062,8 +1069,8 @@ async def test_export_rewrites_revision_edges_and_import_reads_clean(tmp_path: P
         assert verdicts[revised.id] == SourceRevision(memory_id=revised.id)
         assert verdicts[derived_check.id] == SourceRevision(memory_id=derived_check.id)
         # Derived from a source superseded before export: still flagged.
-        assert verdicts[handoff.id] == _stale(handoff.id, fact.id)
-        assert verdicts[checklist.id] == _stale(checklist.id, fact.id)
+        assert verdicts[handoff.id] == _removed(handoff.id, fact.id)
+        assert verdicts[checklist.id] == _removed(checklist.id, fact.id)
         assert (await imported.verify_commitments()).valid
 
 

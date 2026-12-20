@@ -112,7 +112,7 @@ mnemocore-v3 --db ./memory.db recall "SQLite journal mode" --limit 5 --kind deci
 | `--limit` | `10` | Maximum number of hits to return. |
 | `--kind` | *(none)* | Optional `MemoryKind` filter applied before ranking and truncation. |
 
-Each `--json` result carries `source_revised_since_derivation`, `stale_source_ids` and `revalidated` (see [`revalidate`](#revalidate)); the text output prefixes a source-revised hit with `[SOURCE REVISED SINCE DERIVATION]`, and stored text that imitates the marker is printed as `[ESCAPED_SOURCE_REVISED_MARKER]`.
+Each `--json` result carries `source_revised_since_derivation`, `stale_source_ids`, `unavailable_source_ids` and `revalidated` (see [`revalidate`](#revalidate)); the text output prefixes a source-revised hit with `[SOURCE REVISED SINCE DERIVATION]`, followed by `[SOURCE QUARANTINED OR REMOVED]` when a stale source was quarantined, forgotten or removed. Stored text that imitates either marker is printed as `[ESCAPED_SOURCE_REVISED_MARKER]` or `[ESCAPED_SOURCE_UNAVAILABLE_MARKER]`.
 
 > **Single-record lookup**: Use `history <memory_id>` for full event history on the CLI, `memory.get(memory_id)` in Python, or `memory_get` over MCP.
 
@@ -201,7 +201,7 @@ mnemocore-v3 --db ./memory.db compile-context --query "SQLite" --model claude-so
 
 Budget flags that are omitted fall back to the `CacheStableContextConfig` defaults, so output without them is unchanged. Each budget flag must be an integer from `1` up to a per-flag maximum (`build_context_config` in `src/mnemocore/_surface.py`); anything else is rejected with a message on `stderr` and exit status `1`. Covered by `tests/integrations/test_v3_cli.py::test_cli_compile_context_shares_mcp_options_and_output`.
 
-`--json` also reports `skipped_count` (eligible records and tail hits left out by the budgets), `skipped_ids` (the first 100 of them; `skipped_count > len(skipped_ids)` means the list was truncated) and `source_revised_ids` (rendered records marked `[SOURCE REVISED SINCE DERIVATION]` because a source of theirs was revised after they were derived), plus `source_revisions_checked` (`true` when the store supplied those verdicts).
+`--json` also reports `skipped_count` (eligible records and tail hits left out by the budgets), `skipped_ids` (the first 100 of them; `skipped_count > len(skipped_ids)` means the list was truncated) and `source_revised_ids` (rendered records marked `[SOURCE REVISED SINCE DERIVATION]` because a source of theirs was revised after they were derived), plus `source_revisions_checked` (`true` when the store supplied those verdicts) and the coverage counts `source_revisions_expected_count`, `source_revisions_checked_count` and `source_revisions_unchecked_ids`.
 
 ---
 
