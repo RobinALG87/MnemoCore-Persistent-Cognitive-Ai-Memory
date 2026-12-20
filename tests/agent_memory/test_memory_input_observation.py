@@ -686,6 +686,7 @@ async def test_forked_supersession_is_ambiguous(tmp_path: Path) -> None:
         None,
         False,
     )
+    assert entry.eligibility_changed_since_derivation is None
     assert observation.unchecked_ids == (source.id,)
     assert observation.status == "unknown"
     assert observation.origin_matches_current is None
@@ -776,8 +777,11 @@ async def test_restored_subject_reports_its_own_eligibility_change(
     assert observation.eligibility_generation == 2
     assert observation.revalidated is True
     assert observation.review_current is False
+    assert observation.eligibility_changed_since_review is True
+    assert observation.status == "stale"
     assert observation.quarantine_reason is None
     assert "RECORD_ELIGIBILITY_CHANGED" in observation.reason_codes
+    assert "REVIEW_PREDATES_ELIGIBILITY_CHANGE" in observation.reason_codes
 
 
 async def test_free_text_quarantine_reason_is_not_disclosed(

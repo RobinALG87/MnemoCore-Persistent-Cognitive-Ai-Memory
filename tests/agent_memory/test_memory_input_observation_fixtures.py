@@ -1,8 +1,7 @@
 """Replay the synthetic ``derived-state/1`` fixture against real MnemoCore.
 
 ``tests/fixtures/work_inputs/derived-state-v1.json`` is a vendored copy of
-the 16 synthetic cases (29 checks) from the agent-work architecture packet;
-nothing here reads the packet at run time. Each case runs in a fresh
+16 synthetic conformance cases (29 checks). Each case runs in a fresh
 temporary database through the public client and is projected onto the
 fixture's v1 fields from one ``observe_memory_inputs()`` result.
 
@@ -12,7 +11,7 @@ Mapping notes (see docs/MEMORY_INPUT_OBSERVATION.md):
   derived memory (re-deriving a key does not inherit the old note's sources).
 - v1 ``revalidated`` is the strict ``review_current``; v1
   ``origin_matches_current`` recombines revision identity with "restored since
-  derivation", as the fixture README prescribes for restore cases.
+  derivation" for restore cases.
 - ``check`` with an explicit subset simulates a consumer that obtained a
   conclusive answer for only some sources. MnemoCore itself always observes
   every source it can enumerate; the projection only proves that the

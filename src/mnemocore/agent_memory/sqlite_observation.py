@@ -245,7 +245,11 @@ def _observe_one(
                 eligibility_changed_since_derivation=(
                     None
                     if mint is None or not present
-                    else journal.changed_after({ancestor, head}, mint)
+                    else (
+                        True
+                        if journal.changed_after({ancestor, head}, mint)
+                        else (None if head is None else False)
+                    )
                 ),
                 quarantine_reason=(
                     reasons.get(head, "unspecified")
@@ -317,7 +321,12 @@ def _observe_one(
         status = "unknown"
     elif review_current:
         status = "revalidated"
-    elif changed or eligibility_changed or verdict.source_revised_since_derivation:
+    elif (
+        changed
+        or eligibility_changed
+        or changed_since_review is True
+        or verdict.source_revised_since_derivation
+    ):
         status = "stale"
     elif eligibility_changed is None:
         status = "unknown"

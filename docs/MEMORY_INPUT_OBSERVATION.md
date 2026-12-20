@@ -250,7 +250,12 @@ reports that native value in `revalidated`. It also reports
 review. Revision identity is untouched: `origin_matches_current` stays `true`,
 because restore does not create a new revision. A review recorded after the
 restore makes the note `revalidated` again. The eligibility history stays
-visible.
+visible. When the derived **note itself** is quarantined and restored after a
+review, `review_current` becomes `false`, `eligibility_changed_since_review`
+becomes `true` (`REVIEW_PREDATES_ELIGIBILITY_CHANGE`), and `status` becomes
+`stale` so a strict consumer never treats the invalidated review as valid. A
+never-reviewed restored note keeps `RECORD_ELIGIBILITY_CHANGED` and an
+incremented `eligibility_generation`.
 
 ## Compatibility rules
 
@@ -273,6 +278,11 @@ visible.
   eligibility history before the import is `null` (`ELIGIBILITY_HISTORY_UNKNOWN`)
   and a derived record then reads `unknown` until it is reviewed again. No
   history is fabricated, and `updated_at` is never used to order events.
+- **Imported/legacy `dependency_revision` across restore.** For a source with
+  no mint entry in `audit_journal` (e.g., imported from a bundle),
+  `eligibility_generation` stays `null` before and after a post-import
+  `quarantine()` + `restore()`, so `dependency_revision` alone may not change.
+  Consumers must also check `status` and `journal_seq`.
 - **No review-policy generation.** A workflow policy change that should
   invalidate earlier reviews is the consumer's concern. MnemoCore has no such
   generation.
