@@ -1,3 +1,3 @@
 """Build-time version authority for MnemoCore."""
 
-__version__ = "7.2.0"
+__version__ = "7.3.0"

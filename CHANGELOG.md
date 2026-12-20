@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.3.0] - 2026-12-20
+
 ### Added
 
 - `observe_memory_inputs(memory_ids, *, max_depth=16)` on `AgentMemory`, `SyncAgentMemory`, `MemorySession` and `SyncMemorySession`: a read-only batch observation of derived-memory inputs, resolved from one SQLite read snapshot of the exact scope. Each `MemoryInputObservation` separates the record's own status, `origin_matches_current` (revision identity, `true`/`false`/`null`), eligibility history from the audit journal (`eligibility_changed_since_derivation`, `eligibility_generation`), the native `revalidated` verdict, the strict `review_current`, lineage completeness and ancestor coverage (`required_count`, `checked_count`, `unchecked_ids`), with per-source `SourceObservation` entries, closed status and reason-code vocabularies and allowlisted quarantine codes. Ids absent from the scope get an opaque unavailable result. `MemoryInputObservations.to_dict()` emits the versioned `mnemocore.memory-input-observation/1` JSON shape, and `journal_seq` names the snapshot. Two identically worded reviewed notes written from different source revisions stay distinguishable (HF forum #194015). Additive: `source_revisions()`, receipts, packs, CLI and MCP are unchanged, and `SCHEMA_VERSION` stays 3. See `docs/MEMORY_INPUT_OBSERVATION.md`.
