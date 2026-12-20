@@ -4,7 +4,9 @@
 
 <p align="left">
   <a href="https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory/actions/workflows/ci.yml"><img src="https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI/CD Pipeline" /></a>
-  <a href="https://pypi.org/project/mnemocore/"><img src="https://img.shields.io/badge/PyPI-mnemocore%207.1.0-0969DA?style=flat-square&logo=pypi&logoColor=white" alt="PyPI 7.1.0" /></a>
+  <a href="https://pypi.org/project/mnemocore/"><img src="https://img.shields.io/pypi/v/mnemocore?style=flat-square&logo=pypi&logoColor=white&color=0969DA&label=PyPI" alt="PyPI version" /></a>
+  <a href="https://pypi.org/project/mnemocore/"><img src="https://img.shields.io/pypi/dm/mnemocore?style=flat-square&logo=pypi&logoColor=white&color=0969DA&label=downloads" alt="PyPI downloads" /></a>
+  <a href="https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory/stargazers"><img src="https://img.shields.io/github/stars/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory?style=flat-square" alt="GitHub stars" /></a>
   <a href="https://registry.modelcontextprotocol.io/v0/servers?search=mnemocore"><img src="https://img.shields.io/badge/MCP%20Registry-io.github.RobinALG87%2Fmnemocore--mcp-111827?style=flat-square" alt="Official MCP Registry" /></a>
   <a href="https://glama.ai/mcp/servers/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory"><img src="https://glama.ai/mcp/servers/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory/badges/score.svg" alt="Glama MCP" /></a>
   <a href="https://huggingface.co/spaces/Granis87/MnemoCore-Demo"><img src="https://img.shields.io/badge/%F0%9F%A7%A0%20Live%20Demo-Hugging%20Face%20Space-FFD21E?style=flat-square" alt="Interactive Hugging Face Demo" /></a>
@@ -22,9 +24,17 @@ MnemoCore gives an AI agent durable memory in a single SQLite file. There is no 
 
 - **Exact-scope memory.** Every record belongs to one `MemoryScope` (tenant, user, agent, project, session). Scoping fails closed.
 - **Bitemporal history.** Updates supersede instead of overwrite, so you can ask what was true at a time and what was known at a time.
-- **Hybrid retrieval without an LLM — boosted by your running agent (v7.x).** SQLite FTS5 BM25 plus 256-bit binary vectors, with optional agent-supplied search `queries` and write-time `keywords` fused locally via RRF (`v7.1.0`, `mode=hybrid_fts5`, no embedder: LongMemEval-S `n=500` `granularity=session` R@1 `88.6%` / R@5 `97.6%`, `granularity=turn` answer-turn@5 `75.8%` and `90.4%` R@1 / `99.4%` R@5 with cached reformulations; zero-word-overlap `n=48` pairs among 247 turns, `granularity=turn/fact`, R@5 `0.0% → 95.8%` with keywords + multi-query — **retrieval-only, not QA accuracy**; see [docs/PERFORMANCE.md](docs/PERFORMANCE.md)). Local ONNX embeddings are an optional extra.
+- **Hybrid retrieval without an LLM — boosted by your running agent (v7.x).** SQLite FTS5 BM25 plus 256-bit binary vectors, with optional agent-supplied search `queries` and write-time `keywords` fused locally via RRF (local ONNX embeddings are an optional extra).
 - **Auditable.** Hash-chained audit journal, content commitments, physical `erase()`, provenance tracking with quarantine, read-time flags on derived notes whose sources were revised, and portable hash-verified bundles.
 - **Three ways in.** A Python API, the `mnemocore-v3` CLI, and a stdio MCP server (`mnemocore-mcp`, read-only tools by default). An optional FastAPI app is available. "Read-only" gates the *tool surface*: the store file is still opened for reading, so point `--db` at an existing database if you need a read-only mount.
+
+Offline retrieval-only replays (`v7.1.0`, `mode=hybrid_fts5`, `embedder=None` — **retrieval-only, not QA accuracy**; see [docs/PERFORMANCE.md](docs/PERFORMANCE.md)):
+
+| Benchmark | Setting | Retrieval-only result |
+| --- | --- | --- |
+| LongMemEval-S (`n=500`) | `granularity=session`, no embedder | **88.6%** R@1 / **97.6%** R@5 (`10.3 ms` warm p50) |
+| LongMemEval-S (`n=500`) | `granularity=turn`, baseline / cached `+MQ` | **75.8%** answer-turn@5; **90.4%** R@1 / **99.4%** R@5 with `+MQ` |
+| Zero-overlap paraphrases (`n=48` / 247 turns) | `granularity=turn/fact`, keywords + multi-query | **0.0% → 95.8%** R@5 |
 
 The full inventory, split into stable and experimental features, is in [docs/FEATURES.md](docs/FEATURES.md).
 
@@ -33,6 +43,16 @@ The full inventory, split into stable and experimental features, is in [docs/FEA
 Developers building coding agents, assistants and agent frameworks who want memory that is local, inspectable and deletable, and who work with one process family and one machine at a time (Claude Code, Cursor and Codex through MCP, or your own agent through Python).
 
 It is not a hosted service, not a multi-node store and not a general vector database.
+
+### Why one SQLite file instead of a vector DB stack?
+
+| Dimension | MnemoCore (single SQLite file) | Typical vector DB / hosted memory stack |
+| --- | --- | --- |
+| Runtime dependencies | Zero (Python stdlib + SQLite FTS5) | Docker, server daemon, vector index, & external embedder |
+| Write cost | ~10 ms local SQLite write; zero API calls | Embedding + network hop per write |
+| History & erasure | Bitemporal supersession + physical `erase()` & hash chain | In-place upsert/delete; stale derived notes linger |
+| Taint & injection defense | Monotonic `SourceTrust`, `quarantine()`, staleness verdicts | Flat trust; derived notes can launder untrusted inputs |
+| MCP default posture | Read-only stdio tools by default (`--allow-write` opt-in) | Broad read/write or daemon port exposure |
 
 ## Install
 
@@ -59,6 +79,13 @@ with SyncAgentMemory.open("demo.db", scope=MemoryScope(user_id="dev", agent_id="
 ### MCP Client (Claude Code, Codex, Cursor, Windsurf)
 
 Read-only by default — pass `--allow-write --admission strict` only when you want the agent to persist new memories:
+
+```bash
+claude mcp add mnemocore -- uvx --from mnemocore mnemocore-mcp --db ./memory.db
+codex mcp add mnemocore -- uvx --from mnemocore mnemocore-mcp --db ./memory.db
+```
+
+Or add the JSON config directly for Cursor / Windsurf:
 
 ```json
 {
@@ -168,7 +195,7 @@ Reproduce with `PYTHONPATH=src python benchmarks/retrieval_eval.py`. Scores near
 - [Integrations](integrations/README.md) and [framework adapters](docs/AGENT_MEMORY_INTEGRATIONS.md). Live adapters ship in `src/mnemocore/integrations/` and `mnemocore.mcp`; the top-level `integrations/` directory holds client templates only.
 - Optional REST API: `pip install "mnemocore[server]"`, then `mnemocore.api.create_v3_app(sqlite_path, scope_authorizer=...)`.
 - Registry manifests: [server.json](server.json) (official MCP Registry, `io.github.RobinALG87/mnemocore-mcp`), [smithery.yaml](smithery.yaml), [glama.json](glama.json)
-- [Roadmap](docs/ROADMAP.md) · [Changelog](CHANGELOG.md) · [Historical v6.2.0 status snapshot](docs/status/2026-12-15-v6.2.0-status.md) · [Archived pre-v3 notes](docs/archive/README.md)
+- [Roadmap](docs/ROADMAP.md) · [Changelog](CHANGELOG.md) · [Archived pre-v3 notes](docs/archive/README.md)
 - [Full-system review, 2026-12-15](docs/reviews/2026-12-15-full-system-review.md): what was audited, every finding with its evidence, what was fixed and what was deliberately left as documented behaviour — 40 findings in pass 1 (§1-§12) plus 20 in the follow-up pass over the fixed state (§13)
 - [Security policy](SECURITY.md) · [Beta policy](docs/BETA_POLICY.md) · [Contributing](CONTRIBUTING.md)
 
@@ -176,6 +203,10 @@ Reproduce with `PYTHONPATH=src python benchmarks/retrieval_eval.py`. Scores near
 
 - **[agent-evidence](https://github.com/RobinALG87/agent-evidence)** — Deterministic, zero-dependency trace verification, claim grounding, and fail-closed release gate for AI agents (CLI, Python, MCP, GitHub Action, in-toto DSSE). Pairs naturally with MnemoCore for end-to-end auditable agent workflows.
 - **[agent-firewall](https://github.com/RobinALG87/agent-firewall)** — Deterministic, zero-dependency stdio MCP security proxy with tool pinning, durable taint tracking, and secret scrubbing.
+
+Together they form a local-first, zero-dependency 3-layer stack: **MnemoCore** (memory) → **agent-firewall** (runtime proxy) → **agent-evidence** (trace & release gate).
+
+If MnemoCore saves you from running a vector DB stack for local agent memory, consider starring the repository so others can find it.
 
 ## License
 
