@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `ContextPack.source_revisions_checked` and `CacheStableContextResult.source_revisions_checked` (the latter is also included in `CacheStableContextResult.to_dict()`, so in the `memory_compile_cache_context` MCP result and `mnemocore-v3 compile-context --json`). It is `True` only when source-revision verdicts were supplied by the store. A custom store or facade without `source_revisions` still compiles context, but now reports `False` instead of looking checked and clean: an item's `source_revised_since_derivation=False` then means "not checked", not "no source revised". `compile_context_pack(..., source_revisions=None)` and `compile_cache_stable_context(..., source_revisions=None)` report `False`; any mapping, even an empty one, reports `True`.
+
 ## [7.1.0] - 2026-12-18
 
 Driven by community feedback in Hugging Face Forum topic #194015: a derived handoff stayed in context, unmarked, after the fact it was derived from had been revised, and memories that did not fit the token budget disappeared without a trace. The database schema is unchanged (version 3), the bundle format is unchanged, and there are no new dependencies.

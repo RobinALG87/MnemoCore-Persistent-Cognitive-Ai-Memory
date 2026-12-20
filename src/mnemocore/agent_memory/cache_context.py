@@ -416,6 +416,9 @@ class CacheStableContextResult:
     means the list was cut.  Neither ever counts a rendered id.
     ``source_revised_ids`` names the rendered ids marked with
     :data:`~mnemocore.agent_memory.context.SOURCE_REVISED_MARKER`.
+    ``source_revisions_checked`` is True only when verdicts were supplied; when
+    it is False an empty ``source_revised_ids`` means "not checked", not
+    "no source revised".
 
     Token budgets are charged on unmarked lines, so verdicts never change the
     selection; ``prefix_tokens_est`` / ``tail_tokens_est`` measure the text
@@ -444,8 +447,11 @@ class CacheStableContextResult:
     skipped_ids: tuple[str, ...] = ()
     source_revised_ids: tuple[str, ...] = ()
     skipped_count: int = 0
+    source_revisions_checked: bool = False
 
     def __post_init__(self) -> None:
+        if not isinstance(self.source_revisions_checked, bool):
+            raise ValidationError("source_revisions_checked must be a boolean")
         if (
             isinstance(self.skipped_count, bool)
             or not isinstance(self.skipped_count, int)
@@ -475,6 +481,7 @@ class CacheStableContextResult:
             "skipped_ids": list(self.skipped_ids),
             "skipped_count": self.skipped_count,
             "source_revised_ids": list(self.source_revised_ids),
+            "source_revisions_checked": self.source_revisions_checked,
             "prefix_tokens_est": self.prefix_tokens_est,
             "tail_tokens_est": self.tail_tokens_est,
             "prefix_share": self.prefix_share,
@@ -669,7 +676,10 @@ def compile_cache_stable_context(
     header and its escaped content, in the prefix and the tail alike, and
     marks the prefix invalidated.  Budgets are charged on unmarked lines, so
     verdicts never change which records are selected; without a revised
-    verdict the output is unchanged.
+    verdict the output is unchanged.  ``source_revisions=None`` means the
+    verdicts were not read, and the result reports
+    ``source_revisions_checked=False``; any mapping, even an empty one,
+    reports True.
 
     Stored text (record content, block labels, values and descriptions) that
     imitates the marker is rewritten to ``SOURCE_REVISED_PLACEHOLDER`` with or
@@ -889,6 +899,7 @@ def compile_cache_stable_context(
         skipped_ids=all_skipped_ids[:MAX_REPORTED_SKIPPED_IDS],
         source_revised_ids=source_revised_ids,
         skipped_count=len(all_skipped_ids),
+        source_revisions_checked=source_revisions is not None,
     )
 
 

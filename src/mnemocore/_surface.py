@@ -325,6 +325,22 @@ def build_context_config(arguments: Mapping[str, Any]) -> CacheStableContextConf
     return CacheStableContextConfig(**values)
 
 
+def source_revisions_available(memory: AgentMemory) -> bool:
+    """Whether *memory* can actually read source revision verdicts.
+
+    False for a legacy duck-typed facade without ``source_revisions`` and for
+    a client whose underlying store lacks it (the client method exists but
+    would raise ``AttributeError``).
+    """
+    if not callable(getattr(memory, "source_revisions", None)):
+        return False
+    # Relies on AgentMemory / MemorySession keeping their store in
+    # ``_store``; if that is renamed this degrades to the old AttributeError
+    # (fail-closed), never to a false "checked".
+    store = getattr(memory, "_store", None)
+    return store is None or callable(getattr(store, "source_revisions", None))
+
+
 async def fetch_source_revisions(
     memory: AgentMemory, memory_ids: Sequence[str]
 ) -> Mapping[str, SourceRevision]:
@@ -335,7 +351,7 @@ async def fetch_source_revisions(
     """
     unique_ids = list(dict.fromkeys(memory_ids))
     read_verdicts = getattr(memory, "source_revisions", None)
-    if not unique_ids or read_verdicts is None:
+    if not unique_ids or not callable(read_verdicts):
         return {}
     revisions: Mapping[str, SourceRevision] = await read_verdicts(unique_ids)
     return revisions
@@ -357,7 +373,9 @@ async def compile_context(
     the dynamic tail.  When *query* is set and no *runtime* is supplied, a
     temporary exact-scope runtime is used for the tail recall (it never closes
     the borrowed *memory*).  Source revision verdicts for every candidate are
-    read in one call, so stale derived records carry the staleness marker.
+    read in one call, so stale derived records carry the staleness marker; a
+    legacy facade or store without ``source_revisions`` yields a result with
+    ``source_revisions_checked=False`` instead of failing.
     """
     if runtime is not None:
         cached_active = await runtime.active_records_snapshot()
@@ -395,13 +413,17 @@ async def compile_context(
                 )
             finally:
                 temp_runtime._release_projections()
-    source_revisions = await fetch_source_revisions(
-        memory,
-        [
-            *(record.id for record in active_records),
-            *(hit.memory.id for hit in dynamic_hits),
-        ],
-    )
+    # A legacy facade or store without ``source_revisions`` is never checked:
+    # pass None so the result says so instead of looking checked and clean.
+    source_revisions: Mapping[str, SourceRevision] | None = None
+    if source_revisions_available(memory):
+        source_revisions = await fetch_source_revisions(
+            memory,
+            [
+                *(record.id for record in active_records),
+                *(hit.memory.id for hit in dynamic_hits),
+            ],
+        )
     return compile_cache_stable_context(
         active_records,
         blocks=blocks,

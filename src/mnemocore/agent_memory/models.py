@@ -709,11 +709,17 @@ class ContextPack:
     procedural: tuple[ContextItem, ...] = ()
     # Active recall results that matched but did not fit the remaining budget.
     skipped_ids: tuple[str, ...] = ()
+    # True only when the store supplied source-revision verdicts for this pack.
+    # False means "not checked": a False ``source_revised_since_derivation`` on
+    # an item then says nothing about whether its sources changed.
+    source_revisions_checked: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.query, str) or not self.query.strip():
             raise ValidationError("query must not be blank")
         _reject_surrogates(self.query, "query")
+        if not isinstance(self.source_revisions_checked, bool):
+            raise ValidationError("source_revisions_checked must be a boolean")
         _validate_non_negative_integer(self.token_budget, "token_budget")
         _validate_non_negative_integer(self.estimated_tokens, "estimated_tokens")
         if self.token_budget < 1:

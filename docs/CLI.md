@@ -196,7 +196,7 @@ mnemocore-v3 --db ./memory.db compile-context --query "SQLite" --model claude-so
 
 Budget flags that are omitted fall back to the `CacheStableContextConfig` defaults, so output without them is unchanged. Each budget flag must be an integer from `1` up to a per-flag maximum (`build_context_config` in `src/mnemocore/_surface.py`); anything else is rejected with a message on `stderr` and exit status `1`. Covered by `tests/integrations/test_v3_cli.py::test_cli_compile_context_shares_mcp_options_and_output`.
 
-`--json` also reports `skipped_count` (eligible records and tail hits left out by the budgets), `skipped_ids` (the first 100 of them; `skipped_count > len(skipped_ids)` means the list was truncated) and `source_revised_ids` (rendered records marked `[SOURCE REVISED SINCE DERIVATION]` because a source of theirs was revised after they were derived).
+`--json` also reports `skipped_count` (eligible records and tail hits left out by the budgets), `skipped_ids` (the first 100 of them; `skipped_count > len(skipped_ids)` means the list was truncated) and `source_revised_ids` (rendered records marked `[SOURCE REVISED SINCE DERIVATION]` because a source of theirs was revised after they were derived), plus `source_revisions_checked` (`true` when the store supplied those verdicts).
 
 ---
 
