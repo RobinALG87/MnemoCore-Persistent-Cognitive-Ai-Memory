@@ -27,20 +27,53 @@ _STRIP_ASCII_SYMBOLS = str.maketrans("", "", _ASCII_SYMBOLS)
 # handoff for a current fact.
 SOURCE_REVISED_MARKER = "[SOURCE REVISED SINCE DERIVATION]"
 
-# Stored text never carries the trusted marker: marker-like runs become this.
+# Follows SOURCE_REVISED_MARKER when a stale source was quarantined, forgotten
+# or removed rather than routinely superseded. It never replaces the main
+# marker, so anything that detects SOURCE_REVISED_MARKER keeps working.
+SOURCE_UNAVAILABLE_MARKER = "[SOURCE QUARANTINED OR REMOVED]"
+
+# Stored text never carries a trusted marker: marker-like runs become these.
 SOURCE_REVISED_PLACEHOLDER = "[ESCAPED_SOURCE_REVISED_MARKER]"
+SOURCE_UNAVAILABLE_PLACEHOLDER = "[ESCAPED_SOURCE_UNAVAILABLE_MARKER]"
 
 _MARKER_WORD_SEPARATOR = r"[\s_-]*"
-_MARKER_PATTERN = (
-    r"\[\s*"
-    + _MARKER_WORD_SEPARATOR.join(
-        r"\s*".join(word) for word in ("source", "revised", "since", "derivation")
+
+
+def _marker_pattern(*words: str) -> str:
+    return (
+        r"\[\s*"
+        + _MARKER_WORD_SEPARATOR.join(r"\s*".join(word) for word in words)
+        + r"\s*\]"
     )
-    + r"\s*\]"
+
+
+_MARKER_PATTERN = (
+    f"(?P<revised>{_marker_pattern('source', 'revised', 'since', 'derivation')})"
+    f"|(?P<unavailable>{_marker_pattern('source', 'quarantined', 'or', 'removed')})"
 )
+_PLACEHOLDERS = {
+    "revised": SOURCE_REVISED_PLACEHOLDER,
+    "unavailable": SOURCE_UNAVAILABLE_PLACEHOLDER,
+}
 # Matched against folded text (see ``_fold_for_marker``), so it is lowercase.
 _FOLDED_MARKER_RE = re.compile(_MARKER_PATTERN)
 _ASCII_MARKER_RE = re.compile(_MARKER_PATTERN, re.IGNORECASE)
+
+
+def _placeholder_for(match: re.Match[str]) -> str:
+    return _PLACEHOLDERS[match.lastgroup or "revised"]
+
+
+def source_revision_marker(unavailable_source_ids: Sequence[str] = ()) -> str:
+    """Return the trusted marker text for a source-revised memory.
+
+    Always starts with :data:`SOURCE_REVISED_MARKER`; when any stale source
+    is unavailable (quarantined, forgotten or removed) it is followed by
+    :data:`SOURCE_UNAVAILABLE_MARKER`.
+    """
+    if unavailable_source_ids:
+        return f"{SOURCE_REVISED_MARKER} {SOURCE_UNAVAILABLE_MARKER}"
+    return SOURCE_REVISED_MARKER
 
 
 def _fold_for_marker(text: str) -> tuple[str, list[int]]:
@@ -63,11 +96,12 @@ def _fold_for_marker(text: str) -> tuple[str, list[int]]:
 
 
 def neutralize_source_revised_marker(text: str) -> str:
-    """Replace every marker-like run in untrusted *text* with the placeholder.
+    """Replace every marker-like run in untrusted *text* with a placeholder.
 
-    Only :data:`SOURCE_REVISED_MARKER` emitted by MnemoCore itself may tell a
-    model that a memory is stale, so stored text must not be able to imitate
-    it.  Matching folds case, NFKC/NFKD compatibility forms (full-width
+    Only :data:`SOURCE_REVISED_MARKER` and :data:`SOURCE_UNAVAILABLE_MARKER`
+    emitted by MnemoCore itself may tell a model that a memory is stale, so
+    stored text must not be able to imitate either; each becomes its own
+    placeholder.  Matching folds case, NFKC/NFKD compatibility forms (full-width
     brackets and letters), combining marks, zero-width and other format
     characters, whitespace between letters, and whitespace, ``_`` or ``-``
     between words.
@@ -82,19 +116,19 @@ def neutralize_source_revised_marker(text: str) -> str:
     if not isinstance(text, str):
         raise ValidationError("text must be a string")
     if text.isascii():
-        return _ASCII_MARKER_RE.sub(SOURCE_REVISED_PLACEHOLDER, text)
+        return _ASCII_MARKER_RE.sub(_placeholder_for, text)
     folded, index = _fold_for_marker(text)
     spans = [
-        (index[match.start()], index[match.end() - 1] + 1)
+        (index[match.start()], index[match.end() - 1] + 1, _placeholder_for(match))
         for match in _FOLDED_MARKER_RE.finditer(folded)
     ]
     if not spans:
         return text
     parts: list[str] = []
     cursor = 0
-    for start, end in spans:
+    for start, end, placeholder in spans:
         parts.append(text[cursor:start])
-        parts.append(SOURCE_REVISED_PLACEHOLDER)
+        parts.append(placeholder)
         cursor = end
     parts.append(text[cursor:])
     return "".join(parts)
@@ -172,15 +206,17 @@ def render_context_item(item: ContextItem) -> str:
     """Return *item*'s text for a prompt, marking it when its sources moved on.
 
     A source-revised item stays visible for audit ("what did we tell the next
-    shift?") but is prefixed with :data:`SOURCE_REVISED_MARKER`.  The content
+    shift?") but is prefixed with :data:`SOURCE_REVISED_MARKER`, followed by
+    :data:`SOURCE_UNAVAILABLE_MARKER` when a stale source was quarantined,
+    forgotten or removed (see :func:`source_revision_marker`).  The content
     itself passes through :func:`neutralize_source_revised_marker` first, so
-    only the prefix can ever read as the marker.
+    only the prefix can ever read as a marker.
     """
     if not isinstance(item, ContextItem):
         raise ValidationError("item must be a ContextItem")
     content = neutralize_source_revised_marker(item.content)
     if item.source_revised_since_derivation:
-        return f"{SOURCE_REVISED_MARKER} {content}"
+        return f"{source_revision_marker(item.unavailable_source_ids)} {content}"
     return content
 
 
@@ -199,8 +235,13 @@ def compile_context_pack(
     it is stamped onto each selected item's receipt and never affects which
     items are selected.  ``None`` means the verdicts were not read at all: the
     pack then reports ``source_revisions_checked=False``, so a clean receipt is
-    not mistaken for a checked one.  A mapping, even an empty one, means every
-    memory was checked and those without an entry have no revised source.
+    not mistaken for a checked one.  A mapping, even an empty one, sets
+    ``source_revisions_checked=True``; an item without an entry is rendered
+    as having no revised source, but its receipt keeps
+    ``source_revision_checked=False`` and it is listed in
+    ``ContextPack.source_revisions_unchecked_ids``, so partial coverage is
+    visible (compare ``source_revisions_checked_count`` with
+    ``source_revisions_expected_count``).
     """
     if not isinstance(query, str) or not query.strip():
         raise ValidationError("query must not be blank")
@@ -269,6 +310,11 @@ def compile_context_pack(
                         stale_source_ids=(
                             () if revision is None else revision.stale_source_ids
                         ),
+                        revalidated=revision is not None and revision.revalidated,
+                        unavailable_source_ids=(
+                            () if revision is None else revision.unavailable_source_ids
+                        ),
+                        source_revision_checked=revision is not None,
                     ),
                 )
             )

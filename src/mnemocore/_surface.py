@@ -90,6 +90,7 @@ def _verdict_fields(revision: SourceRevision) -> dict[str, Any]:
         "source_revised_since_derivation": revision.source_revised_since_derivation,
         "stale_source_ids": list(revision.stale_source_ids),
         "revalidated": revision.revalidated,
+        "unavailable_source_ids": list(revision.unavailable_source_ids),
     }
 
 
@@ -115,7 +116,7 @@ def _with_source_revision(
 def serialize_record(
     record: MemoryRecord, *, source_revision: SourceRevision | None = None
 ) -> dict[str, Any]:
-    """Serialize *record*; a supplied verdict adds its three staleness keys."""
+    """Serialize *record*; a supplied verdict adds its staleness keys."""
     payload: dict[str, Any] = {
         "id": record.id,
         "scope": serialize_scope(record.scope),
@@ -137,7 +138,7 @@ def serialize_record(
 def serialize_recall_hit(
     hit: HybridRecallResult, *, source_revision: SourceRevision | None = None
 ) -> dict[str, Any]:
-    """Serialize *hit*; a supplied verdict adds its three staleness keys."""
+    """Serialize *hit*; a supplied verdict adds its staleness keys."""
     payload: dict[str, Any] = {
         "id": hit.memory.id,
         "kind": hit.memory.kind.value,

@@ -263,9 +263,22 @@ def test_output_is_byte_identical_when_no_source_was_revised():
         res = compile_cache_stable_context(
             records, dynamic_hits=hits, source_revisions=source_revisions
         )
-        # Only the checked flag may differ: None was never checked.
+        # Only the checked flag and the coverage counts may differ: None was
+        # never checked, and ``fresh`` covers three of the four rendered ids.
+        covered = tuple(
+            memory_id
+            for memory_id in (*baseline.observation_ids, *baseline.tail_ids)
+            if memory_id in (source_revisions or {})
+        )
         assert res == dataclasses.replace(
-            baseline, source_revisions_checked=source_revisions is not None
+            baseline,
+            source_revisions_checked=source_revisions is not None,
+            source_revisions_checked_count=len(covered),
+            source_revisions_unchecked_ids=tuple(
+                memory_id
+                for memory_id in baseline.source_revisions_unchecked_ids
+                if memory_id not in covered
+            ),
         )
         assert res.prefix_sha256 == baseline.prefix_sha256
 

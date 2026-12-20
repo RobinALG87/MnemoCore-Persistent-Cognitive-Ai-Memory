@@ -38,6 +38,7 @@ from mnemocore.agent_memory import (
     extract_provenance,
     render_context_item,
 )
+from mnemocore.agent_memory.context import SOURCE_UNAVAILABLE_MARKER
 from mnemocore.mcp import v3_stdio
 
 # The scope ``mnemocore-mcp --workspace ops`` resolves to, so scenario 7 can
@@ -115,10 +116,17 @@ def _tokens(memory: SyncAgentMemory, query: str, memory_id: str) -> int:
     return _selected(pack)[memory_id].receipt.estimated_tokens
 
 
-def _assert_flagged(item: ContextItem, *stale_ids: str) -> None:
+def _assert_flagged(item: ContextItem, *stale_ids: str, removed: bool = False) -> None:
     assert item.source_revised_since_derivation is True
     assert item.stale_source_ids == tuple(sorted(stale_ids))
-    assert render_context_item(item) == f"{SOURCE_REVISED_MARKER} {item.content}"
+    if removed:
+        assert item.unavailable_source_ids == tuple(sorted(stale_ids))
+        assert render_context_item(item) == (
+            f"{SOURCE_REVISED_MARKER} {SOURCE_UNAVAILABLE_MARKER} {item.content}"
+        )
+    else:
+        assert item.unavailable_source_ids == ()
+        assert render_context_item(item) == f"{SOURCE_REVISED_MARKER} {item.content}"
 
 
 def _assert_clean(item: ContextItem) -> None:
@@ -367,8 +375,8 @@ def test_6_quarantined_ancestor_flags_descendants_which_stay_visible(
 
     after = _selected(memory.compile_context(query, token_budget=ROOMY_BUDGET))
     assert atlas.fact.id not in after
-    _assert_flagged(after[atlas.handoff.id], atlas.fact.id)
-    _assert_flagged(after[atlas.checklist.id], atlas.fact.id)
+    _assert_flagged(after[atlas.handoff.id], atlas.fact.id, removed=True)
+    _assert_flagged(after[atlas.checklist.id], atlas.fact.id, removed=True)
 
 
 # ---------------------------------------------------------------------------

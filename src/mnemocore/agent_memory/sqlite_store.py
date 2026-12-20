@@ -149,12 +149,15 @@ def _explain_with_source_revision(
     revision = _source_revisions_sqlite(path, scope, (receipt.memory.id,)).get(
         receipt.memory.id
     )
-    if revision is None or not revision.source_revised_since_derivation:
+    if revision is None:
         return receipt
     return replace(
         receipt,
-        source_revised_since_derivation=True,
+        source_revised_since_derivation=revision.source_revised_since_derivation,
         stale_source_ids=revision.stale_source_ids,
+        revalidated=revision.revalidated,
+        unavailable_source_ids=revision.unavailable_source_ids,
+        source_revision_checked=True,
     )
 
 

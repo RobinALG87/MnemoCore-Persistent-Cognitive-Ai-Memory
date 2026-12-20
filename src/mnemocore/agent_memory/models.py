@@ -550,6 +550,25 @@ def _normalize_source_revision_fields(
     return stale_ids
 
 
+def _normalize_unavailable_source_ids(
+    unavailable_source_ids: Any, stale_source_ids: tuple[str, ...]
+) -> tuple[str, ...]:
+    """Validate ``unavailable_source_ids`` as a subset of the stale ids."""
+    unavailable = _normalize_memory_id_tuple(
+        unavailable_source_ids, "unavailable_source_ids"
+    )
+    if not set(unavailable) <= set(stale_source_ids):
+        raise ValidationError("unavailable_source_ids must be among stale_source_ids")
+    return unavailable
+
+
+def _validate_verdict_flags(revalidated: Any, revised: bool) -> None:
+    if not isinstance(revalidated, bool):
+        raise ValidationError("revalidated must be a boolean")
+    if revalidated and revised:
+        raise ValidationError("a revalidated memory cannot also be source-revised")
+
+
 @dataclass(frozen=True, slots=True)
 class SourceRevision:
     """Read-time verdict on whether a derived memory's sources moved on.
@@ -560,33 +579,53 @@ class SourceRevision:
     holds. ``stale_source_ids`` names those ancestors. ``revalidated`` is true
     only while a recorded revalidation of this memory matches every ancestor's
     current supersession head.
+
+    ``unavailable_source_ids`` is the subset of ``stale_source_ids`` that no
+    longer has a trustworthy current revision in this scope: the ancestor (or
+    the head of its supersession chain) is quarantined, forgotten, of unknown
+    status, forked or cyclic, or it has no row in the scope at all (erased,
+    or left out of an imported bundle). Such a memory is rendered with a
+    companion marker, so a reader can tell "a source was quarantined or
+    removed" apart from a routine supersession. Every unavailable source
+    except an absent one also blocks ``revalidate()``; an absent one can be
+    re-anchored explicitly as absent.
     """
 
     memory_id: str
     source_revised_since_derivation: bool = False
     stale_source_ids: tuple[str, ...] = ()
     revalidated: bool = False
+    unavailable_source_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.memory_id, str) or not self.memory_id:
             raise ValidationError("memory_id must be a non-empty string")
         _reject_surrogates(self.memory_id, "memory_id")
+        stale_ids = _normalize_source_revision_fields(
+            self.source_revised_since_derivation, self.stale_source_ids
+        )
+        object.__setattr__(self, "stale_source_ids", stale_ids)
+        _validate_verdict_flags(self.revalidated, self.source_revised_since_derivation)
         object.__setattr__(
             self,
-            "stale_source_ids",
-            _normalize_source_revision_fields(
-                self.source_revised_since_derivation, self.stale_source_ids
-            ),
+            "unavailable_source_ids",
+            _normalize_unavailable_source_ids(self.unavailable_source_ids, stale_ids),
         )
-        if not isinstance(self.revalidated, bool):
-            raise ValidationError("revalidated must be a boolean")
-        if self.revalidated and self.source_revised_since_derivation:
-            raise ValidationError("a revalidated memory cannot also be source-revised")
 
 
 @dataclass(frozen=True, slots=True)
 class MemoryReceipt:
-    """Provenance for either a timeline explanation or a compiled context item."""
+    """Provenance for either a timeline explanation or a compiled context item.
+
+    The trailing verdict fields mirror :class:`SourceRevision`.
+    ``source_revision_checked`` is True when a verdict for this memory was
+    actually read; False means "not checked", so a False
+    ``source_revised_since_derivation`` then says nothing. A receipt that
+    carries any positive verdict (revised or revalidated) is always checked.
+    ``revalidated`` distinguishes "reviewed after a source moved" from
+    "derived from the current head and never reviewed": both have no stale
+    sources.
+    """
 
     memory: Optional[MemoryRecord] = None
     memory_id: Optional[str] = None
@@ -604,15 +643,25 @@ class MemoryReceipt:
     explanation: str = ""
     source_revised_since_derivation: bool = False
     stale_source_ids: tuple[str, ...] = ()
+    revalidated: bool = False
+    unavailable_source_ids: tuple[str, ...] = ()
+    source_revision_checked: bool = False
 
     def __post_init__(self) -> None:
+        stale_ids = _normalize_source_revision_fields(
+            self.source_revised_since_derivation, self.stale_source_ids
+        )
+        object.__setattr__(self, "stale_source_ids", stale_ids)
+        _validate_verdict_flags(self.revalidated, self.source_revised_since_derivation)
         object.__setattr__(
             self,
-            "stale_source_ids",
-            _normalize_source_revision_fields(
-                self.source_revised_since_derivation, self.stale_source_ids
-            ),
+            "unavailable_source_ids",
+            _normalize_unavailable_source_ids(self.unavailable_source_ids, stale_ids),
         )
+        if not isinstance(self.source_revision_checked, bool):
+            raise ValidationError("source_revision_checked must be a boolean")
+        if self.source_revised_since_derivation or self.revalidated:
+            object.__setattr__(self, "source_revision_checked", True)
         if self.memory is not None:
             if not isinstance(self.memory, MemoryRecord):
                 raise ValidationError("memory must be a MemoryRecord")
@@ -694,6 +743,21 @@ class ContextItem:
         """The transitive sources that make this item stale, if any."""
         return self.receipt.stale_source_ids
 
+    @property
+    def revalidated(self) -> bool:
+        """Whether a recorded review re-affirmed this item against current heads."""
+        return self.receipt.revalidated
+
+    @property
+    def unavailable_source_ids(self) -> tuple[str, ...]:
+        """Stale sources that were quarantined or removed, not just revised."""
+        return self.receipt.unavailable_source_ids
+
+    @property
+    def source_revision_checked(self) -> bool:
+        """Whether a source-revision verdict was read for this item."""
+        return self.receipt.source_revision_checked
+
 
 @dataclass(frozen=True, slots=True)
 class ContextPack:
@@ -734,3 +798,44 @@ class ContextPack:
         if not seen_memory_ids.isdisjoint(skipped_ids):
             raise ValidationError("skipped_ids must not name a selected memory_id")
         object.__setattr__(self, "skipped_ids", skipped_ids)
+
+    def _items(self) -> tuple[ContextItem, ...]:
+        return (
+            *self.core,
+            *self.working,
+            *self.episodic,
+            *self.semantic,
+            *self.procedural,
+        )
+
+    @property
+    def source_revisions_expected_count(self) -> int:
+        """How many selected items a full verdict set would cover."""
+        return len(self._items())
+
+    @property
+    def source_revisions_checked_count(self) -> int:
+        """How many selected items carry a verdict that was actually read.
+
+        ``source_revisions_checked`` only says that verdicts were supplied at
+        all; a partial mapping still sets it. Compare this count with
+        :attr:`source_revisions_expected_count` to see whether every selected
+        item was really covered.
+        """
+        return sum(1 for item in self._items() if item.source_revision_checked)
+
+    @property
+    def source_revisions_unchecked_ids(self) -> tuple[str, ...]:
+        """Selected memory ids with no verdict, in field order."""
+        return tuple(
+            _receipt_memory_id(item.receipt)
+            for item in self._items()
+            if not item.source_revision_checked
+        )
+
+
+def _receipt_memory_id(receipt: MemoryReceipt) -> str:
+    # A receipt without ``memory_id`` always carries its ``memory``.
+    if receipt.memory_id is None and receipt.memory is not None:
+        return receipt.memory.id
+    return receipt.memory_id or ""

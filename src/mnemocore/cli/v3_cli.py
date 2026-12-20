@@ -42,8 +42,8 @@ from mnemocore.agent_memory import (
     SyncAgentMemory,
 )
 from mnemocore.agent_memory.context import (
-    SOURCE_REVISED_MARKER,
     neutralize_source_revised_marker,
+    source_revision_marker,
 )
 from mnemocore.agent_memory.models import SourceRevision
 from mnemocore.agent_memory.portable import restrict_bundle_file_permissions
@@ -700,11 +700,11 @@ def _marked_content(content: str, revision: SourceRevision | None = None) -> str
     """Render stored *content* for the terminal, marked when its sources moved on.
 
     Marker-like stored text is neutralized first, so only the prefix added
-    here for a revised *revision* can ever read as the marker.
+    here for a revised *revision* can ever read as a marker.
     """
     safe = neutralize_source_revised_marker(content)
     if revision is not None and revision.source_revised_since_derivation:
-        return f"{SOURCE_REVISED_MARKER} {safe}"
+        return f"{source_revision_marker(revision.unavailable_source_ids)} {safe}"
     return safe
 
 
