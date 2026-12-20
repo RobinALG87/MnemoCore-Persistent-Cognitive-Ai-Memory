@@ -93,6 +93,8 @@ When soft `forget()` is insufficient and content must be **physically purged fro
 
 **Supersession & derived-memory cascade**: With `cascade=True`, `erase()` removes the bidirectional `supersedes` component and follows all downstream, transitive `derived_from` links — covering both `memory_relations` `derived_from` edges and metadata-only `provenance.derived_from` references — so `remember_derived()` summaries of erased content are erased with their sources. When supersession or derived dependents exist, `cascade=True` is required; otherwise the call fails with "Erasure would leave dependent memories (supersession or derived); pass cascade=True". The derived cascade only goes downstream: erasing a derived summary does not pull in its sources.
 
-**Limits**: pinned blocks are retained unless `erase_blocks=True`, and `os.replace()` does not wipe the old database file's disk blocks, so erased bytes may persist on the underlying storage until the filesystem reuses them.
+**Reviewed-proposal queue (`review_proposals`)**: `erase()` physically removes proposals in the scope that are linked by memory ID (`target_memory_id`, `applied_memory_id`, or `metadata["review_proposal_id"]`) or match an erased memory's exact content, along with their per-proposal salts (`review_proposal_salts`). To physically wipe unrelated or substring-containing proposals in the scope, call `PersistentProposalQueue.erase_proposals(scope)`.
+
+**Limits**: pinned blocks are retained unless `erase_blocks=True`; `erase()` removes only proposals linked by memory ID or matching exact erased memory content (use `PersistentProposalQueue.erase_proposals(scope)` to wipe unrelated or substring-containing proposals in the scope); and `os.replace()` does not wipe the old database file's disk blocks, so erased bytes may persist on the underlying storage until the filesystem reuses them.
 
 See [EVENTS.md](EVENTS.md) for how `audit_journal` and deterministic replay work alongside erasure.

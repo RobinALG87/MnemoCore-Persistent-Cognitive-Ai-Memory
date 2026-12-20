@@ -47,13 +47,21 @@ def latest_revision(previous: MemoryRecord, candidate: MemoryRecord) -> MemoryRe
     return candidate if _tie_key(candidate) > _tie_key(previous) else previous
 
 
+def _plain_json_value(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {str(k): _plain_json_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain_json_value(v) for v in value]
+    return value
+
+
 def _tie_key(record: MemoryRecord) -> tuple[str, str, float, str]:
     """Total order over the fields two same-time, same-status revisions can differ in."""
     return (
         record.content,
         record.kind.value,
         float(record.confidence),
-        json.dumps(record.metadata, sort_keys=True, default=str),
+        json.dumps(_plain_json_value(record.metadata), sort_keys=True, default=str),
     )
 
 

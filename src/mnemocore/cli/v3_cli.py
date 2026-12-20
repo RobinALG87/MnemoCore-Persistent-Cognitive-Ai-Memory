@@ -529,6 +529,74 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_options(p_trace, suppress_defaults=True)
     p_trace.add_argument("memory_id", help="Root memory record ID.")
 
+    p_relation = subparsers.add_parser(
+        "relation",
+        help="Manage bitemporal relations between memories in the bound scope.",
+    )
+    _add_common_options(p_relation, suppress_defaults=True)
+    rel_sub = p_relation.add_subparsers(dest="relation_command", required=True)
+
+    p_rel_add = rel_sub.add_parser(
+        "add", help="Idempotently add a bitemporal relation."
+    )
+    _add_common_options(p_rel_add, suppress_defaults=True)
+    p_rel_add.add_argument("source_id", help="Source memory record ID.")
+    p_rel_add.add_argument("target_id", help="Target memory record ID.")
+    p_rel_add.add_argument("relation_type", help="Relation type label.")
+    p_rel_add.add_argument("--valid-from", default=None, help="ISO-8601 valid_from.")
+    p_rel_add.add_argument("--valid-to", default=None, help="ISO-8601 valid_to.")
+    p_rel_add.add_argument(
+        "--confidence", type=float, default=1.0, help="Confidence in [0, 1]."
+    )
+
+    p_rel_inv = rel_sub.add_parser(
+        "invalidate", help="Close an active relation at effective_at."
+    )
+    _add_common_options(p_rel_inv, suppress_defaults=True)
+    p_rel_inv.add_argument("relation_id", help="Relation ID to invalidate.")
+    p_rel_inv.add_argument(
+        "--effective-at", required=True, help="ISO-8601 invalidation timestamp."
+    )
+    p_rel_inv.add_argument(
+        "--reason", default=None, help="Optional invalidation reason."
+    )
+
+    p_rel_sup = rel_sub.add_parser(
+        "supersede", help="Atomically supersede a relation at effective_at."
+    )
+    _add_common_options(p_rel_sup, suppress_defaults=True)
+    p_rel_sup.add_argument("relation_id", help="Relation ID to supersede.")
+    p_rel_sup.add_argument(
+        "--new-target", required=True, help="Replacement target memory ID."
+    )
+    p_rel_sup.add_argument(
+        "--effective-at", required=True, help="ISO-8601 boundary timestamp."
+    )
+    p_rel_sup.add_argument(
+        "--relation-type", default=None, help="Optional replacement relation type."
+    )
+    p_rel_sup.add_argument(
+        "--confidence", type=float, default=1.0, help="Confidence in [0, 1]."
+    )
+
+    p_rel_tl = rel_sub.add_parser(
+        "timeline", help="Query paginated bitemporal relation timeline."
+    )
+    _add_common_options(p_rel_tl, suppress_defaults=True)
+    p_rel_tl.add_argument(
+        "--memory-id", default=None, help="Optional memory ID filter."
+    )
+    p_rel_tl.add_argument(
+        "--relation-type", default=None, help="Optional relation type filter."
+    )
+    p_rel_tl.add_argument(
+        "--valid-at", default=None, help="Optional ISO-8601 point-in-time filter."
+    )
+    p_rel_tl.add_argument(
+        "--limit", type=int, default=50, help="Maximum relations to return."
+    )
+    p_rel_tl.add_argument("--offset", type=int, default=0, help="Pagination offset.")
+
     return root
 
 
@@ -1369,6 +1437,80 @@ def main(
                 ],
             )
             return 0
+
+        if args.command == "relation":
+            with SyncAgentMemory.open(db_path, scope=scope) as memory:
+                if args.relation_command == "add":
+                    rel = memory.add_relation(
+                        args.source_id,
+                        args.target_id,
+                        args.relation_type,
+                        valid_from=args.valid_from,
+                        valid_to=args.valid_to,
+                        confidence=args.confidence,
+                    )
+                    _emit(
+                        out,
+                        rel.to_dict(),
+                        as_json=as_json,
+                        text_lines=[
+                            f"Relation {rel.id}: {rel.source_id} -[{rel.relation_type}]-> {rel.target_id}"
+                        ],
+                    )
+                    return 0
+                if args.relation_command == "invalidate":
+                    rel = memory.invalidate_relation(
+                        args.relation_id,
+                        effective_at=args.effective_at,
+                        reason=args.reason,
+                    )
+                    _emit(
+                        out,
+                        rel.to_dict(),
+                        as_json=as_json,
+                        text_lines=[f"Invalidated relation {rel.id} at {rel.valid_to}"],
+                    )
+                    return 0
+                if args.relation_command == "supersede":
+                    prev_rel, curr_rel = memory.supersede_relation(
+                        args.relation_id,
+                        new_target_id=args.new_target,
+                        effective_at=args.effective_at,
+                        relation_type=args.relation_type,
+                        confidence=args.confidence,
+                    )
+                    _emit(
+                        out,
+                        {"previous": prev_rel.to_dict(), "current": curr_rel.to_dict()},
+                        as_json=as_json,
+                        text_lines=[
+                            f"Superseded {prev_rel.id} -> {curr_rel.id} ({curr_rel.target_id})"
+                        ],
+                    )
+                    return 0
+                if args.relation_command == "timeline":
+                    rels = memory.relation_timeline(
+                        memory_id=args.memory_id,
+                        relation_type=args.relation_type,
+                        valid_at=args.valid_at,
+                        limit=args.limit,
+                        offset=args.offset,
+                    )
+                    _emit(
+                        out,
+                        {
+                            "scope_key": scope.scope_key,
+                            "count": len(rels),
+                            "relations": [r.to_dict() for r in rels],
+                        },
+                        as_json=as_json,
+                        text_lines=[
+                            f"{r.id}: {r.source_id} -[{r.relation_type}]-> {r.target_id} [{r.valid_from}, {r.valid_to})"
+                            for r in rels
+                        ]
+                        or ["No relations found."],
+                    )
+                    return 0
 
         parser.error(f"Unknown command: {args.command}")
         return 2

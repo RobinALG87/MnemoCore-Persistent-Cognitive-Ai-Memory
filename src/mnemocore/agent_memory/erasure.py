@@ -582,6 +582,82 @@ def physically_erase(
                     f"DELETE FROM memory_lifecycle WHERE scope_key = ? AND memory_id IN ({marks})",
                     (scope_key, *chunk),
                 )
+            # Reviewed proposals (optional v3 table) can hold verbatim copies of
+            # an erased memory's content: as the applied write, as a pending
+            # revision of it, as an interrupted `applying` row whose
+            # `applied_memory_id` was not yet persisted even though the memory
+            # metadata carries `review_proposal_id`, or as an unlinked queued
+            # proposal containing the exact same content. Physical erasure must
+            # remove all matching proposals and their per-proposal salts.
+            if _table_exists(rewritten, "review_proposals"):
+                linked_proposal_ids: list[str] = []
+                erased_contents: list[str] = []
+                for chunk in _iter_chunks(params):
+                    marks = ",".join("?" for _ in chunk)
+                    for raw_content, raw_meta_json in rewritten.execute(
+                        f"SELECT content, metadata_json FROM memories WHERE scope_key = ? AND id IN ({marks})",
+                        (scope_key, *chunk),
+                    ):
+                        if isinstance(raw_content, str):
+                            erased_contents.append(raw_content)
+                        if (
+                            not isinstance(raw_meta_json, str)
+                            or "review_proposal_id" not in raw_meta_json
+                        ):
+                            continue
+                        try:
+                            parsed_meta = json.loads(raw_meta_json)
+                        except ValueError:
+                            continue
+                        if isinstance(parsed_meta, Mapping):
+                            pid = parsed_meta.get("review_proposal_id")
+                            if isinstance(pid, str) and pid.strip():
+                                linked_proposal_ids.append(pid)
+
+                matched_proposal_ids: list[str] = list(
+                    dict.fromkeys(linked_proposal_ids)
+                )
+                for chunk in _iter_chunks(params, _SQL_PAIR_CHUNK_SIZE):
+                    marks = ",".join("?" for _ in chunk)
+                    matched_proposal_ids.extend(
+                        str(row[0])
+                        for row in rewritten.execute(
+                            f"SELECT id FROM review_proposals WHERE scope_key = ? "
+                            f"AND (target_memory_id IN ({marks}) "
+                            f"OR applied_memory_id IN ({marks}))",
+                            (scope_key, *chunk, *chunk),
+                        )
+                    )
+                for content_chunk in _iter_chunks(
+                    tuple(dict.fromkeys(erased_contents))
+                ):
+                    marks = ",".join("?" for _ in content_chunk)
+                    matched_proposal_ids.extend(
+                        str(row[0])
+                        for row in rewritten.execute(
+                            f"SELECT id FROM review_proposals WHERE scope_key = ? "
+                            f"AND content IN ({marks})",
+                            (scope_key, *content_chunk),
+                        )
+                    )
+                unique_proposal_ids = tuple(dict.fromkeys(matched_proposal_ids))
+                if unique_proposal_ids:
+                    has_proposal_salts = _table_exists(
+                        rewritten, "review_proposal_salts"
+                    )
+                    for pid_chunk in _iter_chunks(unique_proposal_ids):
+                        marks = ",".join("?" for _ in pid_chunk)
+                        if has_proposal_salts:
+                            rewritten.execute(
+                                f"DELETE FROM review_proposal_salts WHERE scope_key = ? "
+                                f"AND proposal_id IN ({marks})",
+                                (scope_key, *pid_chunk),
+                            )
+                        rewritten.execute(
+                            f"DELETE FROM review_proposals WHERE scope_key = ? "
+                            f"AND id IN ({marks})",
+                            (scope_key, *pid_chunk),
+                        )
             for chunk in _iter_chunks(params):
                 marks = ",".join("?" for _ in chunk)
                 rewritten.execute(
@@ -756,3 +832,115 @@ def physically_erase(
         _cleanup_temp_db_files(temporary)
         if prepared_sidecar is not None:
             _cleanup_temp_db_files(prepared_sidecar[1])
+
+
+def physically_erase_proposals(
+    path: Path,
+    scope_key: str,
+    *,
+    hmac_key: bytes | str | None = None,
+) -> int:
+    """Physically rewrite *path* without any ``review_proposals`` rows for *scope_key*.
+
+    The caller must hold :func:`database_operation_lock` and close pooled
+    connections before invoking this helper (matching :func:`physically_erase`).
+    Deleted proposal text and per-proposal salts are scrubbed from raw database
+    bytes via ``journal_mode=DELETE``, ``VACUUM``, integrity checks, ``fsync``,
+    and atomic ``os.replace()``.
+    """
+    temporary = path.with_name(f".{path.name}.erase-proposals-{uuid4().hex}.tmp")
+    try:
+        with closing(sqlite3.connect(path, timeout=10)) as checkpoint_conn:
+            checkpoint = checkpoint_conn.execute(
+                "PRAGMA wal_checkpoint(TRUNCATE)"
+            ).fetchone()
+            if checkpoint is not None and int(checkpoint[0]) != 0:
+                raise StorageError(
+                    f"Failed to flush WAL before proposal erasure for {path}: "
+                    f"wal_checkpoint returned busy={checkpoint[0]}"
+                )
+        with closing(sqlite3.connect(path, timeout=10)) as source:
+            if not _table_exists(source, "audit_journal"):
+                raise StorageError(
+                    f"{path} is not an initialized MnemoCore database "
+                    "(missing audit_journal); open it with AgentMemory first"
+                )
+            target = sqlite3.connect(temporary)
+            try:
+                _restrict_file_permissions(temporary)
+                source.backup(target)
+            finally:
+                target.close()
+
+        erased_count = 0
+        with closing(sqlite3.connect(temporary)) as rewritten:
+            mode_row = rewritten.execute("PRAGMA journal_mode=DELETE").fetchone()
+            if mode_row is None or str(mode_row[0]).lower() != "delete":
+                raise StorageError(
+                    "Failed to switch temporary proposal-erasure database to DELETE mode"
+                )
+            rewritten.execute("PRAGMA foreign_keys=ON")
+            rewritten.execute("BEGIN IMMEDIATE")
+            if _table_exists(rewritten, "review_proposal_salts"):
+                rewritten.execute(
+                    "DELETE FROM review_proposal_salts WHERE scope_key = ?",
+                    (scope_key,),
+                )
+            if _table_exists(rewritten, "review_proposals"):
+                cur = rewritten.execute(
+                    "DELETE FROM review_proposals WHERE scope_key = ?",
+                    (scope_key,),
+                )
+                erased_count = int(cur.rowcount or 0)
+            append_journal_entry(
+                rewritten,
+                scope_key=scope_key,
+                event_type="proposals_erased",
+                memory_id=None,
+                payload={"erased_count": erased_count},
+                hmac_key=hmac_key,
+            )
+            rewritten.commit()
+            rewritten.execute("VACUUM")
+            post_mode = rewritten.execute("PRAGMA journal_mode=DELETE").fetchone()
+            if post_mode is None or str(post_mode[0]).lower() != "delete":
+                raise StorageError(
+                    "Temporary proposal-erasure database did not remain in DELETE mode after VACUUM"
+                )
+            foreign_key_errors = rewritten.execute(
+                "PRAGMA foreign_key_check"
+            ).fetchall()
+            if foreign_key_errors:
+                raise sqlite3.IntegrityError(
+                    "proposal erasure rewrite failed foreign_key_check"
+                )
+            integrity = rewritten.execute("PRAGMA integrity_check").fetchone()
+            if integrity is None or integrity[0] != "ok":
+                raise sqlite3.IntegrityError(
+                    "proposal erasure rewrite failed integrity_check"
+                )
+        with temporary.open("r+b") as file_handle:
+            os.fsync(file_handle.fileno())
+        _restrict_file_permissions(temporary)
+        os.replace(temporary, path)
+        for suffix in ("-wal", "-shm"):
+            Path(f"{path}{suffix}").unlink(missing_ok=True)
+        _restrict_file_permissions(path)
+        if os.name != "nt":
+            try:
+                directory_fd = os.open(path.parent, os.O_RDONLY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+            except OSError:
+                pass
+        return erased_count
+    except (ValidationError, StorageError):
+        raise
+    except (OSError, sqlite3.Error) as error:
+        raise StorageError(
+            f"Failed to physically erase proposals from {path}: {error}"
+        ) from error
+    finally:
+        _cleanup_temp_db_files(temporary)

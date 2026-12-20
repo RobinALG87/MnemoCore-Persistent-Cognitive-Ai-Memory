@@ -1,6 +1,8 @@
 # MnemoCore Deployment Guide
 
-MnemoCore v6 is a **local-first, zero-dependency, single-file SQLite memory engine** for Python 3.10+. There is no mandatory daemon, no Docker container, no Redis, and no external vector database required for the core engine, CLI, or stdio MCP server.
+MnemoCore v7 is a **local-first, zero-dependency, single-file SQLite memory engine** for Python 3.10+. There is no mandatory daemon, no Docker container, no Redis, and no external vector database required for the core engine, CLI, or stdio MCP server.
+
+For step-by-step backup, restore, sidecar rebuild, upgrade/rollback, and platform support matrix details, see [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md). For EU AI Act Article 12 record-keeping capability mapping and limits, see [compliance/article-12-mapping.md](compliance/article-12-mapping.md).
 
 ---
 
@@ -118,11 +120,13 @@ Serve behind a TLS-terminating reverse proxy bound to loopback:
 uvicorn my_app.server:app --host 127.0.0.1 --port 8100 --workers 1
 ```
 
-### HTTP Deployment Requirements
+### HTTP Deployment Requirements & Multi-Tenant Boundary
 
-- **Fail-closed authorization**: If `scope_authorizer` is omitted, all memory routes reject requests. Never rely on a single shared global API key for multi-tenant scope isolation.
+- **Fail-closed authorization**: If `scope_authorizer` is omitted, all memory routes reject requests (`503`). A reference constant-time per-scope Bearer-token implementation (`StaticTokenScopeAuthorizer`) is provided in `mnemocore.api.scope_authorization`; never rely on a single shared global API key across tenants.
+- **Request hardening & rate limiting**: `create_v3_app()` rejects ambiguous `Content-Length` + `Transfer-Encoding` headers (`400`), enforces `max_body_bytes` (`413`), attaches defensive headers (`X-Content-Type-Options`, `Cache-Control: no-store`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Content-Security-Policy`), and supports an optional in-process `rate_limit_per_minute` ceiling (`429` + `Retry-After`).
 - **Single-writer discipline**: SQLite is single-writer; run a single Uvicorn worker per SQLite file (or partition tenants across separate SQLite files).
 - **Network perimeter**: Bind Uvicorn to `127.0.0.1` and enforce TLS, authentication, rate limiting, and request-size limits at your reverse proxy or ingress.
+- **Multi-tenant enterprise boundary**: Multi-tenant SaaS operation is **not** derived from local-first support and requires a separate architecture and security review (external IdP/OIDC/mTLS, per-tenant isolation/quotas, centralized audit anchoring, and ingress WAF/rate limiting).
 
 ---
 

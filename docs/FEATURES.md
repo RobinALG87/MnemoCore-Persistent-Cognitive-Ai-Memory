@@ -13,7 +13,7 @@ The experimental contract is written in the module docstring of [`src/mnemocore/
 
 Importing an experimental name from the top-level package (for example `from mnemocore import run_sleep_cycle`) still works for one release but emits a `DeprecationWarning` that points to `mnemocore.experimental`. `dir(mnemocore)` still equals `mnemocore.__all__`. Both behaviors are asserted in `tests/agent_memory/test_top_level_exports.py`.
 
-The whole project is also covered by the [Beta Policy](BETA_POLICY.md).
+MnemoCore `7.x` is classified as `Development Status :: 5 - Production/Stable` on PyPI for the stable surface above (single-machine local/embedded use with explicit scopes and backups). Experimental modules under `mnemocore.experimental` remain outside semantic versioning and follow the historical no-stability caveats in [BETA_POLICY.md](BETA_POLICY.md).
 
 ---
 
@@ -71,15 +71,19 @@ The whole project is also covered by the [Beta Policy](BETA_POLICY.md).
 
 ## Experimental features (`mnemocore.experimental`)
 
-Import from `mnemocore.experimental`. None of these names is called by a shipped surface at runtime.
+Import from `mnemocore.experimental`. None of these 36 names is called by a shipped surface at runtime, none is covered by semantic versioning, and **no experimental group may perform silent LLM writes**.
 
-| Group | Names | What it does |
-| --- | --- | --- |
-| Dreamer model execution | `build_dreamer`, `run_dream`, `DreamLedger`, `render_cluster_prompt`, `validate_proposals`, `Dreamer`, `NullDreamer`, `OllamaDreamer`, `OpenAICompatibleDreamer`, `DreamProposal`, `DreamReport` | Opt-in, off by default (`MNEMOCORE_DREAM=1`). A model proposes consolidations under hard call, token and USD ceilings; it never writes to storage. The CLI `dream` command is plan-only and does not use this group. |
-| Ground-truth sleep | `run_sleep_cycle`, `SleepTask`, `RunResult`, `CounterfactualObservation`, `SleepPrunePolicy`, `SleepReport` | Deterministic leave-one-out, add-one and promotion probes that retire poisoned memories and hide model-harmful notes per model. Exercised by `benchmarks/consequence_eval.py`. |
-| Utility readers and verifier receipts | `ContextualUtilityScore`, `verdict_from_checks`, `verdict_from_tests`, `ReceiptError` | `ContextualUtilityScore` is a hierarchical Bayesian shrinkage score for a memory in a context. `verdict_from_checks` and `verdict_from_tests` map verifier results to `CheckVerdict` values (`ALLOW`, `REVIEW`, `BLOCK`). |
-| Conformal risk control | `calibrate_conformal_threshold`, `apply_conformal_gate`, `ConformalCalibrationSample`, `ConformalThresholdResult`, `DEFAULT_THRESHOLD_GRID` | Distribution-free abstention threshold calibration with a finite-sample bound. |
-| Contradiction detection | `detect_contradictions`, `find_contradictions`, `ContradictionConfig`, `ContradictionCandidate` | Zero-LLM write-time detection of stateful facts that a new write contradicts, with optional `auto_supersede` through `AdmissionConfig`. |
-| Alternative retriever and projections | `DeterministicHybridRetriever`, `MemoryTier`, `TierProjection`, `GraphProjection`, `rebuild_tier_projection`, `rebuild_graph_projection` | A second retriever implementation and rebuildable tier and graph projections. |
+### Experimental decision matrix (wire / park / remove)
 
-Experimental features are kept only while benchmark evidence supports them. The v7 plan ([ROADMAP.md](ROADMAP.md)) freezes new features until a baseline and public benchmark numbers exist, so these groups will be either wired into a shipped surface with evidence or removed.
+The table below mirrors `mnemocore.experimental.EXPERIMENTAL_GROUP_DECISIONS` (enforced by `tests/agent_memory/test_experimental_governance.py`):
+
+| Group | Names | Owner | Decision | Status & test evidence | Exit criteria |
+| --- | --- | --- | :---: | --- | --- |
+| Dreamer model execution | `build_dreamer`, `run_dream`, `DreamLedger`, `render_cluster_prompt`, `validate_proposals`, `Dreamer`, `NullDreamer`, `OllamaDreamer`, `OpenAICompatibleDreamer`, `DreamProposal`, `DreamReport` | `hybrid/dream` | `park` | Opt-in off by default (`MNEMOCORE_DREAM=1`), zero auto-writes. Tested in `tests/hybrid/test_dream.py` and `tests/hybrid/test_dream_security_audit.py`. CLI `dream` is plan-only. | Requires persistent reviewed-proposal queue, deterministic gate, and benchmark evidence; never silent LLM writes. |
+| Ground-truth sleep | `run_sleep_cycle`, `SleepTask`, `RunResult`, `CounterfactualObservation`, `SleepPrunePolicy`, `SleepReport` | `hybrid/sleep` | `park` | Deterministic offline counterfactual replay. Tested in `tests/hybrid/test_sleep_ground_truth.py` and `benchmarks/consequence_eval.py`. | Wire only behind an explicit host-verifier entry point with real-world replay evidence. |
+| Utility readers and verifier receipts | `ContextualUtilityScore`, `verdict_from_checks`, `verdict_from_tests`, `ReceiptError` | `agent_memory/utility` | `park` | Hierarchical Bayesian shrinkage score and deterministic check/test verdict helpers; zero online ranking weight. Tested in `tests/agent_memory/test_utility_and_checks.py` and `tests/hybrid/test_utility_ranking.py`. | Promote only alongside verified host-harness callers; never weight unverified online outcomes in ranking. |
+| Conformal risk control | `calibrate_conformal_threshold`, `apply_conformal_gate`, `ConformalCalibrationSample`, `ConformalThresholdResult`, `DEFAULT_THRESHOLD_GRID` | `hybrid/conformal` | `park` | Distribution-free threshold calibration with finite-sample bound. Tested in `tests/hybrid/test_conformal.py`. | Wire only after measuring abstention impact against the pinned `v7.1.0` baseline without moving calibrated top-score abstention unintentionally. |
+| Contradiction detection | `detect_contradictions`, `find_contradictions`, `ContradictionConfig`, `ContradictionCandidate` | `agent_memory/conflicts` | `park` | Zero-LLM write-time candidate detector behind opt-in `AdmissionConfig.detect_contradictions` (default off). Tested in `tests/agent_memory/test_conflicts_and_admission.py`. | Benchmark false-positive/false-negative supersession rates on real corpora before enabling on shipped surfaces. |
+| Alternative retriever and projections | `DeterministicHybridRetriever`, `MemoryTier`, `TierProjection`, `GraphProjection`, `rebuild_tier_projection`, `rebuild_graph_projection` | `hybrid/retrieval` | `remove` | Superseded by `HybridRetriever`, `ScopedGraphIndex`, and `ScopedProjectionStore`. Tested in `tests/hybrid/test_projections.py` and `tests/hybrid/test_latest_revision_everywhere.py`. | Scheduled for removal in `v8.0` unless a benchmark demonstrates a capability not covered by `HybridRetriever` and `ScopedProjectionStore`. |
+
+Experimental features are kept only while governed by an explicit decision above and backed by tests. See [ROADMAP.md](ROADMAP.md) and [BETA_POLICY.md](BETA_POLICY.md).

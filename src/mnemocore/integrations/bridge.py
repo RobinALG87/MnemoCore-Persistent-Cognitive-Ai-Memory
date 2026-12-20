@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -10,6 +13,7 @@ from ..agent_memory import (
     AgentMemory,
     MemoryKind,
     MemorySession,
+    MemoryWrite,
     StorageError,
     ValidationError,
 )
@@ -40,6 +44,23 @@ class IntegrationPolicy:
             raise IntegrationError("include_ancestors must be a boolean")
         if not isinstance(self.allow_writes, bool):
             raise IntegrationError("allow_writes must be a boolean")
+
+
+_FLUSH_SCAN_PAGE_SIZE = 1000
+
+
+@dataclass(frozen=True, slots=True)
+class CompactionFlushReceipt:
+    """Outcome receipt for a bounded, zero-LLM pre-compaction transcript flush."""
+
+    flush_id: str
+    mode: str  # "direct_write" | "assisted_queue"
+    written_ids: tuple[str, ...]
+    queued_proposal_ids: tuple[str, ...]
+    skipped_duplicate: bool
+    truncated_items: int
+    elapsed_ms: float
+    timed_out: bool
 
 
 class AgentMemoryBridge:
@@ -159,6 +180,154 @@ class AgentMemoryBridge:
                 "StorageError in AgentMemoryBridge.finish: %s", exc, exc_info=exc
             )
             raise StorageError("storage backend unavailable") from None
+
+    async def pre_compaction_flush(
+        self,
+        transcript: Sequence[str],
+        *,
+        flush_id: str,
+        kind: MemoryKind | str = MemoryKind.OBSERVATION,
+        max_items: int = 20,
+        max_item_chars: int = 2000,
+        deadline_s: float = 5.0,
+        proposal_queue: Any | None = None,
+    ) -> CompactionFlushReceipt:
+        """Flush a bounded transcript before context compaction (zero LLM calls).
+
+        - Requires either ``policy.allow_writes=True`` (atomic ``remember_many``)
+          or an explicit ``proposal_queue`` (assisted review mode, zero direct writes).
+        - Idempotent on ``flush_id`` within the bound exact scope.
+        - Enforces ``max_items``, ``max_item_chars``, and shared ``deadline_s``.
+        """
+        if not isinstance(flush_id, str) or not flush_id.strip():
+            raise IntegrationError("flush_id must be a non-empty string")
+        if (
+            isinstance(max_items, bool)
+            or not isinstance(max_items, int)
+            or max_items < 1
+        ):
+            raise IntegrationError("max_items must be a positive integer")
+        if (
+            isinstance(max_item_chars, bool)
+            or not isinstance(max_item_chars, int)
+            or max_item_chars < 1
+        ):
+            raise IntegrationError("max_item_chars must be a positive integer")
+        if (
+            isinstance(deadline_s, bool)
+            or not isinstance(deadline_s, (int, float))
+            or deadline_s <= 0
+        ):
+            raise IntegrationError("deadline_s must be a positive number")
+
+        clean_flush_id = flush_id.strip()
+        normalized_kind = _normalize_kind(kind)
+        start = time.monotonic()
+        deadline = start + float(deadline_s)
+
+        non_blank = [
+            item.strip()[:max_item_chars]
+            for item in transcript
+            if isinstance(item, str) and item.strip()
+        ]
+        bounded = non_blank[:max_items]
+        truncated = max(0, len(non_blank) - len(bounded))
+
+        # Assisted review path (no direct writes to memories table).
+        if proposal_queue is not None:
+            scope = self.memory._scope
+            queued_ids: list[str] = []
+            timed_out = False
+            for idx, text in enumerate(bounded):
+                if time.monotonic() > deadline:
+                    timed_out = True
+                    break
+                # The queue is synchronous SQLite + file locking: keep it off
+                # the event loop.
+                prop = await asyncio.to_thread(
+                    proposal_queue.submit,
+                    scope,
+                    content=text,
+                    kind=normalized_kind,
+                    metadata={
+                        "compaction_flush_id": clean_flush_id,
+                        "flush_index": idx,
+                    },
+                )
+                queued_ids.append(prop.id)
+            return CompactionFlushReceipt(
+                flush_id=clean_flush_id,
+                mode="assisted_queue",
+                written_ids=(),
+                queued_proposal_ids=tuple(queued_ids),
+                skipped_duplicate=False,
+                truncated_items=truncated,
+                elapsed_ms=round((time.monotonic() - start) * 1000.0, 2),
+                timed_out=timed_out,
+            )
+
+        self._ensure_writes()
+        prior_matches_unsorted: list[Any] = []
+        offset = 0
+        while True:
+            page = await self.memory.list(limit=_FLUSH_SCAN_PAGE_SIZE, offset=offset)
+            prior_matches_unsorted.extend(
+                rec
+                for rec in page
+                if rec.metadata.get("compaction_flush_id") == clean_flush_id
+            )
+            if len(page) < _FLUSH_SCAN_PAGE_SIZE:
+                break
+            offset += _FLUSH_SCAN_PAGE_SIZE
+        prior_matches = sorted(
+            prior_matches_unsorted,
+            key=lambda r: int(r.metadata.get("flush_index", 0)),
+        )
+        prior_ids = tuple(rec.id for rec in prior_matches)
+        if prior_ids:
+            return CompactionFlushReceipt(
+                flush_id=clean_flush_id,
+                mode="direct_write",
+                written_ids=prior_ids,
+                queued_proposal_ids=(),
+                skipped_duplicate=True,
+                truncated_items=truncated,
+                elapsed_ms=round((time.monotonic() - start) * 1000.0, 2),
+                timed_out=False,
+            )
+
+        if time.monotonic() > deadline or not bounded:
+            return CompactionFlushReceipt(
+                flush_id=clean_flush_id,
+                mode="direct_write",
+                written_ids=(),
+                queued_proposal_ids=(),
+                skipped_duplicate=False,
+                truncated_items=truncated,
+                elapsed_ms=round((time.monotonic() - start) * 1000.0, 2),
+                timed_out=time.monotonic() > deadline,
+            )
+
+        writes = [
+            MemoryWrite(
+                content=text,
+                kind=normalized_kind,
+                confidence=1.0,
+                metadata={"compaction_flush_id": clean_flush_id, "flush_index": idx},
+            )
+            for idx, text in enumerate(bounded)
+        ]
+        created = await self.memory.remember_many(writes)
+        return CompactionFlushReceipt(
+            flush_id=clean_flush_id,
+            mode="direct_write",
+            written_ids=tuple(rec.id for rec in created),
+            queued_proposal_ids=(),
+            skipped_duplicate=False,
+            truncated_items=truncated,
+            elapsed_ms=round((time.monotonic() - start) * 1000.0, 2),
+            timed_out=False,
+        )
 
     def _ensure_writes(self) -> None:
         if not self.policy.allow_writes:

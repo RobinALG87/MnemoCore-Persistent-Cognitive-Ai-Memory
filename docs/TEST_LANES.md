@@ -1,6 +1,6 @@
 # MnemoCore Test Lanes & CI Reference
 
-MnemoCore runs all required tests offline with zero external services (no Docker, Redis, Qdrant, or LLM API keys). Performance benchmarks live under `benchmarks/` and remain opt-in outside the default test run, except for the fast deterministic contract tests (`benchmarks/test_agent_memory_baseline.py`). The offline tests for the LongMemEval and LoCoMo harnesses (`benchmarks/test_public_eval_harness.py`) also run in CI.
+MnemoCore runs all required tests offline with zero external services (no Docker, Redis, Qdrant, or LLM API keys). Performance benchmarks live under `benchmarks/` and remain opt-in outside the default test run, except for the fast deterministic contract tests (`benchmarks/test_agent_memory_baseline.py` and `benchmarks/test_source_revision_eval.py`). The offline tests for the LongMemEval and LoCoMo harnesses (`benchmarks/test_public_eval_harness.py`) also run in CI.
 
 ---
 
@@ -11,7 +11,7 @@ Every push and pull request targeting `main` or `develop` runs the following req
 | Job | Scope | Commands |
 | --- | --- | --- |
 | **Lint & Format Check** (`lint`) | `src`, `tests`, `benchmarks` and `scripts` (Python 3.11, tools installed from the `dev` extra so CI, local runs and `.pre-commit-config.yaml` use the same versions) | `ruff check src tests benchmarks scripts` (includes import sorting)<br>`ruff format --check --diff src tests benchmarks scripts` (line length 88, hard gate)<br>`mypy` (configuration in `[tool.mypy]` in `pyproject.toml`)<br>`python scripts/ops/check_links.py` (offline relative Markdown link check)<br>`PYTHONPATH=src python scripts/docs/gen_reference.py --check` (generated documentation blocks match the code) |
-| **v3 Suite (Python 3.10, 3.11, 3.12, 3.13)** (`test-v3`) | Unit, integration, API, deployment, contract and Hypothesis property suite (**1,462 tests**, see "Test counts") with coverage (`fail_under = 80` from `[tool.coverage.report]`) | `pytest tests/agent_memory tests/hybrid tests/integrations tests/api tests/deployment tests/test_version_contract.py tests/test_binary_hdv_properties.py benchmarks/test_agent_memory_baseline.py benchmarks/test_public_eval_harness.py --cov=src/mnemocore --cov-report=xml:coverage-v3.xml --tb=short -q` |
+| **v3 Suite (Python 3.10, 3.11, 3.12, 3.13)** (`test-v3`) | Unit, integration, API, deployment, contract, fuzz and Hypothesis property suite (**1,679 tests**; 1,594 on tagged `v7.1.0` `2b63d0e` plus 85 post-`v7.1.0` tests; see "Test counts") with coverage (`fail_under = 80` from `[tool.coverage.report]`) | `pytest tests/agent_memory tests/hybrid tests/integrations tests/api tests/deployment tests/test_version_contract.py tests/test_binary_hdv_properties.py tests/test_security_and_core_properties.py benchmarks/test_agent_memory_baseline.py benchmarks/test_public_eval_harness.py benchmarks/test_source_revision_eval.py benchmarks/test_asi06_security_eval.py benchmarks/test_wave2_evals.py --cov=src/mnemocore --cov-report=xml:coverage-v3.xml --tb=short -q` |
 | **Packaging smoke** (`packaging-smoke`) | Wheel and sdist build, sdist content check, clean-venv install of both, import surface and version check, entry points, PEP 561 `py.typed` marker. Folded into `ci.yml`; there is no separate packaging workflow. | `python -m build`, then in fresh virtualenvs: `pip install dist/*.whl` and `pip install dist/*.tar.gz`, `mnemocore-v3 --version`, `mnemocore-cli --version`, `mnemocore-mcp --help`, `py.typed` present |
 | **Security Scan** (`security`) | Static security analysis over `src/mnemocore` | `bandit -r src/mnemocore -ll --skip B101,B601,B608` |
 | **Build Status** (`build-status`) | Aggregated gate requiring `lint`, `test-v3`, `packaging-smoke` and `security` | Uploads `coverage-v3.xml` to Codecov and fails if any upstream job did not pass |
@@ -22,13 +22,14 @@ The release workflow (`.github/workflows/release-publish.yml`) runs the same `te
 
 ## Test counts
 
-Counted with `pytest --collect-only -q` on Python 3.12.10 (2026-12-15):
+Counted with `PYTHONPATH=src python -m pytest ... -q` on Python 3.12.10 (Windows 11, 2026-12-18):
 
 | Selection | Collected | Plus Hypothesis | Total |
 | --- | ---: | ---: | ---: |
-| CI `test-v3` command (above, which already includes the Hypothesis file) | 1,458 | 4 | **1,462** |
+| Tagged `v7.1.0` (`2b63d0e`) CI `test-v3` selection (including `benchmarks/test_source_revision_eval.py` and `tests/test_binary_hdv_properties.py`) | 1,590 | 4 | **1,594** |
+| Current branch CI `test-v3` selection (adds JSONL export, `source_revisions_checked`, and Wave 0–3 doc-truth, experimental governance, Hypothesis property/fuzz, ops backup/recovery, HTTP hardening, ASI06 eval, duplicate-folding, multi-query tie-break, Nordic tokenization, preference eval, bitemporal relations, source-state ingestion, sidecar generation, and proposal-queue tests) | 1,665 | 14 | **1,679** |
 
-The 4 Hypothesis property tests live in `tests/test_binary_hdv_properties.py`, which cannot be collected where `hypothesis` is not installed or blocked (see the Windows note below). The CI selection ran locally with `1461 passed, 1 skipped` on Windows (the skipped test asserts POSIX mode bits).
+The Hypothesis property and fuzz tests live in `tests/test_binary_hdv_properties.py` (4), `tests/test_security_and_core_properties.py` (5 Hypothesis + 1 unit), and `tests/integrations/test_mcp_and_bundle_fuzz.py` (5 Hypothesis + 1 unit). On Windows, the full CI selection runs locally with `1,678 passed, 1 skipped` (1,593 passed, 1 skipped on tagged `v7.1.0`; the skipped test asserts POSIX mode bits).
 
 ---
 
@@ -37,7 +38,7 @@ The 4 Hypothesis property tests live in `tests/test_binary_hdv_properties.py`, w
 ### Linux / macOS (bash / zsh)
 
 ```bash
-# CI-equivalent test suite (1,462 tests, including Hypothesis property tests)
+# CI-equivalent test suite (1,679 tests, including Hypothesis property tests)
 PYTHONPATH=src python -m pytest \
   tests/agent_memory \
   tests/hybrid \
@@ -46,8 +47,12 @@ PYTHONPATH=src python -m pytest \
   tests/deployment \
   tests/test_version_contract.py \
   tests/test_binary_hdv_properties.py \
+  tests/test_security_and_core_properties.py \
   benchmarks/test_agent_memory_baseline.py \
   benchmarks/test_public_eval_harness.py \
+  benchmarks/test_source_revision_eval.py \
+  benchmarks/test_asi06_security_eval.py \
+  benchmarks/test_wave2_evals.py \
   -q
 
 # Lint, format, types, links, generated docs (the CI lint job)
@@ -71,14 +76,14 @@ PYTHONPATH=src python -m pytest tests/deployment -q
 $env:PYTHONPATH = "src"
 
 # Full local suite
-python -m pytest tests/agent_memory tests/hybrid tests/integrations tests/api tests/deployment tests/test_version_contract.py benchmarks/test_agent_memory_baseline.py benchmarks/test_public_eval_harness.py -q
+python -m pytest tests/agent_memory tests/hybrid tests/integrations tests/api tests/deployment tests/test_version_contract.py tests/test_binary_hdv_properties.py tests/test_security_and_core_properties.py benchmarks/test_agent_memory_baseline.py benchmarks/test_public_eval_harness.py benchmarks/test_source_revision_eval.py benchmarks/test_asi06_security_eval.py benchmarks/test_wave2_evals.py -q -p no:cacheprovider --basetemp="$env:TEMP\mnemocore-pytest"
 ```
 
 > **Windows App Control / Hypothesis note**: On Windows environments where Windows App Control blocks `hypothesis`'s native `_native` extension DLL during plugin discovery, pass `-p no:hypothesispytest` and exclude the Hypothesis-only property file locally (Linux CI always runs `tests/test_binary_hdv_properties.py` in full across Python 3.10 to 3.13):
 >
 > ```powershell
 > $env:PYTHONPATH = "src"
-> python -m pytest -p no:hypothesispytest --ignore=tests/test_binary_hdv_properties.py tests/agent_memory tests/hybrid tests/integrations tests/api tests/deployment tests/test_version_contract.py benchmarks/test_agent_memory_baseline.py benchmarks/test_public_eval_harness.py -q
+> python -m pytest -p no:hypothesispytest --ignore=tests/test_binary_hdv_properties.py tests/agent_memory tests/hybrid tests/integrations tests/api tests/deployment tests/test_version_contract.py benchmarks/test_agent_memory_baseline.py benchmarks/test_public_eval_harness.py benchmarks/test_source_revision_eval.py -q -p no:cacheprovider --basetemp="$env:TEMP\mnemocore-pytest"
 > ```
 
 ---

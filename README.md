@@ -22,7 +22,7 @@ MnemoCore gives an AI agent durable memory in a single SQLite file. There is no 
 
 - **Exact-scope memory.** Every record belongs to one `MemoryScope` (tenant, user, agent, project, session). Scoping fails closed.
 - **Bitemporal history.** Updates supersede instead of overwrite, so you can ask what was true at a time and what was known at a time.
-- **Hybrid retrieval without an LLM — boosted by your running agent (v7.0).** SQLite FTS5 BM25 plus 256-bit binary vectors, with optional agent-supplied search `queries` and write-time `keywords` fused locally via RRF (LongMemEval-S session R@1 `88.6%` / `90.4%` with reformulations; zero-word-overlap R@5 `0% → 95.8%`, **retrieval-only, not QA accuracy**). Local ONNX embeddings are an optional extra.
+- **Hybrid retrieval without an LLM — boosted by your running agent (v7.x).** SQLite FTS5 BM25 plus 256-bit binary vectors, with optional agent-supplied search `queries` and write-time `keywords` fused locally via RRF (`v7.1.0`, `mode=hybrid_fts5`, no embedder: LongMemEval-S `n=500` `granularity=session` R@1 `88.6%` / R@5 `97.6%`, `granularity=turn` answer-turn@5 `75.8%` and `90.4%` R@1 / `99.4%` R@5 with cached reformulations; zero-word-overlap `n=48` pairs among 247 turns, `granularity=turn/fact`, R@5 `0.0% → 95.8%` with keywords + multi-query — **retrieval-only, not QA accuracy**; see [docs/PERFORMANCE.md](docs/PERFORMANCE.md)). Local ONNX embeddings are an optional extra.
 - **Auditable.** Hash-chained audit journal, content commitments, physical `erase()`, provenance tracking with quarantine, read-time flags on derived notes whose sources were revised, and portable hash-verified bundles.
 - **Three ways in.** A Python API, the `mnemocore-v3` CLI, and a stdio MCP server (`mnemocore-mcp`, read-only tools by default). An optional FastAPI app is available. "Read-only" gates the *tool surface*: the store file is still opened for reading, so point `--db` at an existing database if you need a read-only mount.
 
@@ -137,31 +137,31 @@ with SyncAgentMemory.open("./memory.db", scope=scope) as memory:
 
 MnemoCore `7.x` is classified as **Production/Stable** on PyPI for its stable surface and SQLite schema v3. Always keep backups of your SQLite store before upgrades; experimental modules under `mnemocore.experimental` are excluded from semantic-version guarantees (see [docs/BETA_POLICY.md](docs/BETA_POLICY.md) for historical beta caveats).
 
-- **Released version:** 7.1.0 on PyPI. What comes next (end-to-end QA benchmarks, a Linux baseline, smaller source files): [docs/ROADMAP.md](docs/ROADMAP.md).
-- **Stable surface:** the 120 names exported from `mnemocore`, the CLI, the MCP server and the REST layer.
+- **Released version:** 7.1.0 on GitHub Release, PyPI, and Hugging Face Model/Space (Official MCP Registry `io.github.RobinALG87/mnemocore-mcp` is currently at `7.0.2` while `server.json` in this repo is `7.1.0`). What comes next (Linux baseline, wire-or-remove audit of experimental modules, security/robustness testing, end-to-end QA benchmarks, smaller source files): [docs/ROADMAP.md](docs/ROADMAP.md).
+- **Stable surface:** the 120 names exported from `mnemocore`, the CLI, the MCP server and the REST layer (for single-machine local/embedded use with explicit scopes and backups).
 - **Experimental:** everything in `mnemocore.experimental` (36 names: dreamer model execution, ground-truth sleep, conformal risk control, contradiction detection, utility readers and verifier receipts, the deterministic retriever, tier and graph projections). These are implemented and tested but no shipped surface calls them. They are not covered by semantic versioning. The 17 of them that used to be in the top-level `mnemocore` namespace still import from there for one release and emit a `DeprecationWarning`; import everything from `mnemocore.experimental`. Details: [docs/FEATURES.md](docs/FEATURES.md).
-- **Tests:** 1,462 offline tests (1,461 pass and one POSIX-only mode-bits test skips on Windows; the Hypothesis property tests are part of the count), collected with the command in [docs/TEST_LANES.md](docs/TEST_LANES.md). No external service or API key is needed.
-- **Benchmarks:** the retrieval, consequence and source-revision benchmarks in `benchmarks/` are deterministic synthetic tests on small generated corpora (66 records for retrieval). They check behavior (scope isolation, bitemporal updates, abstention, packing, staleness of derived notes) and are not real-world accuracy numbers. Offline **retrieval-only** replays on LongMemEval-S and a zero-overlap paraphrase set are quoted in [CHANGELOG.md](CHANGELOG.md); they measure whether the right memory is found, not answer accuracy. **No end-to-end QA (LLM-judged) numbers exist yet.** The harnesses (`benchmarks/longmemeval_eval.py`, `benchmarks/locomo_eval.py`) are verified offline only, and their prompts must be checked against the official repositories before any number is published. Latency figures live in one place: [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+- **Tests:** 1,679 offline tests in the CI `test-v3` selection (1,594 on tagged `v7.1.0` `2b63d0e` plus 11 JSONL-export and `source_revisions_checked` tests and 74 Wave 0–3 governance, property, fuzz, ops, HTTP-hardening, doc-truth, ASI06, duplicate-folding, Nordic tokenization, preference eval, bitemporal relations, source-state ingestion, sidecar generation, and proposal-queue tests; on Windows 1,678 pass and one POSIX-only mode-bits test skips; 14 Hypothesis property/fuzz tests are included), collected with the command in [docs/TEST_LANES.md](docs/TEST_LANES.md). No external service or API key is needed.
+- **Benchmarks:** the retrieval, consequence and source-revision benchmarks in `benchmarks/` are deterministic synthetic tests on small generated corpora (66 records for retrieval). They check behavior (scope isolation, bitemporal updates, abstention, packing, staleness of derived notes) and are not real-world accuracy numbers. Reproducible offline **retrieval-only** replays on LongMemEval-S (`n=500`, `session` and `turn` granularities, `hybrid_fts5` without embedder) and a zero-overlap paraphrase set (`n=48`) are recorded on `v7.1.0` (`2b63d0e`) in [docs/PERFORMANCE.md](docs/PERFORMANCE.md) — **retrieval-only, not QA accuracy**. **No end-to-end QA (LLM-judged) numbers exist yet.** The QA harnesses (`benchmarks/longmemeval_eval.py`, `benchmarks/locomo_eval.py`) are verified offline only, and their prompts must be checked against the official repositories before any QA number is published. Latency figures live in one place: [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 - **Known gaps:**
   - Core recall needs a SQLite build with FTS5.
-  - Tokenization is generic. FTS5 `unicode61` folds diacritics, so `å`, `ä` and `ö` match `a` and `o`, and there is no Swedish or Norwegian stopword list or stemming yet.
+  - Default FTS5 tokenization uses `unicode61` (diacritic-folding, English stopwords). Opt-in Swedish & Norwegian tokenization (`ScopedFTSIndex(..., language="nordic"|"sv"|"no")`) preserves `å/ä/ö/æ/ø` via `remove_diacritics 0`, uses Nordic stopwords (preserving negations), and applies conservative pure-stdlib Nordic stemming.
   - The dreamer is plan-only from the CLI. Model execution is experimental.
 
-Deterministic retrieval benchmark (synthetic, quality only):
+Deterministic retrieval benchmark (synthetic, quality only, `v7.1.0` `2b63d0e`):
 
 | Mode | Recall@1 | Recall@5 | MRR | Scope isolation | Abstention |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `lexical` | 93.8% | 100.0% | 0.969 | 100.0% | 100.0% |
 | `hdv` | 93.8% | 96.9% | 0.969 | 100.0% | 75.0% |
-| `hybrid` | 100.0% | 100.0% | 1.000 | 100.0% | 75.0% |
-| `hybrid_fts5` | 100.0% | 100.0% | 1.000 | 100.0% | 100.0% |
+| `hybrid` | 93.8% | 100.0% | 0.969 | 100.0% | 75.0% |
+| `hybrid_fts5` | 87.5% | 93.8% | 0.906 | 100.0% | 100.0% |
 
 Reproduce with `PYTHONPATH=src python benchmarks/retrieval_eval.py`. Scores near 100% on a corpus this small and this clean say little about messy real data.
 
 ## Documentation
 
 - [Quickstart](docs/AGENT_MEMORY_QUICKSTART.md) · [Features](docs/FEATURES.md) · [Architecture](docs/ARCHITECTURE.md) · [Hybrid runtime](docs/V3_HYBRID_RUNTIME.md)
-- [API reference](docs/API.md) · [CLI reference](docs/CLI.md) · [Configuration](docs/CONFIGURATION.md) · [Deployment](docs/DEPLOYMENT.md)
+- [API reference](docs/API.md) · [CLI reference](docs/CLI.md) · [Configuration](docs/CONFIGURATION.md) · [Deployment](docs/DEPLOYMENT.md) · [Operations runbook](docs/OPERATIONS_RUNBOOK.md) · [EU AI Act Art. 12 mapping](docs/compliance/article-12-mapping.md)
 - [Forgetting and erasure](docs/FORGETTING.md) · [Event ledger and audit journal](docs/EVENTS.md) · [Glossary](docs/GLOSSARY.md)
 - [Performance and benchmarks](docs/PERFORMANCE.md) · [Benchmark suite](benchmarks/README.md) · [Test lanes and CI](docs/TEST_LANES.md)
 - [Bounded dreamer](docs/DREAM.md) · [Guided onboarding](docs/ONBOARDING.md)

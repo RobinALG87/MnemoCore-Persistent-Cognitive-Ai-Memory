@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import builtins
 import threading
-from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
+from collections.abc import Callable, Coroutine, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, TypeVar
 from uuid import uuid4
@@ -36,6 +38,7 @@ from .provenance import (
     DownstreamBlastRadius,
     SourceTrust,
 )
+from .sqlite_relations import MemoryRelation
 from .sqlite_store import SQLiteMemoryStore
 from .store import MemoryStore, MemoryWrite
 from .utility import OutcomeSource, PrunePolicy, UtilityStats
@@ -47,14 +50,59 @@ if TYPE_CHECKING:
 _T = TypeVar("_T")
 
 
+_PROPOSAL_ID_METADATA_KEY = "review_proposal_id"
+_PROPOSAL_IDEMPOTENCY_PREFIX = "proposal:"
+_ACTIVE_PROPOSAL_APPLIES_LOCK = threading.Lock()
+_ACTIVE_PROPOSAL_APPLIES: dict[tuple[str, str], int] = {}
+
+
+@contextmanager
+def _authorize_proposal_apply(scope_key: str, proposal_id: str) -> Iterator[None]:
+    """Internal guard allowing only ``PersistentProposalQueue`` to stamp proposal writes."""
+    token = (scope_key, proposal_id)
+    with _ACTIVE_PROPOSAL_APPLIES_LOCK:
+        _ACTIVE_PROPOSAL_APPLIES[token] = _ACTIVE_PROPOSAL_APPLIES.get(token, 0) + 1
+    try:
+        yield
+    finally:
+        with _ACTIVE_PROPOSAL_APPLIES_LOCK:
+            remaining = _ACTIVE_PROPOSAL_APPLIES.get(token, 0) - 1
+            if remaining <= 0:
+                _ACTIVE_PROPOSAL_APPLIES.pop(token, None)
+            else:
+                _ACTIVE_PROPOSAL_APPLIES[token] = remaining
+
+
+def _is_proposal_apply_authorized(scope_key: str | None, proposal_id: Any) -> bool:
+    if scope_key is None or not isinstance(proposal_id, str) or not proposal_id:
+        return False
+    with _ACTIVE_PROPOSAL_APPLIES_LOCK:
+        return _ACTIVE_PROPOSAL_APPLIES.get((scope_key, proposal_id), 0) > 0
+
+
 def _reject_caller_supplied_provenance(
-    metadata: Optional[Mapping[str, Any]], *, operation: str
+    metadata: Optional[Mapping[str, Any]],
+    *,
+    operation: str,
+    idempotency_key: Optional[str] = None,
+    scope_key: Optional[str] = None,
 ) -> None:
-    """Fail closed on caller-asserted provenance (OWASP ASI06, backlog P1-1).
+    """Fail closed on caller-asserted provenance and proposal stamps.
 
     ``metadata['provenance']`` may only be minted server-side by
     ``remember_derived()`` or by a signing-key-verified bundle import.
+    ``metadata['review_proposal_id']`` and ``proposal:*`` idempotency keys
+    may only be minted by :class:`PersistentProposalQueue.apply`.
     """
+    if isinstance(idempotency_key, str) and idempotency_key.startswith(
+        _PROPOSAL_IDEMPOTENCY_PREFIX
+    ):
+        claimed_pid = idempotency_key[len(_PROPOSAL_IDEMPOTENCY_PREFIX) :]
+        if not _is_proposal_apply_authorized(scope_key, claimed_pid):
+            raise ValidationError(
+                f"{operation}: idempotency_key prefix {_PROPOSAL_IDEMPOTENCY_PREFIX!r} "
+                "is reserved for PersistentProposalQueue.apply()"
+            )
     if metadata is None:
         return
     if not isinstance(metadata, Mapping):
@@ -65,10 +113,26 @@ def _reject_caller_supplied_provenance(
             "provenance is minted only via remember_derived() or a "
             "signing-key-verified bundle import"
         )
+    if _PROPOSAL_ID_METADATA_KEY in metadata:
+        claimed_pid = metadata.get(_PROPOSAL_ID_METADATA_KEY)
+        expected_key = (
+            f"{_PROPOSAL_IDEMPOTENCY_PREFIX}{claimed_pid}"
+            if isinstance(claimed_pid, str)
+            else None
+        )
+        if not (
+            expected_key is not None
+            and idempotency_key == expected_key
+            and _is_proposal_apply_authorized(scope_key, claimed_pid)
+        ):
+            raise ValidationError(
+                f"{operation}: caller-supplied metadata[{_PROPOSAL_ID_METADATA_KEY!r}] "
+                "is reserved for PersistentProposalQueue.apply()"
+            )
 
 
 def _materialize_writes(
-    writes: Sequence[MemoryWrite], *, operation: str
+    writes: Sequence[MemoryWrite], *, operation: str, scope_key: Optional[str] = None
 ) -> tuple[MemoryWrite, ...]:
     if isinstance(writes, (str, bytes, Mapping)) or not isinstance(writes, Iterable):
         raise ValidationError(
@@ -80,7 +144,12 @@ def _materialize_writes(
             raise ValidationError(
                 f"{operation}: writes must contain only MemoryWrite instances"
             )
-        _reject_caller_supplied_provenance(write.metadata, operation=operation)
+        _reject_caller_supplied_provenance(
+            write.metadata,
+            operation=operation,
+            idempotency_key=getattr(write, "idempotency_key", None),
+            scope_key=scope_key,
+        )
     return materialized
 
 
@@ -184,7 +253,12 @@ class AgentMemory:
         valid_to: Optional[str] = None,
     ) -> MemoryRecord:
         self._ensure_open()
-        _reject_caller_supplied_provenance(metadata, operation="remember")
+        _reject_caller_supplied_provenance(
+            metadata,
+            operation="remember",
+            idempotency_key=idempotency_key,
+            scope_key=self._scope.scope_key,
+        )
         return await self._store.remember(
             self._scope,
             content,
@@ -202,7 +276,9 @@ class AgentMemory:
     ) -> builtins.list[MemoryRecord]:
         """Atomically persist a non-empty sequence of remember-only writes."""
         self._ensure_open()
-        materialized = _materialize_writes(writes, operation="remember_many")
+        materialized = _materialize_writes(
+            writes, operation="remember_many", scope_key=self._scope.scope_key
+        )
         return await self._store.remember_many(self._scope, materialized)
 
     async def remember_many_with_active_sources(
@@ -214,7 +290,9 @@ class AgentMemory:
         """Atomically require active exact-scope sources before a batch write."""
         self._ensure_open()
         materialized = _materialize_writes(
-            writes, operation="remember_many_with_active_sources"
+            writes,
+            operation="remember_many_with_active_sources",
+            scope_key=self._scope.scope_key,
         )
         return await self._store.remember_many_with_active_sources(
             self._scope, materialized, source_memory_ids=source_memory_ids
@@ -259,7 +337,12 @@ class AgentMemory:
         idempotency_key: Optional[str] = None,
     ) -> MemoryRecord:
         self._ensure_open()
-        _reject_caller_supplied_provenance(metadata, operation="supersede")
+        _reject_caller_supplied_provenance(
+            metadata,
+            operation="supersede",
+            idempotency_key=idempotency_key,
+            scope_key=self._scope.scope_key,
+        )
         return await self._store.supersede(
             self._scope,
             memory_id,
@@ -383,7 +466,12 @@ class AgentMemory:
     ) -> MemoryRecord:
         """Persist a derived memory with monotonic provenance and source caveats."""
         self._ensure_open()
-        _reject_caller_supplied_provenance(metadata, operation="remember_derived")
+        _reject_caller_supplied_provenance(
+            metadata,
+            operation="remember_derived",
+            idempotency_key=idempotency_key,
+            scope_key=self._scope.scope_key,
+        )
         return await self._store.remember_derived(
             self._scope,
             content,
@@ -547,6 +635,80 @@ class AgentMemory:
     async def manifest(self) -> StoreManifest:
         self._ensure_open()
         return await self._store.manifest(self._scope)
+
+    async def add_relation(
+        self,
+        source_id: str,
+        target_id: str,
+        relation_type: str,
+        *,
+        valid_from: datetime | str | None = None,
+        valid_to: datetime | str | None = None,
+        confidence: float = 1.0,
+    ) -> MemoryRelation:
+        self._ensure_open()
+        return await self._store.add_relation(
+            self._scope,
+            source_id,
+            target_id,
+            relation_type,
+            valid_from=valid_from,
+            valid_to=valid_to,
+            confidence=confidence,
+        )
+
+    async def invalidate_relation(
+        self,
+        relation_id: str,
+        *,
+        effective_at: datetime | str,
+        reason: str | None = None,
+    ) -> MemoryRelation:
+        self._ensure_open()
+        return await self._store.invalidate_relation(
+            self._scope,
+            relation_id,
+            effective_at=effective_at,
+            reason=reason,
+        )
+
+    async def supersede_relation(
+        self,
+        relation_id: str,
+        *,
+        new_target_id: str,
+        effective_at: datetime | str,
+        relation_type: str | None = None,
+        confidence: float = 1.0,
+    ) -> tuple[MemoryRelation, MemoryRelation]:
+        self._ensure_open()
+        return await self._store.supersede_relation(
+            self._scope,
+            relation_id,
+            new_target_id=new_target_id,
+            effective_at=effective_at,
+            relation_type=relation_type,
+            confidence=confidence,
+        )
+
+    async def relation_timeline(
+        self,
+        *,
+        memory_id: str | None = None,
+        relation_type: str | None = None,
+        valid_at: datetime | str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[MemoryRelation, ...]:
+        self._ensure_open()
+        return await self._store.relation_timeline(
+            self._scope,
+            memory_id=memory_id,
+            relation_type=relation_type,
+            valid_at=valid_at,
+            limit=limit,
+            offset=offset,
+        )
 
     async def export_bundle(
         self,
@@ -1056,6 +1218,80 @@ class SyncAgentMemory:
     def manifest(self) -> StoreManifest:
         return self._run(self._client.manifest)
 
+    def add_relation(
+        self,
+        source_id: str,
+        target_id: str,
+        relation_type: str,
+        *,
+        valid_from: datetime | str | None = None,
+        valid_to: datetime | str | None = None,
+        confidence: float = 1.0,
+    ) -> MemoryRelation:
+        return self._run(
+            lambda: self._client.add_relation(
+                source_id,
+                target_id,
+                relation_type,
+                valid_from=valid_from,
+                valid_to=valid_to,
+                confidence=confidence,
+            )
+        )
+
+    def invalidate_relation(
+        self,
+        relation_id: str,
+        *,
+        effective_at: datetime | str,
+        reason: str | None = None,
+    ) -> MemoryRelation:
+        return self._run(
+            lambda: self._client.invalidate_relation(
+                relation_id,
+                effective_at=effective_at,
+                reason=reason,
+            )
+        )
+
+    def supersede_relation(
+        self,
+        relation_id: str,
+        *,
+        new_target_id: str,
+        effective_at: datetime | str,
+        relation_type: str | None = None,
+        confidence: float = 1.0,
+    ) -> tuple[MemoryRelation, MemoryRelation]:
+        return self._run(
+            lambda: self._client.supersede_relation(
+                relation_id,
+                new_target_id=new_target_id,
+                effective_at=effective_at,
+                relation_type=relation_type,
+                confidence=confidence,
+            )
+        )
+
+    def relation_timeline(
+        self,
+        *,
+        memory_id: str | None = None,
+        relation_type: str | None = None,
+        valid_at: datetime | str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[MemoryRelation, ...]:
+        return self._run(
+            lambda: self._client.relation_timeline(
+                memory_id=memory_id,
+                relation_type=relation_type,
+                valid_at=valid_at,
+                limit=limit,
+                offset=offset,
+            )
+        )
+
     def export_bundle(
         self,
         *,
@@ -1235,7 +1471,12 @@ class MemorySession:
         valid_to: Optional[str] = None,
     ) -> MemoryRecord:
         self._ensure_open()
-        _reject_caller_supplied_provenance(metadata, operation="MemorySession.remember")
+        _reject_caller_supplied_provenance(
+            metadata,
+            operation="MemorySession.remember",
+            idempotency_key=idempotency_key,
+            scope_key=self._scope.scope_key,
+        )
         return await self._store.remember(
             self._scope,
             content,

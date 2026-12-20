@@ -917,10 +917,18 @@ def _validate_tables(
             )
 
 
-_OPTIONAL_TABLES_V3 = {"memory_block_owners", "memory_block_salts"}
+_OPTIONAL_TABLES_V3 = {
+    "memory_block_owners",
+    "memory_block_salts",
+    "review_proposals",
+    "review_proposal_salts",
+}
 _OPTIONAL_INDEXES_V3 = {
     "sqlite_autoindex_memory_block_owners_1",
     "sqlite_autoindex_memory_block_salts_1",
+    "sqlite_autoindex_review_proposals_1",
+    "sqlite_autoindex_review_proposal_salts_1",
+    "ix_review_proposals_scope_status",
     "ix_memory_events_scope_memory_type",
     "ix_memory_events_scope_type_occurred",
     "ix_memory_evidence_memory_scope",

@@ -36,6 +36,8 @@ EXPECTED_CASES = (
     "port_swap",
     "revalidate_sibling",
     "quarantined_ancestor",
+    "repeat_consistency_control",
+    "post_review_move_7070",
 )
 
 
@@ -70,7 +72,7 @@ def test_mnemocore_is_exact_and_beats_both_text_only_strategies(
     assert set(report.scores) == set(STRATEGIES)
     assert report.scores["mnemocore"].correct == report.scores["mnemocore"].total
     assert report.scores["mnemocore"].accuracy == 1.0
-    for baseline in ("text_diff", "value_presence"):
+    for baseline in ("text_diff", "value_presence", "latest_row_only"):
         assert report.scores[baseline].total == total
         assert report.scores[baseline].correct < total
 
@@ -119,6 +121,38 @@ def test_each_case_scores_its_baseline_defeating_property(
         if p.probe_id == "after_new_revision"
     ]
     assert retriggered and all(p.mnemocore_stale is True for p in retriggered)
+
+    # Cheater latest_row_only baseline fails ABA, port_swap, and quarantine.
+    for case_id in ("aba_depth1_handoff", "aba_depth2_checklist"):
+        [probe] = _probes(report, case_id)
+        assert probe.latest_row_only_correct is False
+    for probe in _probes(report, "quarantined_ancestor"):
+        assert probe.latest_row_only_correct is False
+
+    # Repeat consistency control: identical passes yield identical verdicts.
+    repeat_probes = _probes(report, "repeat_consistency_control")
+    pass1 = [
+        (p.memory_role, p.mnemocore_stale, p.marker_rendered)
+        for p in repeat_probes
+        if p.probe_id == "repeat_pass_1"
+    ]
+    pass2 = [
+        (p.memory_role, p.mnemocore_stale, p.marker_rendered)
+        for p in repeat_probes
+        if p.probe_id == "repeat_pass_2"
+    ]
+    assert pass1 and pass1 == pass2
+
+    # Post-review move to 7070 flips both handoff and checklist back to stale (no / no).
+    post_move = [
+        p
+        for p in _probes(report, "post_review_move_7070")
+        if p.probe_id == "after_post_review_move_7070"
+    ]
+    assert len(post_move) == 2
+    assert all(
+        p.expected_stale is True and p.mnemocore_stale is True for p in post_move
+    )
 
 
 def test_controls_have_no_false_positives_for_any_strategy(
@@ -193,7 +227,9 @@ def test_main_emits_markdown_json_and_dataset_jsonl():
     code, markdown = _main()
     assert code == 0
     assert "Source-Revision Staleness Eval" in markdown
-    assert "| `mnemocore` | 18/18 | 100.0% |" in markdown
+    assert "| `mnemocore` | 26/26 | 0 | 100.0% |" in markdown
+    assert "Can't tell rule" in markdown
+    assert "`latest_row_only`" in markdown
 
     code, out = _main("--json")
     assert code == 0

@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 import threading
+import time
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, MutableMapping
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -52,6 +55,7 @@ _SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
     (b"cache-control", b"no-store"),
     (b"x-frame-options", b"DENY"),
     (b"referrer-policy", b"no-referrer"),
+    (b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'"),
 )
 
 _STORAGE_SENSITIVE_PATTERN = re.compile(
@@ -139,6 +143,18 @@ class _BodySizeLimitMiddleware:
             elif lowered == b"transfer-encoding":
                 has_transfer_encoding = True
 
+        if content_lengths and has_transfer_encoding:
+            # RFC 9112 §6.1: receiving both Content-Length and Transfer-Encoding
+            # is an HTTP request-smuggling vector; fail closed with 400.
+            response = JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={
+                    "detail": "conflicting Content-Length and Transfer-Encoding headers"
+                },
+            )
+            await response(scope, receive, send)
+            return
+
         if content_lengths:
             parsed_values: set[int] = set()
             for raw_cl in content_lengths:
@@ -219,6 +235,70 @@ class _BodySizeLimitMiddleware:
         await self.app(scope, replay_receive, send)
 
 
+class _RateLimitMiddleware:
+    """Optional pure-stdlib sliding-window per-client HTTP rate limiter."""
+
+    _MAX_TRACKED_CLIENTS = 4096
+
+    def __init__(self, app: ASGIApp, *, max_requests_per_minute: int) -> None:
+        self.app = app
+        self.max_requests = max_requests_per_minute
+        self.window_seconds = 60.0
+        self._lock = threading.Lock()
+        self._buckets: dict[str, deque[float]] = {}
+
+    def _client_key(self, scope: ASGIScope) -> str:
+        client = scope.get("client")
+        if isinstance(client, (tuple, list)) and client:
+            return str(client[0])
+        return "unknown"
+
+    def _check_and_record(self, key: str) -> int | None:
+        now = time.monotonic()
+        cutoff = now - self.window_seconds
+        with self._lock:
+            if (
+                key not in self._buckets
+                and len(self._buckets) >= self._MAX_TRACKED_CLIENTS
+            ):
+                stale_keys = [
+                    k for k, q in self._buckets.items() if not q or q[-1] <= cutoff
+                ]
+                for stale in stale_keys:
+                    del self._buckets[stale]
+                if len(self._buckets) >= self._MAX_TRACKED_CLIENTS:
+                    oldest = next(iter(self._buckets))
+                    del self._buckets[oldest]
+            bucket = self._buckets.setdefault(key, deque())
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            if len(bucket) >= self.max_requests:
+                retry_after = max(1, math.ceil(self.window_seconds - (now - bucket[0])))
+                return retry_after
+            bucket.append(now)
+            return None
+
+    async def __call__(
+        self,
+        scope: ASGIScope,
+        receive: ASGIReceive,
+        send: ASGISend,
+    ) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        retry_after = self._check_and_record(self._client_key(scope))
+        if retry_after is not None:
+            response = JSONResponse(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                content={"detail": "rate limit exceeded"},
+                headers={"Retry-After": str(retry_after)},
+            )
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
 class SQLiteInitCache:
     """Thread-safe record of resolved DB paths already initialised/migrated.
 
@@ -286,6 +366,7 @@ def create_v3_app(
     *,
     scope_authorizer: ScopeAuthorizer | None = None,
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
+    rate_limit_per_minute: int | None = None,
 ) -> FastAPI:
     """Build the standalone MnemoCore HTTP app with zero external infrastructure.
 
@@ -307,6 +388,12 @@ def create_v3_app(
         or max_body_bytes < 1
     ):
         raise ValueError("max_body_bytes must be a positive integer")
+    if rate_limit_per_minute is not None and (
+        isinstance(rate_limit_per_minute, bool)
+        or not isinstance(rate_limit_per_minute, int)
+        or rate_limit_per_minute < 1
+    ):
+        raise ValueError("rate_limit_per_minute must be a positive integer")
 
     app = FastAPI(title="MnemoCore v3 API", lifespan=_v3_lifespan)
     app.state.v3_sqlite_path = Path(sqlite_path)
@@ -314,6 +401,10 @@ def create_v3_app(
     app.state.v3_sqlite_init_cache = SQLiteInitCache()
 
     app.add_middleware(_BodySizeLimitMiddleware, max_body_bytes=max_body_bytes)
+    if rate_limit_per_minute is not None:
+        app.add_middleware(
+            _RateLimitMiddleware, max_requests_per_minute=rate_limit_per_minute
+        )
     app.add_middleware(_SecurityHeadersMiddleware)
 
     @app.exception_handler(AgentMemoryError)

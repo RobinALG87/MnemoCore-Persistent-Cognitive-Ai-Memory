@@ -25,20 +25,37 @@ import sqlite3
 import struct
 import threading
 import weakref
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from mnemocore.agent_memory import MemoryScope
 from mnemocore.agent_memory.erasure import (
     _restrict_file_permissions,
+    database_operation_lock,
     register_sidecar_closer,
     unregister_sidecar_closer,
 )
 
 from .associative import RelationEdge
 from .contracts import ExactScopeError
+
+_SIDECAR_SUFFIX = ".hybrid.db"
+_SCOPED_SIDECAR_TABLES = (
+    "quantized_embeddings",
+    "graph_nodes",
+    "graph_edges",
+    "projection_meta",
+    "embedder_identity",
+)
+
+
+class EmbedderMismatchError(ValueError):
+    """Raised when persisted sidecar embedder identity disagrees with the active embedder."""
+
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS quantized_embeddings (
@@ -86,6 +103,13 @@ CREATE TABLE IF NOT EXISTS projection_meta (
     watermark_event_seq INTEGER NOT NULL,
     watermark_active_count INTEGER NOT NULL,
     watermark_updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS embedder_identity (
+    scope_key TEXT PRIMARY KEY,
+    model_id TEXT NOT NULL,
+    dim INTEGER NOT NULL,
+    normalizer TEXT NOT NULL,
+    generation INTEGER NOT NULL
 );
 """
 
@@ -262,6 +286,8 @@ class ScopedProjectionStore:
             self, _LockedSidecarCloser.close, self._closer
         )
         self._closed = False
+        self._lease_cond = threading.Condition(self._lock)
+        self._active_leases = 0
 
     @classmethod
     def for_main_db(
@@ -751,5 +777,223 @@ class ScopedProjectionStore:
             except sqlite3.OperationalError:
                 return
 
+    # ── Embedder Identity & Generation-Based Publication (P1-8) ──────────────
 
-__all__ = ["ScopedProjectionStore"]
+    def validate_embedder_identity(
+        self,
+        *,
+        model_id: str,
+        dim: int,
+        normalizer: str = "l2_unit_sign1bit",
+        generation: int = 1,
+    ) -> int:
+        """Validate persisted ``(model_id, dim, normalizer)`` before hydration/scoring.
+
+        Raises :class:`EmbedderMismatchError` with an actionable rebuild message
+        on any mismatch rather than mixing vectors from different models or spaces.
+        """
+        if not isinstance(model_id, str) or not model_id.strip():
+            raise ValueError("model_id must be a non-empty string")
+        if isinstance(dim, bool) or not isinstance(dim, int) or dim <= 0:
+            raise ValueError("dim must be a positive integer")
+        if not isinstance(normalizer, str) or not normalizer.strip():
+            raise ValueError("normalizer must be a non-empty string")
+        if (
+            isinstance(generation, bool)
+            or not isinstance(generation, int)
+            or generation < 1
+        ):
+            raise ValueError("generation must be a positive integer")
+
+        req_model = model_id.strip()
+        req_norm = normalizer.strip()
+        with self._lock:
+            conn = self._conn()
+            if conn is None:
+                return generation
+            row = conn.execute(
+                """
+                SELECT model_id, dim, normalizer, generation
+                FROM embedder_identity
+                WHERE scope_key = ?
+                """,
+                (self._scope.scope_key,),
+            ).fetchone()
+            if row is None:
+                if self._read_only:
+                    return generation
+                with conn:
+                    conn.execute(
+                        """
+                        INSERT INTO embedder_identity (
+                            scope_key, model_id, dim, normalizer, generation
+                        ) VALUES (?, ?, ?, ?, ?)
+                        """,
+                        (self._scope.scope_key, req_model, dim, req_norm, generation),
+                    )
+                if isinstance(self._path, Path):
+                    _restrict_sidecar_permissions(self._path)
+                return generation
+
+            stored_model, stored_dim, stored_norm, stored_gen = (
+                str(row[0]),
+                int(row[1]),
+                str(row[2]),
+                int(row[3]),
+            )
+            mismatches: list[str] = []
+            if stored_model != req_model:
+                mismatches.append(f"model_id ({stored_model!r} != {req_model!r})")
+            if stored_dim != dim:
+                mismatches.append(f"dim ({stored_dim} != {dim})")
+            if stored_norm != req_norm:
+                mismatches.append(f"normalizer ({stored_norm!r} != {req_norm!r})")
+            if mismatches:
+                raise EmbedderMismatchError(
+                    "Persisted sidecar embedder identity mismatch on "
+                    + ", ".join(mismatches)
+                    + "; run explicit sidecar generation rebuild via publish_candidate_generation()."
+                )
+            return stored_gen
+
+    @contextmanager
+    def reader_lease(self) -> Iterator[None]:
+        """Acquire a cooperative reader lease preventing mid-read promotion swaps."""
+        with self._lease_cond:
+            self._active_leases += 1
+        try:
+            yield
+        finally:
+            with self._lease_cond:
+                self._active_leases = max(0, self._active_leases - 1)
+                if self._active_leases == 0:
+                    self._lease_cond.notify_all()
+
+    def publish_candidate_generation(
+        self,
+        builder: Callable[[ScopedProjectionStore], None],
+        *,
+        lease_timeout_s: float = 5.0,
+    ) -> int:
+        """Build, verify, and atomically promote this scope's next sidecar generation.
+
+        *builder* populates an empty, private candidate database for this exact
+        scope. After ``PRAGMA integrity_check`` the candidate's rows replace
+        this scope's rows in the live ``<db>.hybrid.db`` inside one
+        ``BEGIN IMMEDIATE`` transaction. Other scopes sharing the sidecar are
+        never copied or rewritten, so their concurrent writes cannot be lost.
+        Any exception in *builder*, the integrity check, or the promotion
+        leaves the previous generation untouched.
+        """
+        if self._read_only:
+            raise ValueError("Cannot publish sidecar generation on a read-only store")
+        if not isinstance(self._path, Path):
+            raise ValueError("Generation publication requires a file-backed sidecar")
+
+        target_path = self._path
+        _check_sidecar_symlinks(target_path)
+        candidate_path = target_path.with_name(
+            f".{target_path.name}.gen-{uuid4().hex}.tmp"
+        )
+        scope_key = self._scope.scope_key
+        main_db_path = (
+            Path(str(target_path)[: -len(_SIDECAR_SUFFIX)])
+            if target_path.name.endswith(_SIDECAR_SUFFIX)
+            else None
+        )
+        guard = ExitStack()
+        try:
+            # Same cooperative lock physical erasure holds while it rewrites
+            # the sidecar, so a promotion can never race an erasure.
+            if main_db_path is not None:
+                guard.enter_context(database_operation_lock(main_db_path))
+            cand_store = ScopedProjectionStore(
+                self._scope, db_path=candidate_path, read_only=False
+            )
+            try:
+                builder(cand_store)
+                # Materialize the schema even if the builder wrote nothing.
+                cand_store._conn()
+            finally:
+                cand_store.close()
+
+            with closing(sqlite3.connect(candidate_path, timeout=10)) as chk:
+                integrity = chk.execute("PRAGMA integrity_check").fetchone()
+                if integrity is None or integrity[0] != "ok":
+                    raise sqlite3.DatabaseError(
+                        "Candidate sidecar generation failed PRAGMA integrity_check"
+                    )
+                gen_row = chk.execute(
+                    "SELECT generation FROM embedder_identity WHERE scope_key = ?",
+                    (scope_key,),
+                ).fetchone()
+                new_gen = int(gen_row[0]) if gen_row is not None else 1
+
+            # Wait for in-process reader leases, then swap this scope's rows.
+            with self._lease_cond:
+                if self._active_leases > 0:
+                    if not self._lease_cond.wait_for(
+                        lambda: self._active_leases == 0, timeout=lease_timeout_s
+                    ):
+                        raise TimeoutError(
+                            "Timed out waiting for active sidecar reader leases to release"
+                        )
+                conn = self._conn()
+                if conn is None:
+                    raise ValueError("Live sidecar is not writable")
+                _promote_scope_rows(conn, candidate_path, scope_key)
+                _restrict_sidecar_permissions(target_path)
+            return new_gen
+        finally:
+            try:
+                for leftover in (
+                    candidate_path,
+                    Path(f"{candidate_path}-wal"),
+                    Path(f"{candidate_path}-shm"),
+                    Path(f"{candidate_path}-journal"),
+                ):
+                    try:
+                        leftover.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            finally:
+                guard.close()
+
+
+def _promote_scope_rows(
+    conn: sqlite3.Connection, candidate_path: Path, scope_key: str
+) -> None:
+    """Replace *scope_key*'s rows in the live sidecar with the candidate's, atomically."""
+    conn.executescript(_SCHEMA_SQL)
+    conn.execute("ATTACH DATABASE ? AS candidate", (str(candidate_path),))
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for table in _SCOPED_SIDECAR_TABLES:
+                candidate_cols = [
+                    str(row[1])
+                    for row in conn.execute(f"PRAGMA candidate.table_info({table})")
+                ]
+                live_cols = {
+                    str(row[1])
+                    for row in conn.execute(f"PRAGMA main.table_info({table})")
+                }
+                cols = ", ".join(f'"{c}"' for c in candidate_cols if c in live_cols)
+                conn.execute(
+                    f"DELETE FROM main.{table} WHERE scope_key = ?",  # nosec B608
+                    (scope_key,),
+                )
+                conn.execute(
+                    f"INSERT INTO main.{table} ({cols}) "  # nosec B608
+                    f"SELECT {cols} FROM candidate.{table} WHERE scope_key = ?",
+                    (scope_key,),
+                )
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.execute("DETACH DATABASE candidate")
+
+
+__all__ = ["EmbedderMismatchError", "ScopedProjectionStore"]
