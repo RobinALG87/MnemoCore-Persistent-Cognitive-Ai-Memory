@@ -44,6 +44,245 @@ _CREATE_FTS_MEMORIES = """
         tokenize='unicode61'
     )
 """
+_CREATE_FTS_MEMORIES_NO_DIACRITIC_FOLD = """
+    CREATE VIRTUAL TABLE IF NOT EXISTS fts_memories
+    USING fts5(
+        memory_id UNINDEXED,
+        content,
+        keywords,
+        tokenize='unicode61 remove_diacritics 0'
+    )
+"""
+_SUPPORTED_LANGUAGES = frozenset({"default", "en", "nordic", "sv", "no"})
+_NORDIC_LANGUAGES = frozenset({"nordic", "sv", "no"})
+
+# Swedish and Norwegian stop-words; intentionally preserves polarity/negation
+# tokens ("inte", "ej", "aldrig", "ingen", "inget", "inga", "ikke", "aldri",
+# "uten", "utan", "alltid") so constraint queries remain accurate.
+NORDIC_STOPWORDS: frozenset[str] = frozenset(
+    {
+        # Swedish
+        "att",
+        "av",
+        "blev",
+        "bli",
+        "blir",
+        "blivit",
+        "de",
+        "dem",
+        "den",
+        "denna",
+        "deras",
+        "dess",
+        "dessa",
+        "det",
+        "detta",
+        "dig",
+        "din",
+        "dina",
+        "ditt",
+        "du",
+        "där",
+        "då",
+        "efter",
+        "eller",
+        "en",
+        "er",
+        "era",
+        "ert",
+        "ett",
+        "från",
+        "för",
+        "ha",
+        "hade",
+        "han",
+        "hans",
+        "har",
+        "henne",
+        "hennes",
+        "hon",
+        "honom",
+        "hur",
+        "här",
+        "i",
+        "inför",
+        "inom",
+        "jag",
+        "kan",
+        "kunde",
+        "man",
+        "med",
+        "mellan",
+        "men",
+        "mig",
+        "min",
+        "mina",
+        "mitt",
+        "mot",
+        "mycket",
+        "ni",
+        "nu",
+        "när",
+        "någon",
+        "något",
+        "några",
+        "och",
+        "om",
+        "oss",
+        "på",
+        "samma",
+        "sedan",
+        "sig",
+        "sin",
+        "sina",
+        "sitt",
+        "ska",
+        "skulle",
+        "som",
+        "så",
+        "sådan",
+        "till",
+        "under",
+        "upp",
+        "ut",
+        "vad",
+        "var",
+        "vara",
+        "varit",
+        "varje",
+        "vars",
+        "vem",
+        "vi",
+        "vid",
+        "vilka",
+        "vilken",
+        "vilket",
+        "vår",
+        "våra",
+        "vårt",
+        "än",
+        "är",
+        "åt",
+        "över",
+        # Norwegian (Bokmål / Nynorsk overlap)
+        "alle",
+        "at",
+        "bare",
+        "begge",
+        "ble",
+        "blei",
+        "da",
+        "deg",
+        "dei",
+        "deim",
+        "deira",
+        "dere",
+        "deres",
+        "disse",
+        "dette",
+        "eg",
+        "ein",
+        "eit",
+        "eller",
+        "enn",
+        "er",
+        "et",
+        "etter",
+        "for",
+        "fordi",
+        "fra",
+        "før",
+        "hadde",
+        "ham",
+        "henne",
+        "hennes",
+        "her",
+        "hun",
+        "hva",
+        "hvem",
+        "hver",
+        "hvilke",
+        "hvilken",
+        "hvilket",
+        "hvis",
+        "hvor",
+        "hvordan",
+        "hvorfor",
+        "inn",
+        "jeg",
+        "kunne",
+        "meg",
+        "mellom",
+        "mine",
+        "må",
+        "nå",
+        "når",
+        "og",
+        "også",
+        "opp",
+        "over",
+        "seg",
+        "sine",
+        "skal",
+        "til",
+        "ved",
+        "vil",
+        "ville",
+        "våre",
+        "å",
+    }
+)
+
+
+def stem_nordic_token(token: str) -> str:
+    """Conservative pure-stdlib Swedish/Norwegian suffix stemmer.
+
+    Preserves all Nordic diacritics (``å``, ``ä``, ``ö``, ``æ``, ``ø``) so
+    minimal pairs such as ``får``/``far`` and ``møte``/``mote`` never collide,
+    while collapsing high-frequency plural and definite noun inflections.
+    """
+    word = token.casefold()
+    if len(word) < 4:
+        return word
+
+    # Preserve -het / -ning derivational stems cleanly before generic stripping.
+    for suf in ("heterna", "hetene", "heten", "heter"):
+        if word.endswith(suf) and len(word) - len(suf) >= 3:
+            return word[: -len(suf)] + "het"
+    for suf in ("ningarna", "ningene", "ningen", "ningar", "ninger"):
+        if word.endswith(suf) and len(word) - len(suf) >= 2:
+            return word[: -len(suf)] + "ning"
+
+    # High-precision definite plural & plural noun suffixes (longest first).
+    for suf, min_stem in (
+        ("elserna", 3),
+        ("elsene", 3),
+        ("erna", 3),
+        ("arna", 3),
+        ("orna", 3),
+        ("erne", 4),
+        ("ene", 3),
+        ("ane", 3),
+        ("ne", 5),
+        ("na", 5),
+        ("en", 4),
+        ("et", 4),
+        ("er", 4),
+        ("ar", 4),
+        ("or", 4),
+    ):
+        if word.endswith(suf) and len(word) - len(suf) >= min_stem:
+            stem = word[: -len(suf)]
+            # Collapse trailing weak -e/-a on longer stems (e.g. faktura/fakturorna, møte/møtene).
+            return stem
+
+    # Normalize weak final -e/-a on multi-syllable words so base matches inflected stem
+    # (e.g. "møte" -> "møt" matching "møtene" -> "møt", "faktura" -> "faktur").
+    if len(word) >= 4 and word[-1] in ("a", "e"):
+        if len(word) >= 6 or (word[-1] == "e" and any(ch in "åäöæø" for ch in word)):
+            return word[:-1]
+    return word
+
 
 # Minimal generic English stop-words; intentionally preserves polarity/negation
 # tokens ("not", "no", "never", "always") so constraint queries stay accurate.
@@ -167,12 +406,30 @@ def fts5_available() -> bool:
     return _FTS5_AVAILABLE
 
 
-def _tokenize(text: str, stopwords: frozenset[str]) -> tuple[str, ...]:
+def _tokenize(
+    text: str,
+    stopwords: frozenset[str],
+    *,
+    stem_nordic: bool = False,
+) -> tuple[str, ...]:
     raw = tuple(_TOKEN_RE.findall(text.casefold()))
     if not raw:
         return ()
     filtered = tuple(tok for tok in raw if tok not in stopwords)
-    return filtered if filtered else raw
+    chosen = filtered if filtered else raw
+    if stem_nordic:
+        return tuple(stem_nordic_token(tok) for tok in chosen)
+    return chosen
+
+
+def _prepare_fts_text(text: str, *, stem_nordic: bool) -> str:
+    """Return text prepared for FTS5 indexing (identity for default/English)."""
+    if not stem_nordic or not text:
+        return text
+    tokens = _TOKEN_RE.findall(text.casefold())
+    if not tokens:
+        return text
+    return " ".join(stem_nordic_token(tok) for tok in tokens)
 
 
 def _keyword_text(record: MemoryRecord) -> str:
@@ -246,11 +503,24 @@ class ScopedFTSIndex:
         db_path: str | Path = ":memory:",
         use_fts5: bool | None = None,
         stopwords: frozenset[str] | None = None,
+        language: str = "default",
     ) -> None:
         if not isinstance(scope, MemoryScope):
             raise TypeError("scope must be a MemoryScope")
+        if not isinstance(language, str) or language not in _SUPPORTED_LANGUAGES:
+            raise ValueError(
+                f"unsupported language {language!r}; expected one of "
+                f"{sorted(_SUPPORTED_LANGUAGES)}"
+            )
         self._scope = scope
-        self._stopwords = DEFAULT_STOPWORDS if stopwords is None else stopwords
+        self._language = language
+        self._nordic = language in _NORDIC_LANGUAGES
+        if stopwords is not None:
+            self._stopwords = stopwords
+        elif self._nordic:
+            self._stopwords = DEFAULT_STOPWORDS | NORDIC_STOPWORDS
+        else:
+            self._stopwords = DEFAULT_STOPWORDS
         want_fts5 = (
             fts5_available() if use_fts5 is None else (use_fts5 and fts5_available())
         )
@@ -274,6 +544,14 @@ class ScopedFTSIndex:
     @property
     def scope(self) -> MemoryScope:
         return self._scope
+
+    @property
+    def language(self) -> str:
+        return self._language
+
+    @property
+    def stopwords(self) -> frozenset[str]:
+        return self._stopwords
 
     @property
     def backend(self) -> str:
@@ -329,17 +607,34 @@ class ScopedFTSIndex:
             existing = conn.execute(
                 "SELECT sql FROM sqlite_master WHERE name = 'fts_memories'"
             ).fetchone()
-            legacy_layout = existing is not None and "keywords" not in str(existing[0])
-            if legacy_layout:
-                self._migrate_keyword_column(conn)
+            create_sql = (
+                _CREATE_FTS_MEMORIES_NO_DIACRITIC_FOLD
+                if self._nordic
+                else _CREATE_FTS_MEMORIES
+            )
+            existing_sql = str(existing[0]) if existing is not None else ""
+            needs_rebuild = existing is not None and (
+                "keywords" not in existing_sql
+                or (self._nordic and "remove_diacritics 0" not in existing_sql)
+                or (not self._nordic and "remove_diacritics 0" in existing_sql)
+            )
+            if needs_rebuild:
+                self._migrate_keyword_column(
+                    conn, create_sql=create_sql, stem_nordic=self._nordic
+                )
             else:
-                conn.execute(_CREATE_FTS_MEMORIES)
+                conn.execute(create_sql)
             count_row = conn.execute("SELECT COUNT(*) FROM fts_docs").fetchone()
             self._doc_count = int(count_row[0]) if count_row is not None else 0
 
     @staticmethod
-    def _migrate_keyword_column(conn: sqlite3.Connection) -> None:
-        """Recreate a pre-keyword ``fts_memories`` and re-index it, atomically.
+    def _migrate_keyword_column(
+        conn: sqlite3.Connection,
+        *,
+        create_sql: str = _CREATE_FTS_MEMORIES,
+        stem_nordic: bool = False,
+    ) -> None:
+        """Recreate a legacy or mismatched-tokenizer ``fts_memories`` atomically.
 
         Runs in one explicit transaction (SQLite DDL is transactional), so a
         crash leaves either the old layout, which is migrated again on the next
@@ -351,14 +646,17 @@ class ScopedFTSIndex:
         conn.execute("BEGIN IMMEDIATE")
         try:
             conn.execute("DROP TABLE fts_memories")
-            conn.execute(_CREATE_FTS_MEMORIES)
+            conn.execute(create_sql)
             for memory_id, content in conn.execute(
                 "SELECT memory_id, content FROM fts_docs ORDER BY memory_id"
             ).fetchall():
                 cur = conn.execute(
                     "INSERT INTO fts_memories (memory_id, content, keywords) "
                     "VALUES (?, ?, '')",
-                    (memory_id, content),
+                    (
+                        memory_id,
+                        _prepare_fts_text(str(content), stem_nordic=stem_nordic),
+                    ),
                 )
                 conn.execute(
                     "UPDATE fts_docs SET fts_rowid = ? WHERE memory_id = ?",
@@ -408,10 +706,16 @@ class ScopedFTSIndex:
                     conn.execute("DELETE FROM fts_memories")
                     doc_rows: list[tuple[str, str, int | None]] = []
                     for record in materialized:
+                        indexed_content = _prepare_fts_text(
+                            record.content, stem_nordic=self._nordic
+                        )
+                        indexed_keywords = _prepare_fts_text(
+                            _keyword_text(record), stem_nordic=self._nordic
+                        )
                         cur = conn.execute(
                             "INSERT INTO fts_memories (memory_id, content, keywords) "
                             "VALUES (?, ?, ?)",
-                            (record.id, record.content, _keyword_text(record)),
+                            (record.id, indexed_content, indexed_keywords),
                         )
                         doc_rows.append((record.id, record.content, cur.lastrowid))
                     conn.executemany(
@@ -455,10 +759,16 @@ class ScopedFTSIndex:
                                 "DELETE FROM fts_memories WHERE memory_id = ?",
                                 (record.id,),
                             )
+                    indexed_content = _prepare_fts_text(
+                        record.content, stem_nordic=self._nordic
+                    )
+                    indexed_keywords = _prepare_fts_text(
+                        _keyword_text(record), stem_nordic=self._nordic
+                    )
                     cur = conn.execute(
                         "INSERT INTO fts_memories (memory_id, content, keywords) "
                         "VALUES (?, ?, ?)",
-                        (record.id, record.content, _keyword_text(record)),
+                        (record.id, indexed_content, indexed_keywords),
                     )
                     conn.execute(
                         "INSERT OR REPLACE INTO fts_docs (memory_id, content, fts_rowid) VALUES (?, ?, ?)",
@@ -473,14 +783,18 @@ class ScopedFTSIndex:
 
     def _index_fallback(self, record: MemoryRecord) -> None:
         """Index content tokens at weight 1 and keyword tokens at the keyword weight."""
-        content_tokens = _tokenize(record.content, self._stopwords)
+        content_tokens = _tokenize(
+            record.content, self._stopwords, stem_nordic=self._nordic
+        )
         weights: dict[str, float] = {
             token: float(count) for token, count in Counter(content_tokens).items()
         }
         length = float(len(content_tokens))
         keyword_text = _keyword_text(record)
         if keyword_text:
-            keyword_tokens = _tokenize(keyword_text, self._stopwords)
+            keyword_tokens = _tokenize(
+                keyword_text, self._stopwords, stem_nordic=self._nordic
+            )
             for token in keyword_tokens:
                 weights[token] = weights.get(token, 0.0) + KEYWORD_COLUMN_WEIGHT
             length += KEYWORD_COLUMN_WEIGHT * len(keyword_tokens)
@@ -538,7 +852,7 @@ class ScopedFTSIndex:
         if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
             raise ValueError("limit must be a positive integer")
 
-        query_tokens = _tokenize(query, self._stopwords)
+        query_tokens = _tokenize(query, self._stopwords, stem_nordic=self._nordic)
         if not query_tokens:
             return ()
 

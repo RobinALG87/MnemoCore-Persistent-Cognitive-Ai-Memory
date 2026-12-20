@@ -47,6 +47,11 @@ python -m mnemocore.cli.v3_cli --help
 | `mnemocore-v3 restore` | `<memory_id>` `--reason` | Restore a quarantined memory record back to active status. |
 | `mnemocore-v3 revalidate` | `<memory_id>` `--reason` `--actor` | Re-affirm a derived memory against the current revisions of its sources. |
 | `mnemocore-v3 trace-downstream` | `<memory_id>` | Trace all memories transitively derived from a root memory ID. |
+| `mnemocore-v3 relation` | - | Manage bitemporal relations between memories in the bound scope. |
+| `mnemocore-v3 relation add` | `<source_id>` `<target_id>` `<relation_type>` `--valid-from` `--valid-to` `--confidence` | Idempotently add a bitemporal relation. |
+| `mnemocore-v3 relation invalidate` | `<relation_id>` `--effective-at` `--reason` | Close an active relation at effective_at. |
+| `mnemocore-v3 relation supersede` | `<relation_id>` `--new-target` `--effective-at` `--relation-type` `--confidence` | Atomically supersede a relation at effective_at. |
+| `mnemocore-v3 relation timeline` | `--memory-id` `--relation-type` `--valid-at` `--limit` `--offset` | Query paginated bitemporal relation timeline. |
 
 Scope and output options (`--db`, `--tenant`, `--user`, `--agent`, `--workspace`, `--json`) apply to every command and are omitted from the options column.
 <!-- END GENERATED: cli-commands -->

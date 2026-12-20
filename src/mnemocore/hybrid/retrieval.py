@@ -18,6 +18,7 @@ from typing import Literal
 
 from mnemocore.agent_memory import MemoryKind, MemoryRecord
 from mnemocore.agent_memory.models import utc_now
+from mnemocore.agent_memory.provenance import extract_provenance, extract_trust
 from mnemocore.agent_memory.recall_keywords import recall_keywords_of
 
 from .contracts import ExactScopeError, HybridRecallResult, RetrievalRequest
@@ -35,9 +36,85 @@ from .semantic import (
 from .vector_cache import ScopedHDVCache
 
 _TOKEN_PATTERN = re.compile(r"[^\W_]+", re.UNICODE)
+_FOLD_WHITESPACE = re.compile(r"\s+")
 _HDV_BITS = 256
 _HDV_MINIMUM_SIMILARITY = 0.60
 _MORPH_PREFIX_LEN = 4
+
+
+def _exact_fold_key(record: MemoryRecord) -> tuple[object, ...]:
+    """Build a provenance-, scope-, status-, and bitemporal-safe fold key.
+
+    Two records only fold together when they have identical normalized content
+    (casefolded, whitespace-collapsed SHA-256) AND compatible scope, effective
+    trust/attestation/caveats, lifecycle status, and bitemporal validity bounds.
+    """
+    normalized = _FOLD_WHITESPACE.sub(" ", record.content).strip().casefold()
+    content_sha = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    prov = extract_provenance(record)
+    trust = extract_trust(record).value
+    attested = bool(prov.attested) if prov is not None else False
+    caveats = tuple(prov.caveats) if prov is not None else ()
+    return (
+        content_sha,
+        record.scope.scope_key,
+        record.kind.value,
+        trust,
+        attested,
+        caveats,
+        record.status.value,
+        record.valid_from,
+        record.valid_to,
+    )
+
+
+def _fold_exact_duplicates(
+    ranked: Sequence[HybridRecallResult],
+    *,
+    limit: int,
+) -> tuple[tuple[HybridRecallResult, ...], bool]:
+    """Collapse compatible exact duplicates into one primary hit with ``also_in``.
+
+    Freed slots are backfilled from subsequent distinct groups until ``limit``
+    distinct hits are collected. Returns ``(hits, distinct_results_truncated)``.
+    """
+    group_primaries: list[HybridRecallResult] = []
+    group_extra_ids: list[list[str]] = []
+    key_to_idx: dict[tuple[object, ...], int] = {}
+
+    for hit in ranked:
+        fkey = _exact_fold_key(hit.memory)
+        existing_idx = key_to_idx.get(fkey)
+        if existing_idx is None:
+            key_to_idx[fkey] = len(group_primaries)
+            group_primaries.append(hit)
+            group_extra_ids.append(list(hit.also_in))
+        else:
+            primary_id = group_primaries[existing_idx].memory.id
+            extras = group_extra_ids[existing_idx]
+            if hit.memory.id != primary_id and hit.memory.id not in extras:
+                extras.append(hit.memory.id)
+            for other_id in hit.also_in:
+                if other_id != primary_id and other_id not in extras:
+                    extras.append(other_id)
+
+    truncated = len(group_primaries) > limit
+    out: list[HybridRecallResult] = []
+    for primary, extras in zip(group_primaries[:limit], group_extra_ids[:limit]):
+        if extras:
+            out.append(
+                HybridRecallResult(
+                    memory=primary.memory,
+                    lexical_score=primary.lexical_score,
+                    hdv_score=primary.hdv_score,
+                    score=primary.score,
+                    scoring_version=primary.scoring_version,
+                    also_in=tuple(extras),
+                )
+            )
+        else:
+            out.append(primary)
+    return tuple(out), truncated
 
 
 def _tokens(text: str) -> tuple[str, ...]:
@@ -367,6 +444,7 @@ def evaluate_abstention(
     has_lexical_evidence: bool | None = None,
     query: str | None = None,
     semantic_scores: Mapping[str, float] | None = None,
+    stopwords: frozenset[str] = DEFAULT_STOPWORDS,
 ) -> AbstentionDecision:
     """Decide whether a ranked retrieval list should abstain (unanswerable/noise).
 
@@ -473,7 +551,7 @@ def evaluate_abstention(
 
     if query is not None and not strong_semantic:
         matched, total, coverage = informative_query_coverage(
-            query, coverage_evidence(top.memory)
+            query, coverage_evidence(top.memory), stopwords=stopwords
         )
         if total >= 2 and cfg.require_multi_term_match and matched < 2:
             return AbstentionDecision(
@@ -507,6 +585,7 @@ class HybridRetrievalResponse:
     abstention: AbstentionDecision
     fts_backend: str
     candidate_count: int
+    distinct_results_truncated: bool = False
 
 
 FusionMode = Literal["convex", "rrf"]
@@ -764,6 +843,7 @@ class HybridRetriever:
         embedder: SemanticEmbedder | None = None,
         semantic_weight: float = 0.0,
         semantic_screen_k: int = 128,
+        dedupe_exact_content: bool = False,
     ) -> None:
         if fusion_mode not in ("convex", "rrf"):
             raise ValueError("fusion_mode must be 'convex' or 'rrf'")
@@ -850,6 +930,9 @@ class HybridRetriever:
         self._embedder = embedder
         self._semantic_weight = float(semantic_weight)
         self._semantic_screen_k = semantic_screen_k
+        if not isinstance(dedupe_exact_content, bool):
+            raise TypeError("dedupe_exact_content must be a bool")
+        self._dedupe_exact_content = dedupe_exact_content
 
     def retrieve_with_abstention(
         self,
@@ -869,6 +952,7 @@ class HybridRetriever:
         embedding_cache: ScopedEmbeddingCache | None = None,
         semantic_weight: float | None = None,
         historical: bool = False,
+        dedupe_exact_content: bool | None = None,
     ) -> HybridRetrievalResponse:
         """Retrieve scoped records with FTS5/BM25 + HDV fusion and abstention.
 
@@ -1350,12 +1434,16 @@ class HybridRetriever:
             raw_evidence_ranked[0].lexical_score > 0.0 if raw_evidence_ranked else False
         )
         active_sem_map = semantic_scores if semantic_active else None
+        active_stopwords = (
+            fts_index.stopwords if fts_index is not None else DEFAULT_STOPWORDS
+        )
         decision = evaluate_abstention(
             raw_evidence_ranked,
             self._abstention,
             has_lexical_evidence=top_lexical_evidence,
             query=request.query,
             semantic_scores=active_sem_map,
+            stopwords=active_stopwords,
         )
         if decision.abstained:
             return HybridRetrievalResponse(
@@ -1379,6 +1467,7 @@ class HybridRetriever:
                     has_lexical_evidence=raw_cand.lexical_score > 0.0,
                     query=request.query,
                     semantic_scores=active_sem_map,
+                    stopwords=active_stopwords,
                 )
                 if not cand_decision.abstained:
                     sufficient_pairs.append((candidate, raw_cand))
@@ -1437,12 +1526,29 @@ class HybridRetriever:
         else:
             final_results = evidence_results
 
+        active_dedupe = (
+            self._dedupe_exact_content
+            if dedupe_exact_content is None
+            else dedupe_exact_content
+        )
+        if not isinstance(active_dedupe, bool):
+            raise TypeError("dedupe_exact_content must be a bool")
+
+        if active_dedupe:
+            top_results, distinct_truncated = _fold_exact_duplicates(
+                final_results, limit=request.limit
+            )
+        else:
+            top_results = tuple(final_results[: request.limit])
+            distinct_truncated = len(final_results) > request.limit
+
         return HybridRetrievalResponse(
-            results=tuple(final_results[: request.limit]),
+            results=top_results,
             abstained=False,
             abstention=decision,
             fts_backend=fts_backend,
             candidate_count=len(scoped_records),
+            distinct_results_truncated=distinct_truncated,
         )
 
     def retrieve(
@@ -1462,6 +1568,7 @@ class HybridRetriever:
         embedder: SemanticEmbedder | None = None,
         embedding_cache: ScopedEmbeddingCache | None = None,
         semantic_weight: float | None = None,
+        dedupe_exact_content: bool | None = None,
     ) -> tuple[HybridRecallResult, ...]:
         """Return ranked hits, or ``()`` when abstention triggers."""
         return self.retrieve_with_abstention(
@@ -1479,4 +1586,5 @@ class HybridRetriever:
             embedder=embedder,
             embedding_cache=embedding_cache,
             semantic_weight=semantic_weight,
+            dedupe_exact_content=dedupe_exact_content,
         ).results

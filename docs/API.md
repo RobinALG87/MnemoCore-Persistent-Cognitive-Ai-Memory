@@ -119,6 +119,7 @@ Bounded, proposals-only memory consolidation; full contract and agent procedure 
 | **Read-only** | `memory_blocks_list` | List pinned core memory blocks in the bound scope. |
 | **Read-only** | `memory_compile_cache_context` | Compile prompt-cache-stable prefix + dynamic tail with `CACHE_BREAKPOINT_MARKER`. Source-revised records are marked; the result carries `source_revised_ids`, `source_revisions_checked`, `skipped_count` and `skipped_ids` (capped at 100). |
 | **Read-only** | `memory_trace_downstream` | Trace transitive `derived_from` blast radius for a memory ID. |
+| **Read-only** | `memory_relation_timeline` | Query paginated bitemporal relations (`memory_id`, `relation_type`, `valid_at`, `limit`, `offset`) within the bound scope. |
 | **Read-only** | `memory_verify` | Verify per-scope `audit_journal` hash chain integrity. |
 | **Read-only** | `memory_manifest` | Return content-free self-hashing `StoreManifest` (`mnemocore-manifest-1`). |
 | **`--allow-write`** | `memory_remember` | Persist a new memory (screened when `--admission content\|strict`). Optional `keywords` (up to 8) are indexed for search only; see [Recall keywords](#recall-keywords). |
@@ -126,6 +127,9 @@ Bounded, proposals-only memory consolidation; full contract and agent procedure 
 | **`--allow-write`** | `memory_quarantine` | Quarantine an active memory record (removes from search/list/export/review). |
 | **`--allow-write`** | `memory_restore` | Restore a quarantined memory back to active status. |
 | **`--allow-write`** | `memory_revalidate` | Re-affirm one active derived memory against the current revisions of its sources (`memory_id`, optional `reason`, `actor`). Never served in read-only or `--memory-review assisted` mode. |
+| **`--allow-write`** | `memory_relation_add` | Idempotently add a bitemporal directed relation (`source_id`, `target_id`, `relation_type`, optional `valid_from`, `valid_to`, `confidence`) within the bound scope. |
+| **`--allow-write`** | `memory_relation_invalidate` | Close an active bitemporal relation at half-open boundary `effective_at`. |
+| **`--allow-write`** | `memory_relation_supersede` | Atomically close an active bitemporal relation at `effective_at` and open its replacement targeting `new_target_id`. |
 | **`--allow-write`** | `memory_record_outcome` | Record `source="online"` outcome telemetry (disallows `counterfactual`/`verified_check`). |
 | **`--allow-write`** | `memory_block_append` | Append text to a mutable core block with optional optimistic CAS `expected_version`. |
 | **`--allow-write`** | `memory_block_replace` | Replace target substring inside a mutable core block with optional CAS `expected_version`. |

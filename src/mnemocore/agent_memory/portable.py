@@ -1966,162 +1966,22 @@ def import_bundle(
 
 def _current_windows_user_sid() -> str:
     """Resolve the current process token user SID via Win32 advapi32."""
-    import ctypes
-    from ctypes import wintypes
+    from ._portable_acl import _current_windows_user_sid as _resolve_sid
 
-    token_query = 0x0008
-    token_user_info_class = 1
-
-    class _SidAndAttributes(ctypes.Structure):
-        _fields_ = [
-            ("Sid", ctypes.c_void_p),
-            ("Attributes", wintypes.DWORD),
-        ]
-
-    class _TokenUser(ctypes.Structure):
-        _fields_ = [("User", _SidAndAttributes)]
-
-    try:
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
-        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined]
-    except (AttributeError, OSError) as error:
-        raise BundleError(
-            f"failed to resolve current user SID for Windows ACL restriction: {error}"
-        ) from error
-
-    kernel32.GetCurrentProcess.argtypes = []
-    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel32.CloseHandle.restype = wintypes.BOOL
-    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-    kernel32.LocalFree.restype = ctypes.c_void_p
-
-    advapi32.OpenProcessToken.argtypes = [
-        wintypes.HANDLE,
-        wintypes.DWORD,
-        ctypes.POINTER(wintypes.HANDLE),
-    ]
-    advapi32.OpenProcessToken.restype = wintypes.BOOL
-    advapi32.GetTokenInformation.argtypes = [
-        wintypes.HANDLE,
-        wintypes.DWORD,
-        ctypes.c_void_p,
-        wintypes.DWORD,
-        ctypes.POINTER(wintypes.DWORD),
-    ]
-    advapi32.GetTokenInformation.restype = wintypes.BOOL
-    advapi32.ConvertSidToStringSidW.argtypes = [
-        ctypes.c_void_p,
-        ctypes.POINTER(ctypes.c_void_p),
-    ]
-    advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
-
-    token = wintypes.HANDLE()
-    if not advapi32.OpenProcessToken(
-        kernel32.GetCurrentProcess(), token_query, ctypes.byref(token)
-    ):
-        err = ctypes.get_last_error()  # type: ignore[attr-defined]
-        raise BundleError(
-            f"failed to open Windows process token for ACL restriction (error {err})"
-        )
-    try:
-        needed = wintypes.DWORD(0)
-        advapi32.GetTokenInformation(
-            token, token_user_info_class, None, 0, ctypes.byref(needed)
-        )
-        if needed.value == 0:
-            err = ctypes.get_last_error()  # type: ignore[attr-defined]
-            raise BundleError(
-                f"failed to query Windows token user size for ACL restriction (error {err})"
-            )
-        buf = ctypes.create_string_buffer(needed.value)
-        if not advapi32.GetTokenInformation(
-            token, token_user_info_class, buf, needed.value, ctypes.byref(needed)
-        ):
-            err = ctypes.get_last_error()  # type: ignore[attr-defined]
-            raise BundleError(
-                f"failed to read Windows token user for ACL restriction (error {err})"
-            )
-        token_user = _TokenUser.from_buffer(buf)
-        sid_ptr = ctypes.c_void_p()
-        if not advapi32.ConvertSidToStringSidW(
-            token_user.User.Sid, ctypes.byref(sid_ptr)
-        ):
-            err = ctypes.get_last_error()  # type: ignore[attr-defined]
-            raise BundleError(
-                f"failed to format Windows user SID for ACL restriction (error {err})"
-            )
-        try:
-            if not sid_ptr.value:
-                raise BundleError(
-                    "failed to resolve valid Windows user SID for ACL restriction"
-                )
-            sid = ctypes.wstring_at(sid_ptr.value)
-        finally:
-            if sid_ptr.value:
-                kernel32.LocalFree(sid_ptr)
-        if not sid or not sid.startswith("S-"):
-            raise BundleError(
-                "failed to resolve valid Windows user SID for ACL restriction"
-            )
-        return sid
-    finally:
-        kernel32.CloseHandle(token)
+    return _resolve_sid(error_cls=BundleError)
 
 
 def restrict_bundle_file_permissions(path: Path) -> None:
-    """Restrict an exported bundle file to the current user only.
+    """Restrict an exported bundle file to the current user only."""
+    from ._portable_acl import restrict_bundle_file_permissions as _restrict_acl
 
-    Rejects symlink targets on all platforms. On POSIX this applies owner-only
-    ``0o600`` (best-effort, matching ``erasure._restrict_file_permissions``).
-    On Windows (``os.name == "nt"``), this resolves the current user's actual
-    process-token SID via Win32 ``advapi32`` and invokes ``System32\\icacls.exe``
-    with ``/L`` to remove inherited ACEs and grant only that SID full control::
-
-        %SystemRoot%\\System32\\icacls.exe <path> /L /inheritance:r /grant:r *<SID>:F
-
-    On Windows the call fails closed with :class:`BundleError` if the SID
-    cannot be resolved or the ACL cannot be applied.
-    """
-    if path.is_symlink():
-        raise BundleError(f"bundle path must not be a symlink: {path}")
-    if os.name == "nt":
-        sid = _current_windows_user_sid()
-        system_root = os.environ.get("SystemRoot", r"C:\Windows")
-        icacls_exe = Path(system_root) / "System32" / "icacls.exe"
-        try:
-            result = subprocess.run(
-                [
-                    str(icacls_exe),
-                    str(path),
-                    "/L",
-                    "/inheritance:r",
-                    "/grant:r",
-                    f"*{sid}:F",
-                ],
-                capture_output=True,
-                text=True,
-                errors="replace",
-                check=False,
-                timeout=15,
-            )
-        except (OSError, subprocess.TimeoutExpired) as error:
-            raise BundleError(
-                f"failed to restrict bundle file ACLs on Windows for {path}: {error}"
-            ) from error
-        if result.returncode != 0:
-            detail = (result.stderr or result.stdout or "").strip()
-            raise BundleError(
-                f"failed to restrict bundle file ACLs on Windows for {path}: "
-                f"{detail or 'icacls exited with code ' + str(result.returncode)}"
-            )
-        return
-    try:
-        if path.exists():
-            os.chmod(path, 0o600)
-    except OSError:
-        # Best-effort on filesystems or mounts that reject chmod.
-        pass
+    _restrict_acl(
+        path,
+        error_cls=BundleError,
+        sid_resolver=_current_windows_user_sid,
+        run_fn=subprocess.run,
+        os_mod=os,
+    )
 
 
 __all__ = [

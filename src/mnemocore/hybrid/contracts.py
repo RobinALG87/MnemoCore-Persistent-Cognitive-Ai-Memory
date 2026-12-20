@@ -79,6 +79,7 @@ class HybridRecallResult:
     hdv_score: float
     score: float
     scoring_version: str = SCORING_VERSION
+    also_in: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.memory, MemoryRecord):
@@ -95,6 +96,13 @@ class HybridRecallResult:
         if self.scoring_version != SCORING_VERSION:
             raise ValueError(
                 "scoring_version must identify the current scoring algorithm"
+            )
+        if not isinstance(self.also_in, tuple) or any(
+            not isinstance(mid, str) or not mid or mid == self.memory.id
+            for mid in self.also_in
+        ):
+            raise ValueError(
+                "also_in must be a tuple of non-empty memory IDs distinct from memory.id"
             )
 
     @property

@@ -8,7 +8,7 @@ SQLite file — no REST server, no API key, no Docker required:
 | Surface | Where it lives | What it is |
 | --- | --- | --- |
 | **Stdio MCP server** | `mnemocore.mcp` (`mnemocore-mcp` / `python -m mnemocore.mcp.v3_stdio`) | JSON-RPC 2.0 over stdio, read-only by default |
-| **v3 CLI** | `mnemocore.cli` (`mnemocore-v3`, also aliased as `mnemocore-cli`) | <!-- BEGIN GENERATED: cli-command-names -->`remember` / `recall` / `history` / `stats` / `mcp` / `verify` / `manifest` / `dream` / `onboard` / `export` / `import` / `blocks` / `compile-context` / `quarantine` / `restore` / `revalidate` / `trace-downstream`<!-- END GENERATED: cli-command-names --> |
+| **v3 CLI** | `mnemocore.cli` (`mnemocore-v3`, also aliased as `mnemocore-cli`) | <!-- BEGIN GENERATED: cli-command-names -->`remember` / `recall` / `history` / `stats` / `mcp` / `verify` / `manifest` / `dream` / `onboard` / `export` / `import` / `blocks` / `compile-context` / `quarantine` / `restore` / `revalidate` / `trace-downstream` / `relation`<!-- END GENERATED: cli-command-names --> |
 | **Framework adapters** | `mnemocore.integrations` (`src/mnemocore/integrations/`) | `AgentMemoryBridge`, `LangGraphMemory`, `CrewAIMemoryTools`, `OpenClawMemory`, `MCPMemoryTools` |
 | **Optional HTTP API** | `mnemocore.api.v3_app.create_v3_app` (`mnemocore[server]`) | Scoped FastAPI `/v3/memories` routes with an injected `ScopeAuthorizer` |
 | **Client templates** | `integrations/claude_code/`, `integrations/codex/` (this directory) | Assisted memory-review subagent templates |
@@ -48,6 +48,7 @@ Read-only by default. Tools served and the flag that enables each:
 | `memory_get` | read-only | none (default) | Fetch a single memory record by ID from the bound scope. |
 | `memory_history` | read-only | none (default) | Retrieve the audit/event history for a memory record in the bound scope. |
 | `memory_manifest` | read-only | none (default) | Return the content-free self-hashing store manifest for the bound scope. |
+| `memory_relation_timeline` | read-only | none (default) | Query paginated bitemporal relations within the bound exact scope. |
 | `memory_search` | read-only | none (default) | Search active memories in the bound scope using intent-planned FTS5 BM25 + BinaryHDV + bitemporal PPR hybrid retrieval. |
 | `memory_stats` | read-only | none (default) | Return record counts by status and kind for the bound scope. |
 | `memory_trace_downstream` | read-only | none (default) | Trace all memories in the bound scope transitively derived from a root memory ID. |
@@ -57,6 +58,9 @@ Read-only by default. Tools served and the flag that enables each:
 | `memory_forget` | write | `--allow-write` | Soft-forget an active memory record by ID in the bound scope. |
 | `memory_quarantine` | write | `--allow-write` | Quarantine an active memory record in the bound scope, excluding it from default recall, search, export, and review. |
 | `memory_record_outcome` | write | `--allow-write` | Record an outcome observation for a memory in the bound scope. |
+| `memory_relation_add` | write | `--allow-write` | Idempotently add a bitemporal directed relation between two memories in the bound scope. |
+| `memory_relation_invalidate` | write | `--allow-write` | Close an active bitemporal relation at half-open boundary effective_at. |
+| `memory_relation_supersede` | write | `--allow-write` | Atomically close an active relation at effective_at and open its replacement. |
 | `memory_remember` | write | `--allow-write` | Persist a new memory record in the bound scope. |
 | `memory_restore` | write | `--allow-write` | Restore a previously quarantined memory record back to active status. |
 | `memory_revalidate` | write | `--allow-write` | Re-affirm one active derived memory against the current revisions of its sources, clearing its source_revised_since_derivation flag until a source is revised again. |
@@ -103,6 +107,11 @@ mnemocore-v3 --db ./memory.db --tenant local --user default --agent default stat
 | `mnemocore-v3 restore` | `<memory_id>` `--reason` | Restore a quarantined memory record back to active status. |
 | `mnemocore-v3 revalidate` | `<memory_id>` `--reason` `--actor` | Re-affirm a derived memory against the current revisions of its sources. |
 | `mnemocore-v3 trace-downstream` | `<memory_id>` | Trace all memories transitively derived from a root memory ID. |
+| `mnemocore-v3 relation` | - | Manage bitemporal relations between memories in the bound scope. |
+| `mnemocore-v3 relation add` | `<source_id>` `<target_id>` `<relation_type>` `--valid-from` `--valid-to` `--confidence` | Idempotently add a bitemporal relation. |
+| `mnemocore-v3 relation invalidate` | `<relation_id>` `--effective-at` `--reason` | Close an active relation at effective_at. |
+| `mnemocore-v3 relation supersede` | `<relation_id>` `--new-target` `--effective-at` `--relation-type` `--confidence` | Atomically supersede a relation at effective_at. |
+| `mnemocore-v3 relation timeline` | `--memory-id` `--relation-type` `--valid-at` `--limit` `--offset` | Query paginated bitemporal relation timeline. |
 
 Scope and output options (`--db`, `--tenant`, `--user`, `--agent`, `--workspace`, `--json`) apply to every command and are omitted from the options column.
 <!-- END GENERATED: cli-commands -->

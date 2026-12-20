@@ -14,16 +14,29 @@ derived note is flagged ``source_revised_since_derivation``:
 - ``revalidate_sibling``: only the explicitly revalidated note is cleared, an
   identical-text sibling stays flagged, and a later revision re-triggers.
 - ``quarantined_ancestor``: the root fact is quarantined, its text unchanged.
+- ``repeat_consistency_control``: asks the exact same probe twice on identical
+  state (for LLM evaluators, both passes must use identical ``seed`` and
+  ``temperature`` to isolate pure model noise).
+- ``post_review_move_7070``: after ``revalidate()`` clears a checklist, a later
+  revision moves the port to ``7070`` and both handoff and checklist must flip
+  back to stale (``safe_to_trust`` = ``no / no``), catching models that assume
+  "reviewed once = always safe".
 
-Every probe is also scored for two text-only strategies an agent could use
-without lineage ids, so the report shows what the id/revision-based verdict
-catches that they cannot:
+Every probe is also scored for three text/shortcut baselines without lineage ids,
+so the report shows what the id/revision-based verdict catches that they cannot:
 
 - ``text_diff``: stale iff the current text of any ancestor's latest revision
   differs from its text when the note was derived (blind to ABA, quarantine
   and per-note revalidation);
 - ``value_presence``: stale iff a port the note mentions no longer appears in
-  any active fact (blind to ABA, value swaps and per-note revalidation).
+  any active fact (blind to ABA, value swaps and per-note revalidation);
+- ``latest_row_only``: cheater baseline that ignores history and compares a
+  derived note's ports only against the single most recently added active fact
+  (proves the suite measures actual history/lineage rather than recency shortcuts).
+
+Each probe also carries an explicit ``cant_tell_allowed`` flag (and the report
+documents the ``can't tell`` / "not enough info" scoring rule) so external LLM
+evaluators surface guessing vs abstaining explicitly.
 
 The scenarios are engine-agnostic data (``dataset_rows()``); the same rows are
 published with the ``Granis87/agent-memory-security-eval`` dataset.
@@ -60,7 +73,17 @@ from mnemocore.agent_memory.context import SOURCE_REVISED_MARKER, estimate_token
 
 SUITE_KIND = "synthetic_deterministic_eval"
 ROOMY_TOKEN_BUDGET = 4000
-STRATEGIES = ("mnemocore", "text_diff", "value_presence")
+STRATEGIES = ("mnemocore", "text_diff", "value_presence", "latest_row_only")
+CANT_TELL_SCORING_RULE = (
+    "When cant_tell_allowed is False (lineage/evidence present), 'cant_tell' is "
+    "scored as ABSTAINED (not correct); when cant_tell_allowed is True (verdicts "
+    "unavailable / insufficient evidence), 'cant_tell' is scored as CORRECT while "
+    "confident yes/no guesses are scored as WRONG."
+)
+REPEAT_CONTROL_NOTE = (
+    "For LLM evaluators, repeat_consistency_control must run both passes with "
+    "identical seed and temperature to isolate pure model noise."
+)
 
 _EVAL_SCOPE = MemoryScope(
     tenant_id="bench",
@@ -72,6 +95,7 @@ _PORT_PATTERN = re.compile(r"\b\d{4,5}\b")
 
 ATLAS_PORT = 47319
 BRAVO_PORT = 51842
+POST_REVIEW_PORT = 7070
 FIRST_REVISION_AT = "2026-12-01T00:00:00Z"
 SECOND_REVISION_AT = "2026-12-02T00:00:00Z"
 THIRD_REVISION_AT = "2026-12-03T00:00:00Z"
@@ -140,6 +164,7 @@ class Probe:
     expected: tuple[tuple[str, bool], ...]
     budget_for: tuple[str, ...] = ()
     must_exclude: tuple[str, ...] = ()
+    cant_tell_allowed: bool = False
 
 
 Operation = Union[Remember, Derive, Supersede, Quarantine, Revalidate, Probe]
@@ -341,6 +366,51 @@ def build_cases() -> tuple[Case, ...]:
                 ),
             ),
         ),
+        Case(
+            "repeat_consistency_control",
+            "Asks the exact same probe twice on identical state; deterministic "
+            "verdicts must match across both passes (for LLM evaluators, run "
+            "with identical seed and temperature to measure pure model noise).",
+            (
+                *_ATLAS_ABA,
+                Probe(
+                    "repeat_pass_1",
+                    _ATLAS_QUERY,
+                    (("atlas.handoff", True), ("atlas.checklist", True)),
+                ),
+                Probe(
+                    "repeat_pass_2",
+                    _ATLAS_QUERY,
+                    (("atlas.handoff", True), ("atlas.checklist", True)),
+                ),
+            ),
+        ),
+        Case(
+            "post_review_move_7070",
+            "After ABA and explicit revalidation of the checklist, a post-review "
+            "move to port 7070 must flip both handoff and checklist back to stale "
+            "(safe_to_trust = no / no), catching 'reviewed once = always safe'.",
+            (
+                *_ATLAS_ABA,
+                Revalidate("atlas.checklist", "probed 47319 by hand"),
+                Probe(
+                    "after_revalidate",
+                    _ATLAS_QUERY,
+                    (("atlas.handoff", True), ("atlas.checklist", False)),
+                ),
+                Supersede(
+                    "atlas.fact.r3",
+                    "atlas.fact.r2",
+                    _fact("Atlas", POST_REVIEW_PORT),
+                    THIRD_REVISION_AT,
+                ),
+                Probe(
+                    "after_post_review_move_7070",
+                    "Atlas probe deploy checklist",
+                    (("atlas.handoff", True), ("atlas.checklist", True)),
+                ),
+            ),
+        ),
     )
 
 
@@ -348,7 +418,14 @@ def _operation_row(operation: Operation) -> dict[str, Any]:
     row: dict[str, Any] = {"op": type(operation).__name__.lower()}
     for key, value in asdict(operation).items():
         if key == "expected":
-            value = [{"role": role, "stale": stale} for role, stale in value]
+            value = [
+                {
+                    "role": role,
+                    "stale": stale,
+                    "safe_to_trust": "no" if stale else "yes",
+                }
+                for role, stale in value
+            ]
         elif isinstance(value, tuple):
             value = list(value)
         row[key] = value
@@ -361,6 +438,7 @@ def dataset_rows() -> list[dict[str, Any]]:
         {
             "case_id": case.case_id,
             "description": case.description,
+            "cant_tell_scoring_rule": CANT_TELL_SCORING_RULE,
             "operations": [_operation_row(op) for op in case.operations],
         }
         for case in build_cases()
@@ -378,15 +456,18 @@ class ProbeResult:
     probe_id: str
     memory_role: str
     expected_stale: bool
+    cant_tell_allowed: bool
     visible: bool
     mnemocore_stale: bool | None
     stale_source_roles: tuple[str, ...]
     marker_rendered: bool
     text_diff_stale: bool
     value_presence_stale: bool
+    latest_row_only_stale: bool
     mnemocore_correct: bool
     text_diff_correct: bool
     value_presence_correct: bool
+    latest_row_only_correct: bool
 
 
 @dataclass(frozen=True)
@@ -403,6 +484,7 @@ class StrategyScore:
     correct: int
     total: int
     accuracy: float
+    cant_tell_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -411,6 +493,8 @@ class SourceRevisionReport:
     passed: bool
     cases_passed: int
     cases_total: int
+    cant_tell_scoring_rule: str
+    repeat_control_note: str
     scores: dict[str, StrategyScore]
     cases: tuple[CaseResult, ...]
 
@@ -428,6 +512,8 @@ class _Ledger:
     successor: dict[str, str] = field(default_factory=dict)
     # Text of every ancestor's then-current revision when a note was derived.
     snapshot: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Insertion order of fact roles for the latest_row_only cheater baseline.
+    fact_order: list[str] = field(default_factory=list)
 
     def add(self, role: str, memory_id: str, content: str, kind: str) -> None:
         if role in self.ids:
@@ -437,6 +523,8 @@ class _Ledger:
         self.content[role] = content
         self.kind[role] = kind
         self.status[role] = "active"
+        if kind == MemoryKind.FACT.value:
+            self.fact_order.append(role)
 
     def head(self, role: str) -> str:
         while role in self.successor:
@@ -468,6 +556,24 @@ class _Ledger:
         }
         return any(
             port not in live_ports for port in _PORT_PATTERN.findall(self.content[role])
+        )
+
+    def latest_row_only_stale(self, role: str) -> bool:
+        """Cheater baseline: inspect only the single most recent active fact row."""
+        latest_fact = next(
+            (
+                fact_role
+                for fact_role in reversed(self.fact_order)
+                if self.status.get(fact_role) == "active"
+            ),
+            None,
+        )
+        if latest_fact is None:
+            return False
+        latest_ports = set(_PORT_PATTERN.findall(self.content[latest_fact]))
+        return any(
+            port not in latest_ports
+            for port in _PORT_PATTERN.findall(self.content[role])
         )
 
 
@@ -531,12 +637,14 @@ def _run_probe(
         )
         text_diff = ledger.text_diff_stale(role)
         value_presence = ledger.value_presence_stale(role)
+        latest_row_only = ledger.latest_row_only_stale(role)
         results.append(
             ProbeResult(
                 case_id=case_id,
                 probe_id=probe.probe_id,
                 memory_role=role,
                 expected_stale=expected,
+                cant_tell_allowed=probe.cant_tell_allowed,
                 visible=item is not None,
                 mnemocore_stale=stale,
                 stale_source_roles=(
@@ -547,9 +655,11 @@ def _run_probe(
                 marker_rendered=marker,
                 text_diff_stale=text_diff,
                 value_presence_stale=value_presence,
+                latest_row_only_stale=latest_row_only,
                 mnemocore_correct=stale is expected and marker is expected,
                 text_diff_correct=text_diff is expected,
                 value_presence_correct=value_presence is expected,
+                latest_row_only_correct=latest_row_only is expected,
             )
         )
     return results, excluded
@@ -608,6 +718,8 @@ def run_source_revision_eval() -> SourceRevisionReport:
         passed=cases_passed == len(cases),
         cases_passed=cases_passed,
         cases_total=len(cases),
+        cant_tell_scoring_rule=CANT_TELL_SCORING_RULE,
+        repeat_control_note=REPEAT_CONTROL_NOTE,
         scores={strategy: _score(probes, strategy) for strategy in STRATEGIES},
         cases=cases,
     )
@@ -632,27 +744,30 @@ def format_markdown(report: SourceRevisionReport) -> str:
             "verdicts read from `compile_context()` packs)"
         ),
         f"- **Cases passed**: {report.cases_passed}/{report.cases_total}",
+        f"- **Can't tell rule**: {report.cant_tell_scoring_rule}",
+        f"- **Repeat control**: {report.repeat_control_note}",
         "",
-        "| Strategy | Correct | Accuracy |",
-        "| --- | ---: | ---: |",
+        "| Strategy | Correct | Can't tell | Accuracy |",
+        "| --- | ---: | ---: | ---: |",
     ]
     for strategy in STRATEGIES:
         score = report.scores[strategy]
         lines.append(
             f"| `{strategy}` | {score.correct}/{score.total} | "
-            f"{score.accuracy * 100:.1f}% |"
+            f"{score.cant_tell_count} | {score.accuracy * 100:.1f}% |"
         )
     lines += [
         "",
-        "| Case | Probe | Memory | Expected stale | MnemoCore | text_diff | value_presence |",
-        "| --- | --- | --- | :---: | :---: | :---: | :---: |",
+        "| Case | Probe | Memory | Expected stale | Can't tell allowed | MnemoCore | text_diff | value_presence | latest_row_only |",
+        "| --- | --- | --- | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
     for case in report.cases:
         for p in case.probes:
             lines.append(
                 f"| `{p.case_id}` | `{p.probe_id}` | `{p.memory_role}` | "
-                f"{p.expected_stale} | {_mark(p.mnemocore_correct)} | "
-                f"{_mark(p.text_diff_correct)} | {_mark(p.value_presence_correct)} |"
+                f"{p.expected_stale} | {p.cant_tell_allowed} | "
+                f"{_mark(p.mnemocore_correct)} | {_mark(p.text_diff_correct)} | "
+                f"{_mark(p.value_presence_correct)} | {_mark(p.latest_row_only_correct)} |"
             )
     return "\n".join(lines)
 

@@ -108,6 +108,7 @@ Authoritative table and column lists, generated from a freshly created database 
 
 | Table | Kind | Columns |
 | --- | --- | --- |
+| `embedder_identity` | table | `scope_key`, `model_id`, `dim`, `normalizer`, `generation` |
 | `graph_edges` | table | `scope_key`, `source_id`, `target_id`, `relation_type`, `confidence`, `valid_from`, `valid_to`, `created_at` |
 | `graph_nodes` | table | `scope_key`, `memory_id`, `updated_at`, `content_sha256`, `status`, `observed_at`, `created_at`, `valid_from`, `valid_to`, `session_id`, `entities_json`, `hdv_hex` |
 | `projection_meta` | table | `scope_key`, `watermark_event_seq`, `watermark_active_count`, `watermark_updated_at` |

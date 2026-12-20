@@ -155,3 +155,45 @@ def test_normalize_reformulations_dedupes_and_enforces_caps() -> None:
     for bad in ("not a list", [1, 2], [None], ["ok", b"bytes"]):
         with pytest.raises(ValueError):
             normalize_reformulations("q", bad)  # type: ignore[arg-type]
+
+
+def test_fuse_ranked_lists_breaks_equal_rrf_ties_by_score_not_uuid() -> None:
+    from datetime import datetime, timezone
+
+    from mnemocore.agent_memory import MemoryKind, MemoryRecord, MemoryStatus
+    from mnemocore.hybrid.contracts import HybridRecallResult
+    from mnemocore.hybrid.multi_query import fuse_ranked_lists
+
+    scope = _scope()
+    now = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
+    # "aaa_weak" sorts lexicographically BEFORE "zzz_strong", but has much lower relevance.
+    weak = MemoryRecord(
+        id="aaa_weak",
+        scope=scope,
+        kind=MemoryKind.FACT,
+        content="weak match",
+        status=MemoryStatus.ACTIVE,
+        confidence=1.0,
+        created_at=now,
+        updated_at=now,
+        observed_at=now,
+    )
+    strong = MemoryRecord(
+        id="zzz_strong",
+        scope=scope,
+        kind=MemoryKind.FACT,
+        content="strong match",
+        status=MemoryStatus.ACTIVE,
+        confidence=1.0,
+        created_at=now,
+        updated_at=now,
+        observed_at=now,
+    )
+    list1 = [
+        HybridRecallResult(memory=weak, lexical_score=0.2, hdv_score=0.2, score=0.25)
+    ]
+    list2 = [
+        HybridRecallResult(memory=strong, lexical_score=0.9, hdv_score=0.8, score=0.92)
+    ]
+    fused = fuse_ranked_lists([list1, list2], limit=2)
+    assert [h.memory.id for h in fused] == ["zzz_strong", "aaa_weak"]

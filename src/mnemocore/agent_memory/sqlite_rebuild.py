@@ -33,6 +33,9 @@ from .tx import write_tx
 # relation type (e.g. a "related_to" edge from an imported bundle) has no event
 # source and must survive `rebuild()` untouched.
 _DERIVED_FROM = "derived_from"
+_REPLAYABLE_EVENT_TYPES: tuple[str, ...] = tuple(
+    event_type.value for event_type in MemoryEventType
+)
 
 
 def _record_from_remembered_event(path: Path, event: MemoryEvent) -> MemoryRecord:
@@ -739,13 +742,31 @@ def _rebuild(path: Path, scope: MemoryScope) -> int:
         with _connection_scope(path) as connection:
             connection.row_factory = sqlite3.Row
             with write_tx(connection, allow_nested=False):
+                # Only core lifecycle events are replayable. Other event types
+                # (e.g. "relation_added" from the bitemporal relations API) have
+                # no projection to rebuild; their relation rows are preserved
+                # below like any other non-lineage edge.
+                placeholders = ", ".join("?" for _ in _REPLAYABLE_EVENT_TYPES)
                 rows = connection.execute(
-                    """
+                    f"""
                     SELECT * FROM memory_events
-                    WHERE scope_key = ?
+                    WHERE scope_key = ? AND event_type IN ({placeholders})
                     """,
-                    (scope.scope_key,),
+                    (scope.scope_key, *_REPLAYABLE_EVENT_TYPES),
                 ).fetchall()
+                # Ledger events of this scope that rebuild does not replay
+                # (relation_added/_invalidated/_superseded); relation rows they
+                # own are restored verbatim below.
+                non_replayed_event_ids = {
+                    str(row["id"])
+                    for row in connection.execute(
+                        f"""
+                        SELECT id FROM memory_events
+                        WHERE scope_key = ? AND event_type NOT IN ({placeholders})
+                        """,
+                        (scope.scope_key, *_REPLAYABLE_EVENT_TYPES),
+                    ).fetchall()
+                }
                 events = [_row_to_event(path, row) for row in rows]
                 events.sort(
                     key=lambda event: (event.occurred_at, event.created_at, event.id)
@@ -902,7 +923,7 @@ def _rebuild(path: Path, scope: MemoryScope) -> int:
                     for row in preserved_relations
                     if row[2] in plan.records
                     and row[3] in plan.records
-                    and row[8] in plan.event_ids
+                    and (row[8] in plan.event_ids or row[8] in non_replayed_event_ids)
                 ]
                 if restorable:
                     connection.executemany(

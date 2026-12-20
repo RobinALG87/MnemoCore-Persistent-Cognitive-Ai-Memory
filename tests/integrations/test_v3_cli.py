@@ -253,6 +253,7 @@ def test_cli_mcp_subcommand_delegates_to_v3_stdio(tmp_path: Path) -> None:
         "memory_blocks_list",
         "memory_compile_cache_context",
         "memory_trace_downstream",
+        "memory_relation_timeline",
     }
 
     mcp_out_rw = io.BytesIO()
@@ -286,6 +287,10 @@ def test_cli_mcp_subcommand_delegates_to_v3_stdio(tmp_path: Path) -> None:
         "memory_record_outcome",
         "memory_block_append",
         "memory_block_replace",
+        "memory_relation_timeline",
+        "memory_relation_add",
+        "memory_relation_invalidate",
+        "memory_relation_supersede",
     }
 
 

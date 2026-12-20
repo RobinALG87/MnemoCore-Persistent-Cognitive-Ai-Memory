@@ -8,6 +8,7 @@ import sqlite3
 import weakref
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, TypeVar
 
@@ -55,6 +56,13 @@ from .sqlite_rebuild import _rebuild
 from .sqlite_recall import _apply_hdv_rerank as _recall_apply_hdv_rerank
 from .sqlite_recall import _recall
 from .sqlite_recall import _rows_to_recall_results as _recall_rows_to_recall_results
+from .sqlite_relations import (
+    MemoryRelation,
+    add_relation_sync,
+    invalidate_relation_sync,
+    relation_timeline_sync,
+    supersede_relation_sync,
+)
 from .sqlite_revision import (
     DEFAULT_MAX_LINEAGE_DEPTH,
     _revalidate_sqlite,
@@ -917,6 +925,99 @@ class SQLiteMemoryStore:
             )
 
         await self._run(_with_conn, _op)
+
+    async def add_relation(
+        self,
+        scope: MemoryScope,
+        source_id: str,
+        target_id: str,
+        relation_type: str,
+        *,
+        valid_from: datetime | str | None = None,
+        valid_to: datetime | str | None = None,
+        confidence: float = 1.0,
+    ) -> MemoryRelation:
+        return await self._run(
+            lambda p: add_relation_sync(
+                _connect,
+                p,
+                scope,
+                source_id,
+                target_id,
+                relation_type,
+                valid_from=valid_from,
+                valid_to=valid_to,
+                confidence=confidence,
+                hmac_key=self._hmac_key,
+            )
+        )
+
+    async def invalidate_relation(
+        self,
+        scope: MemoryScope,
+        relation_id: str,
+        *,
+        effective_at: datetime | str,
+        reason: str | None = None,
+    ) -> MemoryRelation:
+        return await self._run(
+            lambda p: invalidate_relation_sync(
+                _connect,
+                p,
+                scope,
+                relation_id,
+                effective_at=effective_at,
+                reason=reason,
+                hmac_key=self._hmac_key,
+            )
+        )
+
+    async def supersede_relation(
+        self,
+        scope: MemoryScope,
+        relation_id: str,
+        *,
+        new_target_id: str,
+        effective_at: datetime | str,
+        relation_type: str | None = None,
+        confidence: float = 1.0,
+    ) -> tuple[MemoryRelation, MemoryRelation]:
+        return await self._run(
+            lambda p: supersede_relation_sync(
+                _connect,
+                p,
+                scope,
+                relation_id,
+                new_target_id=new_target_id,
+                effective_at=effective_at,
+                relation_type=relation_type,
+                confidence=confidence,
+                hmac_key=self._hmac_key,
+            )
+        )
+
+    async def relation_timeline(
+        self,
+        scope: MemoryScope,
+        *,
+        memory_id: str | None = None,
+        relation_type: str | None = None,
+        valid_at: datetime | str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[MemoryRelation, ...]:
+        return await self._run(
+            lambda p: relation_timeline_sync(
+                _connect,
+                p,
+                scope,
+                memory_id=memory_id,
+                relation_type=relation_type,
+                valid_at=valid_at,
+                limit=limit,
+                offset=offset,
+            )
+        )
 
 
 __all__ = [

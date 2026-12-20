@@ -79,7 +79,9 @@ def fuse_ranked_lists(
 
     The fused score is the RRF sum divided by its maximum possible value (rank 1 in
     every list), so it lies in ``[0, 1]``.  Ties are broken by the best rank any
-    single query gave the memory, then by memory id, so fusion is deterministic.
+    single query gave the memory, then by highest underlying query score
+    (``score``, ``lexical_score``, ``hdv_score``), and finally by memory id so
+    fusion is deterministic and never flips on random UUIDs when scores differ.
     Component scores (lexical, HDV) are the maxima across queries.
     """
     if not ranked_lists:
@@ -87,19 +89,34 @@ def fuse_ranked_lists(
     best: dict[str, HybridRecallResult] = {}
     rrf: dict[str, float] = {}
     best_rank: dict[str, int] = {}
+    best_score: dict[str, float] = {}
     lexical: dict[str, float] = {}
     hdv: dict[str, float] = {}
     for results in ranked_lists:
         for rank, hit in enumerate(results, start=1):
             memory_id = hit.memory.id
             rrf[memory_id] = rrf.get(memory_id, 0.0) + 1.0 / (k + rank)
-            if rank < best_rank.get(memory_id, math.inf):
+            if rank < best_rank.get(memory_id, math.inf) or (
+                rank == best_rank.get(memory_id, math.inf)
+                and hit.score > best[memory_id].score
+            ):
                 best_rank[memory_id] = rank
                 best[memory_id] = hit
+            best_score[memory_id] = max(best_score.get(memory_id, 0.0), hit.score)
             lexical[memory_id] = max(lexical.get(memory_id, 0.0), hit.lexical_score)
             hdv[memory_id] = max(hdv.get(memory_id, 0.0), hit.hdv_score)
     ceiling = len(ranked_lists) / (k + 1)
-    order = sorted(rrf, key=lambda mid: (-rrf[mid], best_rank[mid], mid))
+    order = sorted(
+        rrf,
+        key=lambda mid: (
+            -rrf[mid],
+            best_rank[mid],
+            -best_score[mid],
+            -lexical[mid],
+            -hdv[mid],
+            mid,
+        ),
+    )
     fused: list[HybridRecallResult] = []
     for memory_id in order[:limit]:
         score = min(1.0, max(0.0, rrf[memory_id] / ceiling))

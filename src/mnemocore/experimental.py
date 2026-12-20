@@ -43,6 +43,8 @@ package still import from there for one release but emit a
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from .agent_memory.checks import ReceiptError, verdict_from_checks, verdict_from_tests
 from .agent_memory.conflicts import (
     ContradictionCandidate,
@@ -128,3 +130,149 @@ __all__ = [
     "verdict_from_checks",
     "verdict_from_tests",
 ]
+
+
+@dataclass(frozen=True)
+class ExperimentalGroupDecision:
+    """Explicit wire-or-remove governance record for an experimental group."""
+
+    group: str
+    names: tuple[str, ...]
+    owner: str
+    decision: str  # "wire" | "park" | "remove"
+    status: str
+    test_evidence: tuple[str, ...]
+    exit_criteria: str
+
+
+# Governance metadata (intentionally excluded from __all__ so the 36-name
+# experimental export surface stays pinned). Every name in __all__ must appear
+# in exactly one group below; enforced by test_experimental_governance.py.
+EXPERIMENTAL_GROUP_DECISIONS: tuple[ExperimentalGroupDecision, ...] = (
+    ExperimentalGroupDecision(
+        group="Dreamer model execution",
+        names=(
+            "DreamLedger",
+            "DreamProposal",
+            "DreamReport",
+            "Dreamer",
+            "NullDreamer",
+            "OllamaDreamer",
+            "OpenAICompatibleDreamer",
+            "build_dreamer",
+            "render_cluster_prompt",
+            "run_dream",
+            "validate_proposals",
+        ),
+        owner="hybrid/dream",
+        decision="park",
+        status="Opt-in off by default (MNEMOCORE_DREAM=1); no shipped CLI/MCP caller; zero auto-writes.",
+        test_evidence=(
+            "tests/hybrid/test_dream.py",
+            "tests/hybrid/test_dream_security_audit.py",
+        ),
+        exit_criteria=(
+            "Requires persistent reviewed-proposal queue (P1-9), deterministic gate, "
+            "and benchmark evidence before any shipped caller; never silent LLM writes."
+        ),
+    ),
+    ExperimentalGroupDecision(
+        group="Ground-truth sleep",
+        names=(
+            "CounterfactualObservation",
+            "RunResult",
+            "SleepPrunePolicy",
+            "SleepReport",
+            "SleepTask",
+            "run_sleep_cycle",
+        ),
+        owner="hybrid/sleep",
+        decision="park",
+        status="Deterministic offline counterfactual replay; synthetic eval passes 100%, no shipped runtime caller.",
+        test_evidence=(
+            "tests/hybrid/test_sleep_ground_truth.py",
+            "benchmarks/consequence_eval.py",
+        ),
+        exit_criteria=(
+            "Wire only behind an explicit host-verifier CLI/API command once real-world "
+            "task-replay evidence exists; otherwise keep parked."
+        ),
+    ),
+    ExperimentalGroupDecision(
+        group="Utility readers and verifier receipts",
+        names=(
+            "ContextualUtilityScore",
+            "ReceiptError",
+            "verdict_from_checks",
+            "verdict_from_tests",
+        ),
+        owner="agent_memory/utility",
+        decision="park",
+        status="Bayesian shrinkage score and deterministic check/test verdict helpers; zero online ranking weight.",
+        test_evidence=(
+            "tests/agent_memory/test_utility_and_checks.py",
+            "tests/hybrid/test_utility_ranking.py",
+        ),
+        exit_criteria=(
+            "Promote alongside ground-truth sleep if a verified host-harness caller ships; "
+            "never allow unverified online outcomes to affect ranking."
+        ),
+    ),
+    ExperimentalGroupDecision(
+        group="Conformal risk control",
+        names=(
+            "ConformalCalibrationSample",
+            "ConformalThresholdResult",
+            "DEFAULT_THRESHOLD_GRID",
+            "apply_conformal_gate",
+            "calibrate_conformal_threshold",
+        ),
+        owner="hybrid/conformal",
+        decision="park",
+        status="Distribution-free threshold calibration with finite-sample bound; not wired to HybridRetriever.",
+        test_evidence=("tests/hybrid/test_conformal.py",),
+        exit_criteria=(
+            "Wire only after measuring abstention precision/recall trade-offs against the "
+            "pinned v7.1.0 baseline without regressing calibrated top-score abstention."
+        ),
+    ),
+    ExperimentalGroupDecision(
+        group="Contradiction detection",
+        names=(
+            "ContradictionCandidate",
+            "ContradictionConfig",
+            "detect_contradictions",
+            "find_contradictions",
+        ),
+        owner="agent_memory/conflicts",
+        decision="park",
+        status="Zero-LLM write-time heuristic behind opt-in AdmissionConfig.detect_contradictions (default off).",
+        test_evidence=("tests/agent_memory/test_conflicts_and_admission.py",),
+        exit_criteria=(
+            "Benchmark false-positive and false-negative supersession rates on real corpora "
+            "before enabling on any shipped surface."
+        ),
+    ),
+    ExperimentalGroupDecision(
+        group="Alternative retriever and projections",
+        names=(
+            "DeterministicHybridRetriever",
+            "GraphProjection",
+            "MemoryTier",
+            "TierProjection",
+            "rebuild_graph_projection",
+            "rebuild_tier_projection",
+        ),
+        owner="hybrid/retrieval",
+        decision="remove",
+        status="Superseded by HybridRetriever, ScopedGraphIndex, and ScopedProjectionStore; retained only for v7 experimental compatibility.",
+        test_evidence=(
+            "tests/hybrid/test_projections.py",
+            "tests/hybrid/test_latest_revision_everywhere.py",
+        ),
+        exit_criteria=(
+            "Scheduled for removal in v8.0 unless an explicit benchmark demonstrates a unique "
+            "capability not covered by HybridRetriever and ScopedProjectionStore."
+        ),
+    ),
+)

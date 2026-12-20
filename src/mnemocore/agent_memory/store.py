@@ -5,6 +5,7 @@ from __future__ import annotations
 import builtins
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Optional, Protocol, runtime_checkable
 
 from .erasure import ErasureReceipt
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
     from .manifest import StoreManifest
     from .portable import ImportReport
     from .provenance import DownstreamBlastRadius, SourceTrust
+    from .sqlite_relations import MemoryRelation
     from .utility import OutcomeSource, PrunePolicy, UtilityStats
 
 
@@ -364,5 +366,48 @@ class MemoryStore(Protocol):
         memory_id: str,
         model_id: str | None = None,
     ) -> None: ...
+
+    async def add_relation(
+        self,
+        scope: MemoryScope,
+        source_id: str,
+        target_id: str,
+        relation_type: str,
+        *,
+        valid_from: datetime | str | None = None,
+        valid_to: datetime | str | None = None,
+        confidence: float = 1.0,
+    ) -> MemoryRelation: ...
+
+    async def invalidate_relation(
+        self,
+        scope: MemoryScope,
+        relation_id: str,
+        *,
+        effective_at: datetime | str,
+        reason: str | None = None,
+    ) -> MemoryRelation: ...
+
+    async def supersede_relation(
+        self,
+        scope: MemoryScope,
+        relation_id: str,
+        *,
+        new_target_id: str,
+        effective_at: datetime | str,
+        relation_type: str | None = None,
+        confidence: float = 1.0,
+    ) -> tuple[MemoryRelation, MemoryRelation]: ...
+
+    async def relation_timeline(
+        self,
+        scope: MemoryScope,
+        *,
+        memory_id: str | None = None,
+        relation_type: str | None = None,
+        valid_at: datetime | str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[MemoryRelation, ...]: ...
 
     async def close(self) -> None: ...
