@@ -94,8 +94,9 @@ async def _compile_context(
 ) -> ContextPack:
     """Recall every context level and pack it with source-revision verdicts.
 
-    A custom store without ``source_revisions`` compiles without verdicts
-    (see :func:`_recall_source_revisions`).
+    A custom store without ``source_revisions`` compiles without verdicts and
+    the pack reports ``source_revisions_checked=False`` (see
+    :func:`_recall_source_revisions`).
     """
     results_by_level = {}
     for level, kinds in CONTEXT_LEVELS:
@@ -117,7 +118,7 @@ async def _compile_context(
 async def _recall_source_revisions(
     store: MemoryStore,
     results_by_level: Mapping[str, Sequence[RecallResult]],
-) -> dict[str, SourceRevision]:
+) -> dict[str, SourceRevision] | None:
     """Return staleness verdicts for every active recalled memory.
 
     Each memory's lineage is walked in its own exact scope, which is the scope
@@ -126,12 +127,13 @@ async def _recall_source_revisions(
     not selected.
 
     Legacy compatibility, fail-open by necessity: a custom store that does not
-    implement ``source_revisions`` yields no verdicts, so its packs compile
-    exactly as before, without staleness flags, instead of failing.
+    implement ``source_revisions`` yields ``None`` rather than verdicts, so its
+    packs still compile instead of failing, but report
+    ``source_revisions_checked=False`` instead of looking checked and clean.
     """
     lookup = getattr(store, "source_revisions", None)
-    if lookup is None:
-        return {}
+    if not callable(lookup):
+        return None
     ids_by_scope: dict[MemoryScope, dict[str, None]] = {}
     for results in results_by_level.values():
         for result in results:

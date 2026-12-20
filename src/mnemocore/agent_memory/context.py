@@ -197,7 +197,10 @@ def compile_context_pack(
     ``ContextPack.skipped_ids`` rather than dropped silently.
     ``source_revisions`` maps memory ids to their read-time staleness verdict;
     it is stamped onto each selected item's receipt and never affects which
-    items are selected.
+    items are selected.  ``None`` means the verdicts were not read at all: the
+    pack then reports ``source_revisions_checked=False``, so a clean receipt is
+    not mistaken for a checked one.  A mapping, even an empty one, means every
+    memory was checked and those without an entry have no revised source.
     """
     if not isinstance(query, str) or not query.strip():
         raise ValidationError("query must not be blank")
@@ -209,6 +212,7 @@ def compile_context_pack(
         raise ValidationError("token_budget must be a positive integer")
     if not isinstance(results_by_level, Mapping):
         raise ValidationError("results_by_level must be a mapping")
+    source_revisions_checked = source_revisions is not None
     if source_revisions is None:
         source_revisions = {}
     elif not isinstance(source_revisions, Mapping) or any(
@@ -283,4 +287,5 @@ def compile_context_pack(
         semantic=tuple(selected["semantic"]),
         procedural=tuple(selected["procedural"]),
         skipped_ids=tuple(skipped_ids),
+        source_revisions_checked=source_revisions_checked,
     )

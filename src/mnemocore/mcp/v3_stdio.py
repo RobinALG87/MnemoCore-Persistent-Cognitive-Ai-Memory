@@ -616,7 +616,8 @@ def _tool_definitions(
                 "append-only ACTIVE scope observations, and optional dynamic recall hits. "
                 "Stale derived records are marked and listed in source_revised_ids; "
                 "budget drops are counted in skipped_count and listed (capped) in "
-                "skipped_ids."
+                "skipped_ids. source_revisions_checked is false when staleness was "
+                "not checked, so an empty source_revised_ids then proves nothing."
             ),
             "inputSchema": {
                 "type": "object",

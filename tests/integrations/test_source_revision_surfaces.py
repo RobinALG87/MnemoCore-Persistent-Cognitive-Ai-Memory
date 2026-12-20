@@ -254,6 +254,7 @@ def test_read_only_mcp_surfaces_depth_two_aba_staleness_without_writing(
 
     compiled = _structured(responses[5])
     assert set(compiled["source_revised_ids"]) == {chain.handoff, chain.checklist}
+    assert compiled["source_revisions_checked"] is True
     assert compiled["skipped_ids"] == []
     assert compiled["skipped_count"] == 0
     for memory_id in (chain.handoff, chain.checklist):

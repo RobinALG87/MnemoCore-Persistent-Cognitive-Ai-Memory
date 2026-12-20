@@ -263,7 +263,10 @@ def test_output_is_byte_identical_when_no_source_was_revised():
         res = compile_cache_stable_context(
             records, dynamic_hits=hits, source_revisions=source_revisions
         )
-        assert res == baseline
+        # Only the checked flag may differ: None was never checked.
+        assert res == dataclasses.replace(
+            baseline, source_revisions_checked=source_revisions is not None
+        )
         assert res.prefix_sha256 == baseline.prefix_sha256
 
     # Pin the pre-existing line format so no verdict-free path ever drifts.
