@@ -19,6 +19,7 @@ from .errors import (
     AgentMemoryError,
     ClosedStoreError,
     ScopeError,
+    StorageError,
     ValidationError,
 )
 from .hashchain import ChainVerificationResult, CommitmentVerificationResult
@@ -34,11 +35,13 @@ from .models import (
     RecallResult,
     SourceRevision,
 )
+from .observation import MemoryInputObservations
 from .provenance import (
     DownstreamBlastRadius,
     SourceTrust,
 )
 from .sqlite_relations import MemoryRelation
+from .sqlite_revision import DEFAULT_MAX_LINEAGE_DEPTH
 from .sqlite_store import SQLiteMemoryStore
 from .store import MemoryStore, MemoryWrite
 from .utility import OutcomeSource, PrunePolicy, UtilityStats
@@ -216,6 +219,28 @@ async def _recall_source_revisions(
     for memory_scope, memory_ids in ids_by_scope.items():
         revisions.update(await lookup(memory_scope, tuple(memory_ids)))
     return revisions
+
+
+async def _observe_memory_inputs(
+    store: Any,
+    scope: MemoryScope,
+    memory_ids: Sequence[str],
+    max_depth: int,
+) -> MemoryInputObservations:
+    """Dispatch to the store, failing closed for a store without support.
+
+    ``observe_memory_inputs`` is an optional store capability (it is not part
+    of the :class:`MemoryStore` protocol, so existing custom stores stay
+    conforming). A store without it raises instead of returning an empty or
+    clean-looking result.
+    """
+    observe = getattr(store, "observe_memory_inputs", None)
+    if not callable(observe):
+        raise StorageError(
+            "This memory store does not support observe_memory_inputs(); "
+            "no observation was made"
+        )
+    return await observe(scope, memory_ids, max_depth=max_depth)
 
 
 class AgentMemory:
@@ -499,6 +524,26 @@ class AgentMemory:
         """
         self._ensure_open()
         return await self._store.source_revisions(self._scope, memory_ids)
+
+    async def observe_memory_inputs(
+        self,
+        memory_ids: Sequence[str],
+        *,
+        max_depth: int = DEFAULT_MAX_LINEAGE_DEPTH,
+    ) -> MemoryInputObservations:
+        """Observe derived-memory inputs from one read snapshot of this scope.
+
+        Read-only and additive: for each distinct requested id returns a
+        :class:`MemoryInputObservation` separating the record's own state,
+        origin identity, eligibility history, native and strict review and
+        ancestor coverage; ids absent from this exact scope get an opaque
+        unavailable result. Nothing is written and no trust is granted. See
+        ``docs/MEMORY_INPUT_OBSERVATION.md``.
+        """
+        self._ensure_open()
+        return await _observe_memory_inputs(
+            self._store, self._scope, memory_ids, max_depth
+        )
 
     async def revalidate(
         self,
@@ -1102,6 +1147,16 @@ class SyncAgentMemory:
     def source_revisions(self, memory_ids: Sequence[str]) -> dict[str, SourceRevision]:
         return self._run(lambda: self._client.source_revisions(memory_ids))
 
+    def observe_memory_inputs(
+        self,
+        memory_ids: Sequence[str],
+        *,
+        max_depth: int = DEFAULT_MAX_LINEAGE_DEPTH,
+    ) -> MemoryInputObservations:
+        return self._run(
+            lambda: self._client.observe_memory_inputs(memory_ids, max_depth=max_depth)
+        )
+
     def revalidate(
         self,
         memory_id: str,
@@ -1576,6 +1631,18 @@ class MemorySession:
         self._ensure_open()
         return await self._store.source_revisions(self._scope, memory_ids)
 
+    async def observe_memory_inputs(
+        self,
+        memory_ids: Sequence[str],
+        *,
+        max_depth: int = DEFAULT_MAX_LINEAGE_DEPTH,
+    ) -> MemoryInputObservations:
+        """Observe derived-memory inputs in the session scope (read-only)."""
+        self._ensure_open()
+        return await _observe_memory_inputs(
+            self._store, self._scope, memory_ids, max_depth
+        )
+
     async def forget(
         self,
         memory_id: str,
@@ -1766,6 +1833,16 @@ class SyncMemorySession:
 
     def source_revisions(self, memory_ids: Sequence[str]) -> dict[str, SourceRevision]:
         return self._run(lambda: self._session.source_revisions(memory_ids))
+
+    def observe_memory_inputs(
+        self,
+        memory_ids: Sequence[str],
+        *,
+        max_depth: int = DEFAULT_MAX_LINEAGE_DEPTH,
+    ) -> MemoryInputObservations:
+        return self._run(
+            lambda: self._session.observe_memory_inputs(memory_ids, max_depth=max_depth)
+        )
 
     def forget(
         self,

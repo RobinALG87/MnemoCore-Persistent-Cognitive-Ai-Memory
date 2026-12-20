@@ -43,9 +43,11 @@ from .models import (
     RecallResult,
     SourceRevision,
 )
+from .observation import MemoryInputObservations
 from .provenance import DownstreamBlastRadius, SourceTrust
 from .sqlite_codecs import _row_to_lifecycle_record
 from .sqlite_explain import _explain
+from .sqlite_observation import _observe_memory_inputs_sqlite
 from .sqlite_provenance import (
     _quarantine,
     _remember_derived_sqlite,
@@ -463,6 +465,17 @@ class SQLiteMemoryStore:
     ) -> dict[str, SourceRevision]:
         return await self._run(
             _source_revisions_sqlite, scope, memory_ids, max_depth=max_depth
+        )
+
+    async def observe_memory_inputs(
+        self,
+        scope: MemoryScope,
+        memory_ids: Sequence[str],
+        *,
+        max_depth: int = DEFAULT_MAX_LINEAGE_DEPTH,
+    ) -> MemoryInputObservations:
+        return await self._run(
+            _observe_memory_inputs_sqlite, scope, memory_ids, max_depth=max_depth
         )
 
     async def revalidate(

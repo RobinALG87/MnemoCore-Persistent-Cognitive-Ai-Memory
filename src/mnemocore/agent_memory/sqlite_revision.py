@@ -20,7 +20,7 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
 from typing import Any
@@ -235,6 +235,8 @@ class _Lineage:
     ancestors: frozenset[str]
     # Ancestors at ``max_depth`` that still have unexplored parents.
     truncated_at: frozenset[str]
+    # Shortest derivation distance (1 = direct parent) of every ancestor.
+    depths: Mapping[str, int] = field(default_factory=dict)
 
 
 def _walk_lineages(
@@ -245,7 +247,8 @@ def _walk_lineages(
     present = [root for root in roots if graph.status[root] is not None]
     visited = {root: {root} for root in present}
     frontier = {root: {root} for root in present}
-    for _ in range(max_depth):
+    depths: dict[str, dict[str, int]] = {root: {} for root in present}
+    for level in range(1, max_depth + 1):
         frontier = {
             root: {parent for node in frontier[root] for parent in graph.parents[node]}
             - visited[root]
@@ -255,6 +258,7 @@ def _walk_lineages(
             break
         for root in present:
             visited[root] |= frontier[root]
+            depths[root].update(dict.fromkeys(frontier[root], level))
         graph.load(chain.from_iterable(frontier.values()))
     return {
         root: _Lineage(
@@ -264,6 +268,7 @@ def _walk_lineages(
                 for node in frontier[root]
                 if any(parent not in visited[root] for parent in graph.parents[node])
             ),
+            depths=depths[root],
         )
         for root in present
     }
@@ -367,7 +372,20 @@ def _compute_source_revisions(
         sorted(set().union(*(lineages[memory_id].ancestors for memory_id in derived)))
     )
     revalidations = _live_revalidations(connection, scope_key, derived)
+    return _source_revision_verdicts(graph, lineages, heads, revalidations)
 
+
+def _source_revision_verdicts(
+    graph: _LineageGraph,
+    lineages: Mapping[str, _Lineage],
+    heads: Mapping[str, str | None],
+    revalidations: Mapping[str, Mapping[str, str | None]],
+) -> dict[str, SourceRevision]:
+    """Native verdicts from already-resolved lineage, heads and revalidations.
+
+    Shared by :func:`_compute_source_revisions` and the batch observation so
+    both read exactly the same verdict from one snapshot.
+    """
     verdicts: dict[str, SourceRevision] = {}
     for memory_id, lineage in lineages.items():
         if not lineage.ancestors:
