@@ -7,8 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.2.0] - 2026-12-20
+
 ### Added
 
+- **JSONL memory export (`mnemocore-v3 export --format jsonl`)**: deterministic newline-delimited UTF-8 export of scoped memories with secret scanning and owner-only file permissions (#74).
 - `ContextPack.source_revisions_checked` and `CacheStableContextResult.source_revisions_checked` (the latter is also included in `CacheStableContextResult.to_dict()`, so in the `memory_compile_cache_context` MCP result and `mnemocore-v3 compile-context --json`). It is `True` only when source-revision verdicts were supplied by the store. A custom store or facade without `source_revisions` still compiles context, but now reports `False` instead of looking checked and clean: an item's `source_revised_since_derivation=False` then means "not checked", not "no source revised". `compile_context_pack(..., source_revisions=None)` and `compile_cache_stable_context(..., source_revisions=None)` report `False`; any mapping, even an empty one, reports `True`.
 - **First-class bitemporal relations API (`sqlite_relations.py`, `MemoryRelation`)**: idempotent `add_relation()`, `invalidate_relation()`, atomic `supersede_relation()` at shared half-open `[valid_from, valid_to)` boundary, and paginated `relation_timeline()` exposed across Python (`AgentMemory`, `SyncAgentMemory`), CLI (`mnemocore-v3 relation add|invalidate|supersede|timeline`), and MCP (`memory_relation_timeline` read-only; `memory_relation_add`/`invalidate`/`supersede` behind `--allow-write`), preserving exact scope, append-only audit hash chain, and physical GDPR erasure (`tests/agent_memory/test_bitemporal_relations.py`).
 - **Source-state & traceable ingestion adapter (`mnemocore.integrations.ingestion.SourceStateIngestor`)**: content SHA-256 identity, pinned `parser_version`/`chunker_version`, exact character `SourceSpan`s, sequential `next_chunk` relations, completeness markers, interrupted-import detection & safe idempotent replay, and bounded `neighbor_context(max_chars=...)` keeping main SQLite as single source of truth (`tests/integrations/test_source_state_ingestion.py`).
