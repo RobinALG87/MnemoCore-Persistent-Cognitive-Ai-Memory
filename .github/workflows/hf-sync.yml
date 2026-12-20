@@ -338,7 +338,7 @@ jobs:
           ## Splits
           - **`queries` (`test`, {len(queries)} rows):** Labeled queries with `expected_keys` and `forbidden_keys`.
           - **`corpus` (`train`, {len(corpus_rows)} rows):** Seed facts, bitemporal supersession pairs, and cross-tenant decoys.
-          - **`source_revision` (`test`, {len(source_revision_cases)} rows):** Engine-agnostic derived-memory staleness scenarios (ABA supersession at depth 1 and 2 with ancestors outside the token budget, unrelated-service and port-swap controls, per-note revalidation, quarantined ancestor). Each row is an ordered list of operations with expected per-note `stale` verdicts.
+          - **`source_revision` (`test`, {len(source_revision_cases)} rows, 26 probes):** Engine-agnostic derived-memory staleness scenarios (ABA supersession at depth 1 and 2 with ancestors outside the token budget, unrelated-service and port-swap controls, per-note revalidation, `post_review_move_7070` post-revalidation move back to stale, `repeat_consistency_control`, and quarantined ancestor). Benchmarks MnemoCore (`100.0%`) against a `latest_row_only` baseline (`53.8%`) with an explicit `Can't tell` scoring rule (`cant_tell_scoring_rule` included in every row). Each row is an ordered list of operations with expected per-note `stale` verdicts.
 
           ## Source & Links
           - **MnemoCore Repo:** [RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory](https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory)
