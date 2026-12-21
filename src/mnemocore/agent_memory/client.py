@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import builtins
+import inspect
 import threading
 from collections.abc import Callable, Coroutine, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional, TypeVar
+from typing import TYPE_CHECKING, Any, Optional, TypeGuard, TypeVar
 from uuid import uuid4
 
 from .blocks import MemoryBlock
@@ -41,7 +42,7 @@ from .provenance import (
     SourceTrust,
 )
 from .sqlite_relations import MemoryRelation
-from .sqlite_revision import DEFAULT_MAX_LINEAGE_DEPTH
+from .sqlite_revision import DEFAULT_MAX_LINEAGE_DEPTH, _validate_max_depth
 from .sqlite_store import SQLiteMemoryStore
 from .store import MemoryStore, MemoryWrite
 from .utility import OutcomeSource, PrunePolicy, UtilityStats
@@ -156,6 +157,98 @@ def _materialize_writes(
     return materialized
 
 
+def _accepts_kwarg(fn: Any, name: str) -> bool:
+    """Whether *fn* accepts keyword argument *name* (or ``**kwargs``)."""
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(
+        param.kind is inspect.Parameter.VAR_KEYWORD
+        or (
+            param.name == name
+            and param.kind
+            in (
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY,
+            )
+        )
+        for param in params
+    )
+
+
+async def _call_source_revisions(
+    store: MemoryStore,
+    scope: MemoryScope,
+    memory_ids: Sequence[str],
+    max_depth: int,
+) -> dict[str, SourceRevision]:
+    depth = _validate_max_depth(max_depth)
+    fn: Any = store.source_revisions
+    if _accepts_kwarg(fn, "max_depth"):
+        result: dict[str, SourceRevision] = await fn(scope, memory_ids, max_depth=depth)
+        return result
+    if depth == DEFAULT_MAX_LINEAGE_DEPTH:
+        result = await fn(scope, memory_ids)
+        return result
+    raise StorageError(
+        "This memory store does not support max_depth on source_revisions()"
+    )
+
+
+async def _call_revalidate(
+    store: MemoryStore,
+    scope: MemoryScope,
+    memory_id: str,
+    reason: str,
+    actor: str,
+    max_depth: int,
+) -> SourceRevision:
+    depth = _validate_max_depth(max_depth)
+    fn: Any = store.revalidate
+    if _accepts_kwarg(fn, "max_depth"):
+        result: SourceRevision = await fn(
+            scope, memory_id, reason=reason, actor=actor, max_depth=depth
+        )
+        return result
+    if depth == DEFAULT_MAX_LINEAGE_DEPTH:
+        result = await fn(scope, memory_id, reason=reason, actor=actor)
+        return result
+    raise StorageError("This memory store does not support max_depth on revalidate()")
+
+
+# The native read methods that ``compile_context_snapshot()`` re-implements
+# inside one SQLite snapshot, captured at import time so a later override or
+# patch is detected.
+_NATIVE_SNAPSHOT_READS: tuple[tuple[str, Any], ...] = (
+    ("recall", SQLiteMemoryStore.recall),
+    ("source_revisions", SQLiteMemoryStore.source_revisions),
+)
+
+
+def _uses_native_snapshot_reads(store: MemoryStore) -> TypeGuard[SQLiteMemoryStore]:
+    """Whether ``compile_context()`` may read through the single-snapshot path.
+
+    The snapshot path does not call ``store.recall()`` or
+    ``store.source_revisions()``. It is taken only for a
+    :class:`SQLiteMemoryStore` whose two methods are the native ones, so a
+    subclass, instance attribute or patch that overrides either of them is
+    still honored through the per-call path instead of being bypassed.
+    """
+    if not isinstance(store, SQLiteMemoryStore):
+        return False
+    if not callable(getattr(store, "compile_context_snapshot", None)):
+        return False
+    for name, native in _NATIVE_SNAPSHOT_READS:
+        bound = getattr(store, name, None)
+        if (
+            getattr(bound, "__self__", None) is not store
+            or getattr(bound, "__func__", None) is not native
+        ):
+            return False
+    return True
+
+
 async def _compile_context(
     store: MemoryStore,
     scope: MemoryScope,
@@ -166,10 +259,24 @@ async def _compile_context(
 ) -> ContextPack:
     """Recall every context level and pack it with source-revision verdicts.
 
-    A custom store without ``source_revisions`` compiles without verdicts and
-    the pack reports ``source_revisions_checked=False`` (see
+    For a :class:`SQLiteMemoryStore` with native ``recall`` and
+    ``source_revisions``, all five recall levels and their verdicts are read
+    inside one SQLite read snapshot. Any other store, including a subclass
+    that overrides either method, is read through those methods. A custom
+    store without ``source_revisions`` compiles without verdicts and the pack
+    reports ``source_revisions_checked=False`` (see
     :func:`_recall_source_revisions`).
     """
+    if _uses_native_snapshot_reads(store):
+        results_by_level, revisions = await store.compile_context_snapshot(
+            scope, query, include_ancestors=include_ancestors
+        )
+        return compile_context_pack(
+            query,
+            token_budget=token_budget,
+            results_by_level=results_by_level,
+            source_revisions=revisions,
+        )
     results_by_level = {}
     for level, kinds in CONTEXT_LEVELS:
         results_by_level[level] = await store.recall(
@@ -516,14 +623,19 @@ class AgentMemory:
         return await self._store.trace_downstream(self._scope, memory_id)
 
     async def source_revisions(
-        self, memory_ids: Sequence[str]
+        self,
+        memory_ids: Sequence[str],
+        *,
+        max_depth: int = DEFAULT_MAX_LINEAGE_DEPTH,
     ) -> dict[str, SourceRevision]:
         """Return whether each memory's transitive sources were revised since it was derived.
 
         Read-only. Ids that do not exist in this exact scope are omitted.
         """
         self._ensure_open()
-        return await self._store.source_revisions(self._scope, memory_ids)
+        return await _call_source_revisions(
+            self._store, self._scope, memory_ids, max_depth
+        )
 
     async def observe_memory_inputs(
         self,
@@ -551,6 +663,7 @@ class AgentMemory:
         *,
         reason: str = "",
         actor: str = "",
+        max_depth: int = DEFAULT_MAX_LINEAGE_DEPTH,
     ) -> SourceRevision:
         """Record that an active derived memory still holds for its current sources.
 
@@ -559,8 +672,8 @@ class AgentMemory:
         is journaled, never its text.
         """
         self._ensure_open()
-        return await self._store.revalidate(
-            self._scope, memory_id, reason=reason, actor=actor
+        return await _call_revalidate(
+            self._store, self._scope, memory_id, reason, actor, max_depth
         )
 
     async def rebuild(self) -> int:
@@ -1144,8 +1257,15 @@ class SyncAgentMemory:
     def trace_downstream(self, memory_id: str) -> DownstreamBlastRadius:
         return self._run(lambda: self._client.trace_downstream(memory_id))
 
-    def source_revisions(self, memory_ids: Sequence[str]) -> dict[str, SourceRevision]:
-        return self._run(lambda: self._client.source_revisions(memory_ids))
+    def source_revisions(
+        self,
+        memory_ids: Sequence[str],
+        *,
+        max_depth: int = DEFAULT_MAX_LINEAGE_DEPTH,
+    ) -> dict[str, SourceRevision]:
+        return self._run(
+            lambda: self._client.source_revisions(memory_ids, max_depth=max_depth)
+        )
 
     def observe_memory_inputs(
         self,
@@ -1163,9 +1283,12 @@ class SyncAgentMemory:
         *,
         reason: str = "",
         actor: str = "",
+        max_depth: int = DEFAULT_MAX_LINEAGE_DEPTH,
     ) -> SourceRevision:
         return self._run(
-            lambda: self._client.revalidate(memory_id, reason=reason, actor=actor)
+            lambda: self._client.revalidate(
+                memory_id, reason=reason, actor=actor, max_depth=max_depth
+            )
         )
 
     def rebuild(self) -> int:
@@ -1625,11 +1748,16 @@ class MemorySession:
         return await self._store.history(self._scope, memory_id)
 
     async def source_revisions(
-        self, memory_ids: Sequence[str]
+        self,
+        memory_ids: Sequence[str],
+        *,
+        max_depth: int = DEFAULT_MAX_LINEAGE_DEPTH,
     ) -> dict[str, SourceRevision]:
         """Return source-revision verdicts for memories in the session scope."""
         self._ensure_open()
-        return await self._store.source_revisions(self._scope, memory_ids)
+        return await _call_source_revisions(
+            self._store, self._scope, memory_ids, max_depth
+        )
 
     async def observe_memory_inputs(
         self,
@@ -1831,8 +1959,15 @@ class SyncMemorySession:
     def history(self, memory_id: str) -> builtins.list[MemoryHistoryEntry]:
         return self._run(lambda: self._session.history(memory_id))
 
-    def source_revisions(self, memory_ids: Sequence[str]) -> dict[str, SourceRevision]:
-        return self._run(lambda: self._session.source_revisions(memory_ids))
+    def source_revisions(
+        self,
+        memory_ids: Sequence[str],
+        *,
+        max_depth: int = DEFAULT_MAX_LINEAGE_DEPTH,
+    ) -> dict[str, SourceRevision]:
+        return self._run(
+            lambda: self._session.source_revisions(memory_ids, max_depth=max_depth)
+        )
 
     def observe_memory_inputs(
         self,

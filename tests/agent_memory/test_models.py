@@ -558,6 +558,7 @@ def test_memory_receipt_normalizes_and_detaches_collections():
         "revalidated",
         "unavailable_source_ids",
         "source_revision_checked",
+        "eligibility_changed_since_review",
     ]
     assert receipt.evidence_event_ids == ("event-1",)
     assert receipt.evidence_memory_ids == ("source-1",)

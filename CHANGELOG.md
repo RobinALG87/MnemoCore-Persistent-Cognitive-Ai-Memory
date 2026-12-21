@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.4.0] - 2026-12-21
+
+### Added
+
+- Read-only `mnemocore-v3 observe-inputs <id>... [--max-depth N] [--json]` CLI command and read-only `memory_observe_inputs` stdio MCP tool (blocked in `--memory-review assisted` mode), exposing `observe_memory_inputs()` with exact-scope isolation, `MAX_OBSERVATION_IDS` (1,000) validation, opaque unavailable results and missing-DB refusal on CLI.
+- `eligibility_changed_since_review` and read-only `review_current` property on `SourceRevision`, `MemoryReceipt` and `ContextItem` (forcing `source_revision_checked=True` on `MemoryReceipt`), closing the `Review -> quarantine -> restore` blind spot outside `observe_memory_inputs()` while keeping native `SourceRevision.revalidated=True` unchanged.
+- `REVIEW_STALE_MARKER` (`"[REVIEW PREDATES ELIGIBILITY CHANGE]"`) and `REVIEW_STALE_PLACEHOLDER` (`"[ESCAPED_REVIEW_STALE_MARKER]"`) in `mnemocore.agent_memory.context` (not re-exported at top level, keeping `len(mnemocore.__all__) == 120`), integrated into `source_revision_marker()`, `render_context_item()`, `neutralize_source_revised_marker()`, `compile_cache_stable_context()` (new `review_stale_ids` field, also in `to_dict()`, invalidating the prefix when in the observation log), CLI `recall` / `revalidate`, and MCP `memory_search` / `memory_get` / `memory_revalidate` / `memory_compile_cache_context`.
+- Additive `mnemocore.memory-input-observation/1` fields: allowlisted `prior_quarantine_reason` (from `audit_journal` only, never free text, no legacy fallback) on `SourceObservation` and `MemoryInputObservation`, plus `unreviewed_ancestor_ids` and reason code `ANCESTOR_NOT_CURRENT` for active stale intermediate derived ancestors (such as `handoff` in `fact -> handoff -> checklist`).
+- `max_depth` keyword parity (1 to 256, default 16) on `AgentMemory` / `SyncAgentMemory` `source_revisions()` and `revalidate()`, `MemorySession` / `SyncMemorySession` `source_revisions()`, CLI `recall` / `compile-context` / `revalidate`, and MCP `memory_search` / `memory_get` / `memory_compile_cache_context` / `memory_revalidate`. Custom stores without `max_depth` continue to work at default 16 and raise `StorageError` on non-default values.
+
+### Fixed
+
+- `_quarantine_reasons()` in `sqlite_observation.py` orders quarantine reasons by `audit_journal.seq` via the recorded `event_id` rather than `(occurred_at, id)` (legacy fallback kept only for currently quarantined rows without a journal entry).
+- Present-time `explain()` and `SQLiteMemoryStore`-backed `compile_context()` each execute in a single SQLite read snapshot (`BEGIN..ROLLBACK`); `explain()` raises `StorageError` if its verdict is unexpectedly missing. A store that overrides `recall()` or `source_revisions()` (a subclass, an instance attribute or a patch) is still read through those methods, so the snapshot path never bypasses an override.
+
+### Docs
+
+- Updated `docs/MEMORY_INPUT_OBSERVATION.md` with the strict-policy opening example, the HF forum #194015 side-by-side comparison table (`Quarantine -> restore -> review` vs `Review -> quarantine -> restore`), updated JSON example, intermediate-ancestor and quarantine-reason notes, single-snapshot scope and CLI/MCP exposure.
+- Updated `docs/CLI.md`, `docs/API.md` and `docs/FEATURES.md` to match the additive fields, markers, `max_depth` parity and `observe-inputs` / `memory_observe_inputs` surfaces (no `SCHEMA_VERSION` change; it stays `3`).
+
 ## [7.3.0] - 2026-12-20
 
 ### Added

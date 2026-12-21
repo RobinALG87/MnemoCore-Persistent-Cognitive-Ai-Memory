@@ -86,6 +86,7 @@ class _JournalView:
     mint_seq: dict[str, int] = field(default_factory=dict)
     eligibility: dict[str, list[int]] = field(default_factory=dict)
     review: dict[str, tuple[int, str]] = field(default_factory=dict)
+    quarantine_event_id: dict[str, str] = field(default_factory=dict)
 
     def generation(self, memory_id: Optional[str]) -> Optional[int]:
         """Eligibility events since mint; ``None`` when the mint is not journaled."""
@@ -138,6 +139,7 @@ def _read_journal(
                 view.mint_seq.pop(erased_id, None)
                 view.eligibility.pop(erased_id, None)
                 view.review.pop(erased_id, None)
+                view.quarantine_event_id.pop(erased_id, None)
             continue
         if memory_id is None or str(memory_id) not in wanted:
             continue
@@ -146,17 +148,74 @@ def _read_journal(
             view.mint_seq.setdefault(memory_id, int(seq))
         elif event_type in _ELIGIBILITY_EVENTS:
             view.eligibility.setdefault(memory_id, []).append(int(seq))
+            if event_type == MemoryEventType.QUARANTINED.value:
+                try:
+                    payload = json.loads(payload_json)
+                except (TypeError, ValueError):
+                    payload = None
+                event_id = (
+                    payload.get("event_id") if isinstance(payload, dict) else None
+                )
+                if isinstance(event_id, str) and event_id:
+                    view.quarantine_event_id[memory_id] = event_id
         else:
             view.review[memory_id] = (int(seq), str(entry_id))
     return view
 
 
+def _quarantine_code_from_payload(payload_json: Any) -> str:
+    try:
+        payload = json.loads(payload_json)
+    except (TypeError, ValueError):
+        payload = None
+    reason = payload.get("reason") if isinstance(payload, dict) else None
+    return quarantine_reason_code(reason)
+
+
 def _quarantine_reasons(
-    connection: sqlite3.Connection, scope_key: str, memory_ids: Iterable[str]
+    connection: sqlite3.Connection,
+    scope_key: str,
+    memory_ids: Iterable[str],
+    journal: Optional[_JournalView] = None,
+    *,
+    fallback_ids: Iterable[str] = (),
 ) -> dict[str, str]:
-    """Latest quarantine reason code per id (allowlisted, never free text)."""
+    """Latest quarantine reason code per id (allowlisted, never free text).
+
+    Uses ``audit_journal.seq`` (via the recorded ``event_id``) when available so
+    tie-breaking never depends on ``memory_events.occurred_at``. Falls back to
+    ``(occurred_at, id)`` ordering only for ids in *fallback_ids* (currently
+    quarantined rows written without a matching journal entry).
+    """
+    wanted = sorted(set(memory_ids))
     reasons: dict[str, str] = {}
-    for chunk in iter_chunks(sorted(set(memory_ids))):
+    journal_event_by_id: dict[str, str] = {}
+    if journal is not None:
+        for memory_id in wanted:
+            event_id = journal.quarantine_event_id.get(memory_id)
+            if event_id is not None:
+                journal_event_by_id[memory_id] = event_id
+    if journal_event_by_id:
+        event_to_memory = {
+            event_id: memory_id for memory_id, event_id in journal_event_by_id.items()
+        }
+        for chunk in iter_chunks(sorted(event_to_memory)):
+            for event_id, memory_id, payload_json in connection.execute(
+                f"""
+                SELECT id, memory_id, payload_json FROM memory_events
+                WHERE scope_key = ? AND event_type = ?
+                  AND id IN ({_placeholders(chunk)})
+                """,
+                (scope_key, MemoryEventType.QUARANTINED.value, *chunk),
+            ):
+                target_id = event_to_memory.get(str(event_id))
+                if target_id is not None and str(memory_id) == target_id:
+                    reasons[target_id] = _quarantine_code_from_payload(payload_json)
+    legacy_ids = sorted(
+        (set(wanted) if journal is None else set(fallback_ids))
+        - set(journal_event_by_id)
+    )
+    for chunk in iter_chunks(legacy_ids):
         for memory_id, payload_json in connection.execute(
             f"""
             SELECT memory_id, payload_json FROM memory_events
@@ -166,12 +225,7 @@ def _quarantine_reasons(
             """,
             (scope_key, MemoryEventType.QUARANTINED.value, *chunk),
         ):
-            try:
-                payload = json.loads(payload_json)
-            except (TypeError, ValueError):
-                payload = None
-            reason = payload.get("reason") if isinstance(payload, dict) else None
-            reasons[str(memory_id)] = quarantine_reason_code(reason)
+            reasons[str(memory_id)] = _quarantine_code_from_payload(payload_json)
     return reasons
 
 
@@ -212,6 +266,98 @@ def _has_cycle(graph: _LineageGraph, root: str, lineage: _Lineage) -> bool:
     return False
 
 
+def _ancestor_needs_review(
+    ancestor: str,
+    graph: _LineageGraph,
+    parent_lineage: _Lineage,
+    heads: Mapping[str, Optional[str]],
+    revalidations: Mapping[str, Mapping[str, str | None]],
+    journal: _JournalView,
+) -> bool:
+    """Whether an active derived ancestor is stale without a strict current review."""
+    anc_review = journal.review.get(ancestor)
+    visited = {ancestor}
+    depths: dict[str, int] = {}
+    truncated: set[str] = set()
+    frontier = {ancestor}
+    level = 0
+    while frontier:
+        level += 1
+        next_frontier: set[str] = set()
+        for node in frontier:
+            if node in parent_lineage.truncated_at or node not in graph.parents:
+                truncated.add(node)
+                continue
+            for parent in graph.parents[node]:
+                if parent not in visited:
+                    visited.add(parent)
+                    depths[parent] = level
+                    if parent not in graph.parents:
+                        truncated.add(parent)
+                    else:
+                        next_frontier.add(parent)
+        frontier = next_frontier
+    anc_ancestors = sorted(visited - {ancestor})
+    # Higher-severity source issues are reported via SOURCE_QUARANTINED /
+    # SOURCE_REVOKED / SOURCE_CONFLICTED on the subject itself.
+    for source_id in anc_ancestors:
+        head = heads.get(source_id)
+        if graph.status.get(source_id) in (
+            _QUARANTINED,
+            _FORGOTTEN,
+            _CONTRADICTED,
+        ) or (
+            head is not None
+            and graph.status.get(head) in (_QUARANTINED, _FORGOTTEN, _CONTRADICTED)
+        ):
+            return False
+    anc_touched = {ancestor, *anc_ancestors, *(heads.get(s) for s in anc_ancestors)}
+    anc_changed_since_review = anc_review is not None and journal.changed_after(
+        anc_touched, anc_review[0]
+    )
+    if anc_changed_since_review:
+        return True
+    anc_lineage = _Lineage(
+        ancestors=frozenset(anc_ancestors),
+        truncated_at=frozenset(truncated),
+        depths=depths,
+    )
+    anc_cycle = _has_cycle(graph, ancestor, anc_lineage)
+    anc_complete = (
+        not truncated
+        and not anc_cycle
+        and all(
+            (head := heads.get(s)) is not None
+            and graph.status.get(head) in _CONCLUSIVE_HEAD_STATUSES
+            for s in anc_ancestors
+        )
+    )
+    if not anc_complete:
+        return False
+    anc_verdict = _source_revision_verdicts(
+        graph, {ancestor: anc_lineage}, heads, revalidations
+    )[ancestor]
+    anc_review_current = (
+        anc_verdict.revalidated
+        and anc_review is not None
+        and not anc_changed_since_review
+    )
+    if anc_review_current:
+        return False
+    anc_changed = any(
+        (head := heads.get(s)) is not None and head != s for s in anc_ancestors
+    )
+    anc_mint = journal.mint_seq.get(ancestor)
+    anc_elig_changed = anc_mint is not None and any(
+        journal.changed_after({s, heads.get(s)}, anc_mint)
+        for s in anc_ancestors
+        if graph.status.get(s) is not None
+    )
+    return bool(
+        anc_changed or anc_elig_changed or anc_verdict.source_revised_since_derivation
+    )
+
+
 def _observe_one(
     memory_id: str,
     graph: _LineageGraph,
@@ -220,6 +366,7 @@ def _observe_one(
     verdict: SourceRevision,
     journal: _JournalView,
     reasons: Mapping[str, str],
+    revalidations: Mapping[str, Mapping[str, str | None]] | None = None,
 ) -> MemoryInputObservation:
     record_status = graph.status[memory_id]
     ancestors = sorted(lineage.ancestors)
@@ -257,6 +404,15 @@ def _observe_one(
                     else None
                 ),
                 checked=checked,
+                prior_quarantine_reason=(
+                    reasons.get(head)
+                    if (
+                        head is not None
+                        and head_status != _QUARANTINED
+                        and head in journal.quarantine_event_id
+                    )
+                    else None
+                ),
             )
         )
 
@@ -361,12 +517,52 @@ def _observe_one(
     ):
         codes.add("SOURCE_ELIGIBILITY_CHANGED")
 
+    unreviewed_ancestors = tuple(
+        ancestor
+        for ancestor in ancestors
+        if graph.status.get(ancestor) == _ACTIVE
+        and graph.parents.get(ancestor)
+        and _ancestor_needs_review(
+            ancestor,
+            graph,
+            lineage,
+            heads,
+            revalidations or {},
+            journal,
+        )
+    )
+    if (
+        unreviewed_ancestors
+        and record_status == _ACTIVE
+        and not quarantined
+        and not revoked
+        and not conflicted
+    ):
+        codes.add("ANCESTOR_NOT_CURRENT")
+
     if record_status == _QUARANTINED:
         quarantine_reason: Optional[str] = reasons.get(memory_id, "unspecified")
     elif quarantined:
         quarantine_reason = sources[ancestors.index(quarantined[0])].quarantine_reason
     else:
         quarantine_reason = None
+
+    prior_quarantine_reason: Optional[str] = None
+    if (
+        record_status == _ACTIVE
+        and memory_id in journal.quarantine_event_id
+        and memory_id in reasons
+    ):
+        prior_quarantine_reason = reasons[memory_id]
+    else:
+        for entry in sources:
+            if (
+                entry.current_revision_status == _ACTIVE
+                and entry.eligibility_changed_since_derivation is True
+                and entry.prior_quarantine_reason is not None
+            ):
+                prior_quarantine_reason = entry.prior_quarantine_reason
+                break
 
     enumerated = required_count is not None and not cycle
     return MemoryInputObservation(
@@ -425,6 +621,8 @@ def _observe_one(
         ),
         reason_codes=tuple(codes),
         sources=tuple(sources),
+        prior_quarantine_reason=prior_quarantine_reason,
+        unreviewed_ancestor_ids=unreviewed_ancestors,
     )
 
 
@@ -439,15 +637,49 @@ def _observe_in_snapshot(
     ancestors = set().union(*(lineage.ancestors for lineage in lineages.values()))
     heads = graph.heads(sorted(ancestors | set(lineages)))
     derived = [memory_id for memory_id, lin in lineages.items() if lin.ancestors]
-    verdicts = _source_revision_verdicts(
-        graph, lineages, heads, _live_revalidations(connection, scope_key, derived)
+    derived_ancestors = [
+        ancestor
+        for ancestor in sorted(ancestors)
+        if graph.status.get(ancestor) == _ACTIVE and graph.parents.get(ancestor)
+    ]
+    revalidations = _live_revalidations(
+        connection, scope_key, sorted(set(derived) | set(derived_ancestors))
     )
     relevant = set(lineages) | ancestors | {h for h in heads.values() if h}
     journal = _read_journal(connection, scope_key, relevant)
+    changed_after_review = {
+        memory_id: (
+            (review := journal.review.get(memory_id)) is not None
+            and journal.changed_after(
+                {
+                    memory_id,
+                    *lineages[memory_id].ancestors,
+                    *(
+                        head
+                        for ancestor in lineages[memory_id].ancestors
+                        if (head := heads.get(ancestor)) is not None
+                    ),
+                },
+                review[0],
+            )
+        )
+        for memory_id in derived
+    }
+    verdicts = _source_revision_verdicts(
+        graph,
+        lineages,
+        heads,
+        revalidations,
+        eligibility_changed_after_review=changed_after_review,
+    )
+    quarantined_ids = {m for m in relevant if graph.status.get(m) == _QUARANTINED}
+    reason_target_ids = quarantined_ids | (relevant & set(journal.quarantine_event_id))
     reasons = _quarantine_reasons(
         connection,
         scope_key,
-        (m for m in relevant if graph.status.get(m) == _QUARANTINED),
+        reason_target_ids,
+        journal,
+        fallback_ids=quarantined_ids,
     )
     observations = tuple(
         (
@@ -459,6 +691,7 @@ def _observe_in_snapshot(
                 verdicts[memory_id],
                 journal,
                 reasons,
+                revalidations,
             )
             if memory_id in lineages
             else MemoryInputObservation.unavailable(memory_id)

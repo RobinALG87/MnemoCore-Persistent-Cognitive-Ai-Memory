@@ -37,6 +37,11 @@ from mnemocore.agent_memory import (
     compile_cache_stable_context,
 )
 from mnemocore.agent_memory.models import MAX_IDENTIFIER_LENGTH, SourceRevision
+from mnemocore.agent_memory.sqlite_observation import MAX_OBSERVATION_IDS
+from mnemocore.agent_memory.sqlite_revision import (
+    DEFAULT_MAX_LINEAGE_DEPTH,
+    MAX_LINEAGE_DEPTH,
+)
 
 if TYPE_CHECKING:
     from mnemocore.hybrid import HybridMemoryRuntime, HybridRecallResult
@@ -91,6 +96,8 @@ def _verdict_fields(revision: SourceRevision) -> dict[str, Any]:
         "stale_source_ids": list(revision.stale_source_ids),
         "revalidated": revision.revalidated,
         "unavailable_source_ids": list(revision.unavailable_source_ids),
+        "eligibility_changed_since_review": revision.eligibility_changed_since_review,
+        "review_current": revision.review_current,
     }
 
 
@@ -205,6 +212,31 @@ def serialize_utility_stats(stats: UtilityStats) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Validation
 # ---------------------------------------------------------------------------
+
+
+def validate_max_lineage_depth(value: Any, label: str = "max_depth") -> int:
+    """Validate a derivation lineage depth in ``1..MAX_LINEAGE_DEPTH``."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not 1 <= value <= MAX_LINEAGE_DEPTH
+    ):
+        raise ValueError(
+            f"{label} must be an integer between 1 and {MAX_LINEAGE_DEPTH}"
+        )
+    return value
+
+
+def validate_observation_ids(memory_ids: Any, label: str = "memory_ids") -> list[str]:
+    """Validate and deduplicate a bounded sequence of memory IDs."""
+    if isinstance(memory_ids, (str, bytes)) or not isinstance(memory_ids, Sequence):
+        raise ValueError(f"{label} must be a sequence of memory IDs")
+    if any(not isinstance(item, str) or not item.strip() for item in memory_ids):
+        raise ValueError(f"{label} must contain only non-blank strings")
+    unique_ids = list(dict.fromkeys(item.strip() for item in memory_ids))
+    if len(unique_ids) > MAX_OBSERVATION_IDS:
+        raise ValueError(f"{label} accepts at most {MAX_OBSERVATION_IDS} distinct ids")
+    return unique_ids
 
 
 def validate_identifier_text(value: Any, label: str) -> str:
@@ -343,18 +375,25 @@ def source_revisions_available(memory: AgentMemory) -> bool:
 
 
 async def fetch_source_revisions(
-    memory: AgentMemory, memory_ids: Sequence[str]
+    memory: AgentMemory,
+    memory_ids: Sequence[str],
+    *,
+    max_depth: int = DEFAULT_MAX_LINEAGE_DEPTH,
 ) -> Mapping[str, SourceRevision]:
     """Read source revision verdicts for *memory_ids* in one read-only call.
 
     Ids are deduplicated in order.  A legacy duck-typed memory facade without
     ``source_revisions`` yields no verdicts; storage errors propagate.
     """
+    depth = validate_max_lineage_depth(max_depth, "max_depth")
     unique_ids = list(dict.fromkeys(memory_ids))
     read_verdicts = getattr(memory, "source_revisions", None)
     if not unique_ids or not callable(read_verdicts):
         return {}
-    revisions: Mapping[str, SourceRevision] = await read_verdicts(unique_ids)
+    if depth == DEFAULT_MAX_LINEAGE_DEPTH:
+        revisions: Mapping[str, SourceRevision] = await read_verdicts(unique_ids)
+    else:
+        revisions = await read_verdicts(unique_ids, max_depth=depth)
     return revisions
 
 
@@ -367,6 +406,7 @@ async def compile_context(
     limit: int = 10,
     model_id: str | None = None,
     runtime: HybridMemoryRuntime | None = None,
+    max_depth: int = DEFAULT_MAX_LINEAGE_DEPTH,
 ) -> CacheStableContextResult:
     """Compile the prompt-cache-stable context exactly as the MCP tool does.
 
@@ -378,6 +418,7 @@ async def compile_context(
     legacy facade or store without ``source_revisions`` yields a result with
     ``source_revisions_checked=False`` instead of failing.
     """
+    depth = validate_max_lineage_depth(max_depth, "max_depth")
     if runtime is not None:
         cached_active = await runtime.active_records_snapshot()
         if len(cached_active) < runtime._candidate_budget:
@@ -424,6 +465,7 @@ async def compile_context(
                 *(record.id for record in active_records),
                 *(hit.memory.id for hit in dynamic_hits),
             ],
+            max_depth=depth,
         )
     return compile_cache_stable_context(
         active_records,
@@ -473,9 +515,16 @@ def collect_stats_sync(memory: SyncAgentMemory, scope: MemoryScope) -> dict[str,
 
 
 def fetch_source_revisions_sync(
-    memory: SyncAgentMemory, memory_ids: Sequence[str]
+    memory: SyncAgentMemory,
+    memory_ids: Sequence[str],
+    *,
+    max_depth: int = DEFAULT_MAX_LINEAGE_DEPTH,
 ) -> Mapping[str, SourceRevision]:
-    return run_sync(memory, lambda client: fetch_source_revisions(client, memory_ids))
+    depth = validate_max_lineage_depth(max_depth, "max_depth")
+    return run_sync(
+        memory,
+        lambda client: fetch_source_revisions(client, memory_ids, max_depth=depth),
+    )
 
 
 def export_jsonl_records_sync(

@@ -17,7 +17,16 @@ async with await AgentMemory.open("memory.db", scope=scope) as memory:
     )
     batch = await memory.observe_memory_inputs([note.id])
     observation = batch[note.id]
-    if observation.status not in {"current", "revalidated"}:
+    # Strict policy: require current origin, a review after the latest
+    # eligibility change, and no stale derived ancestors. Callers that accept
+    # unreviewed fresh derivations can omit `observation.review_current`.
+    strict_ok = (
+        observation.status in {"current", "revalidated"}
+        and observation.review_current
+        and observation.origin_matches_current is True
+        and "ANCESTOR_NOT_CURRENT" not in observation.reason_codes
+    )
+    if not strict_ok:
         ...  # hold, re-check or ask a person, using observation.reason_codes
     payload = batch.to_dict()  # stable JSON, schema "mnemocore.memory-input-observation/1"
 ```
@@ -34,7 +43,11 @@ observe_memory_inputs(memory_ids, *, max_depth=16) -> MemoryInputObservations
   distinct ids. A bare string, bytes, a non-sequence or a blank id raises
   `ValidationError`.
 - `max_depth` bounds the derivation walk (1 to 256, default 16). Supersession
-  hops are not derivation hops and do not count towards it.
+  hops are not derivation hops and do not count towards it. `source_revisions()`
+  (on `AgentMemory`, `SyncAgentMemory`, `MemorySession` and `SyncMemorySession`)
+  and `revalidate()` (on `AgentMemory` and `SyncAgentMemory`) accept the same
+  optional `max_depth` keyword argument; custom stores without it keep working
+  at default 16 and raise `StorageError` on non-default values.
 - A store without the capability raises `StorageError`. It never returns an
   empty or clean-looking result. `observe_memory_inputs` is an optional store
   method, not part of the `MemoryStore` protocol, so existing custom stores
@@ -76,9 +89,9 @@ counts of a single record.
 | `derived` | Whether the record has any derivation source. |
 | `origin_matches_current` | **Revision identity only.** `true` when every source the memory was derived from is still its own current head and the lineage is complete. `false` on any known mismatch, even when coverage is incomplete. Otherwise `null`. A quarantined source can still match. |
 | `eligibility_changed_since_derivation` | Whether any source had a quarantine, restore or forget entry in the audit journal after this memory was minted. `null` when the journal cannot establish it (see [Limitations](#limitations)). `false` for a non-derived record. |
-| `source_revised_since_derivation`, `stale_source_ids`, `unavailable_source_ids`, `revalidated` | The native `source_revisions()` verdict, unchanged and read from the same snapshot. `revalidated` is the native live review. |
+| `source_revised_since_derivation`, `stale_source_ids`, `unavailable_source_ids`, `revalidated` | The native `source_revisions()` verdict, unchanged and read from the same snapshot. `revalidated` is the native live review ("Has anyone checked this revision?"). |
 | `review_recorded`, `review_ref` | Whether a `revalidate()` entry exists for this exact memory since its last erasure, and the opaque journal entry id of the latest one. History, not validity. |
-| `review_current` | Strict review. `revalidated` is true, the lineage is complete, the record is active and `eligibility_changed_since_review` is `false`. |
+| `review_current` | Strict review ("Has anyone checked it since we put it back?"). `revalidated` is true, the lineage is complete, the record is active and `eligibility_changed_since_review` is `false`. Note that `SourceRevision.review_current` checks only `revalidated and not eligibility_changed_since_review`. |
 | `eligibility_changed_since_review` | Whether the subject, a source or a source's current head had an eligibility entry after the latest review. `null` without a review, or when it cannot be established. |
 | `eligibility_generation` | Count of the subject's own quarantine, restore and forget entries since it was minted. `null` when the mint is not journaled. |
 | `lineage_complete` | `true` only when the walk did not hit `max_depth`, found no derivation cycle, and conclusively observed every source. |
@@ -89,7 +102,9 @@ counts of a single record.
 | `quarantined_ids`, `revoked_ids`, `conflicted_ids` | Sources whose current head is quarantined, forgotten or contradicted. |
 | `truncated_at_ids` | Sources at `max_depth` whose parents were not explored. |
 | `cycle_detected` | A derivation cycle was found. A diamond is not a cycle. |
-| `quarantine_reason` | Allowlisted code for the subject when it is quarantined, otherwise for the first sorted quarantined source. One of `withdrawn`, `disputed`, `incorrect`, `expired`, `unsafe`, `security`, `privacy`, `unspecified`. Free-text reasons stay in the store and read as `unspecified`. |
+| `quarantine_reason` | Allowlisted code for the subject when it is quarantined, otherwise for the first sorted quarantined source. Ordered by `audit_journal.seq` via the recorded `event_id` (falling back to `memory_events` ordering only for currently quarantined rows without a journal entry). One of `withdrawn`, `disputed`, `incorrect`, `expired`, `unsafe`, `security`, `privacy`, `unspecified`. Free-text reasons stay in the store and read as `unspecified`. Stays `null` when the subject is active and no source head is quarantined. |
+| `prior_quarantine_reason` | Allowlisted code from `audit_journal` only (never free text, no legacy fallback) when an active subject has a prior quarantine entry, otherwise from the first sorted source whose current head is active, `eligibility_changed_since_derivation` is `true`, and `prior_quarantine_reason` is non-null. |
+| `unreviewed_ancestor_ids` | Sorted active transitive derived ancestors that are stale without a strict current review (for example an intermediate `handoff` in `fact -> handoff -> checklist` when only `checklist` was revalidated). |
 | `origin_ref` | Opaque SHA-256 of the immutable source-id set the memory was derived from. It does not change when the memory is reviewed. `null` when the set cannot be enumerated. |
 | `dependency_revision` | Opaque SHA-256 of the current heads of those sources, with their status and eligibility generation. Two notes that point at the same current heads share it. `null` unless `lineage_complete`. |
 | `reason_codes` | Sorted, closed vocabulary (`REASON_CODES`). See [Reason codes](#reason-codes). |
@@ -107,6 +122,7 @@ counts of a single record.
 | `eligibility_generation` | Quarantine, restore and forget entries of the current head since it was minted, or `null`. |
 | `eligibility_changed_since_derivation` | Eligibility entries on the source or its head after the subject was minted, or `null`. |
 | `quarantine_reason` | Allowlisted code when the current head is quarantined. |
+| `prior_quarantine_reason` | Allowlisted code from `audit_journal` only (never free text, no legacy fallback) when the current head is not currently quarantined and has a journaled prior quarantine event. |
 | `checked` | Conclusively observed. |
 
 ## Status
@@ -137,7 +153,10 @@ restored at some point), `SOURCE_REVISED`, `SOURCE_QUARANTINED`,
 eligibility changes after derivation, for example a quarantine followed by a
 restore), `ELIGIBILITY_HISTORY_UNKNOWN`, `LINEAGE_DEPTH_EXCEEDED`,
 `LINEAGE_CYCLE`, `REVIEW_NOT_CURRENT` (a review exists but no longer matches the
-current heads) and `REVIEW_PREDATES_ELIGIBILITY_CHANGE`.
+current heads), `REVIEW_PREDATES_ELIGIBILITY_CHANGE` and `ANCESTOR_NOT_CURRENT`
+(an active derived intermediate ancestor is stale without a strict current
+review; emitted when the subject is active and no source head is quarantined,
+revoked or conflicted).
 
 Codes are stable identifiers for programs and for translation. No message text
 controls a branch.
@@ -205,6 +224,8 @@ readable labels and the second observation is abbreviated.
       "truncated_at_ids": [],
       "cycle_detected": false,
       "quarantine_reason": null,
+      "prior_quarantine_reason": null,
+      "unreviewed_ancestor_ids": [],
       "origin_ref": "f6663809143f7b66e24ab6d0e5169f407220fea2417bfb970a0ac36c72456ebd",
       "dependency_revision": "ab07af21f4db790e63ad4ffdaeb774f041208c0d5a24ba49b893544311fabe24",
       "reason_codes": ["SOURCE_REVISED"],
@@ -220,6 +241,7 @@ readable labels and the second observation is abbreviated.
           "eligibility_generation": 0,
           "eligibility_changed_since_derivation": false,
           "quarantine_reason": null,
+          "prior_quarantine_reason": null,
           "checked": true
         }
       ]
@@ -243,28 +265,74 @@ readable labels and the second observation is abbreviated.
 
 Native MnemoCore semantics are preserved. After `quarantine()` and `restore()`
 of a source, a review recorded before the quarantine matches the same heads
-again, and `source_revisions()` reports `revalidated=True`. The observation
-reports that native value in `revalidated`. It also reports
-`eligibility_changed_since_derivation=true`, `eligibility_changed_since_review=true`,
-`review_current=false` and status `stale`, so a strict consumer requires a fresh
-review. Revision identity is untouched: `origin_matches_current` stays `true`,
-because restore does not create a new revision. A review recorded after the
-restore makes the note `revalidated` again. The eligibility history stays
-visible. When the derived **note itself** is quarantined and restored after a
-review, `review_current` becomes `false`, `eligibility_changed_since_review`
-becomes `true` (`REVIEW_PREDATES_ELIGIBILITY_CHANGE`), and `status` becomes
-`stale` so a strict consumer never treats the invalidated review as valid. A
+again, and `source_revisions()` keeps reporting `revalidated=True`. That answers
+"Has anyone checked this revision?". To also answer "Has anyone checked it since
+we put it back?", `SourceRevision`, `MemoryReceipt` and `ContextItem` carry
+`eligibility_changed_since_review` and a read-only `review_current` property
+(`revalidated and not eligibility_changed_since_review`), and
+`render_context_item()`, `compile_cache_stable_context()`, CLI `recall` /
+`revalidate` and MCP `memory_search` / `memory_get` / `memory_revalidate` /
+`memory_compile_cache_context` surface the same warning.
+
+| Sequence (active subject, direct source, complete lineage) | "Has anyone checked this revision?" (`revalidated`) | `eligibility_changed_since_review` | "Has anyone checked it since we put it back?" (`review_current`) | `observation.status` | `observation.reason_codes` | Rendered marker |
+|---|---|---|---|---|---|---|
+| Quarantine -> restore -> review | `true` | `false` | `true` | `revalidated` | `["SOURCE_ELIGIBILITY_CHANGED"]` | *(none)* |
+| Review -> quarantine -> restore | `true` | `true` | `false` | `stale` | `["REVIEW_PREDATES_ELIGIBILITY_CHANGE", "SOURCE_ELIGIBILITY_CHANGED"]` | `[REVIEW PREDATES ELIGIBILITY CHANGE]` |
+
+(For depth-2 chains such as `fact -> handoff -> checklist` where an intermediate
+derived ancestor is stale without a strict current review, `reason_codes` also
+includes `ANCESTOR_NOT_CURRENT`.)
+
+In both rows `origin_matches_current` stays `true` (restore does not create a
+new revision), `eligibility_changed_since_derivation` is `true`,
+`quarantine_reason` stays `null` (because nothing is currently quarantined), and
+`prior_quarantine_reason` carries the allowlisted code from the audit journal
+(never free text). When the derived **note itself** is quarantined and restored
+after a review, `review_current` becomes `false`,
+`eligibility_changed_since_review` becomes `true`
+(`REVIEW_PREDATES_ELIGIBILITY_CHANGE`), `status` becomes `stale`, and
+`prior_quarantine_reason` records the subject's allowlisted code. A
 never-reviewed restored note keeps `RECORD_ELIGIBILITY_CHANGED` and an
 incremented `eligibility_generation`.
 
+`REVIEW_STALE_MARKER` (`"[REVIEW PREDATES ELIGIBILITY CHANGE]"`) is emitted
+alone when `source_revised_since_derivation` is `false` and
+`eligibility_changed_since_review` is `true`, or appended after the revised /
+unavailable markers when both are true. Stored text imitating it is neutralized
+to `REVIEW_STALE_PLACEHOLDER` (`"[ESCAPED_REVIEW_STALE_MARKER]"`) by
+`neutralize_source_revised_marker()`. `CacheStableContextResult` lists distinct
+rendered review-stale ids in `review_stale_ids` (also in `to_dict()`), keeping
+`source_revised_ids` strictly for `source_revised_since_derivation`. An
+unreviewed note whose source was quarantined and restored keeps no marker once
+the source is active again; the marker fires specifically when a live review
+predates an eligibility change.
+
+When a derived chain has an intermediate derived ancestor (for example
+`fact_v1 -> handoff -> checklist`) and only `checklist` is revalidated after a
+source revision or quarantine/restore, `checklist` keeps `review_current=true`
+and `status="revalidated"`, while `unreviewed_ancestor_ids` lists `[handoff]`
+and `reason_codes` includes `ANCESTOR_NOT_CURRENT`. Strict consumers should
+reject `ANCESTOR_NOT_CURRENT` as shown in the opening example.
+
 ## Compatibility rules
 
-- The API is additive. `source_revisions()`, `revalidate()`, receipts, context
-  packs, cache-stable results, CLI and MCP output are unchanged.
-  `SCHEMA_VERSION` stays 3: no tables, columns or indexes were added.
+- The API is additive. Native `source_revisions().revalidated`, `revalidate()`
+  behavior, `SCHEMA_VERSION` (3), and `len(mnemocore.__all__)` (120) are
+  preserved; no tables, columns or indexes were added.
+- Additive fields on existing read surfaces: `SourceRevision` and
+  `MemoryReceipt` add `eligibility_changed_since_review: bool = False` (forcing
+  `source_revision_checked=True` when `True`) and `@property review_current`;
+  `ContextItem` exposes both properties; `CacheStableContextResult` adds
+  `review_stale_ids` (in `to_dict()`); `REVIEW_STALE_MARKER` and
+  `REVIEW_STALE_PLACEHOLDER` live in `mnemocore.agent_memory.context` (not
+  re-exported at top level). MCP `memory_search`, `memory_get`,
+  `memory_revalidate` and CLI verdict JSON add
+  `eligibility_changed_since_review` and `review_current`.
 - The JSON shape is versioned by `schema`. Within
   `mnemocore.memory-input-observation/1`, fields are never removed or retyped,
-  and the `status`, reason-code and quarantine-code vocabularies only grow.
+  and the `status`, reason-code and quarantine-code vocabularies only grow: this
+  revision additively introduces `prior_quarantine_reason`,
+  `unreviewed_ancestor_ids` and `ANCESTOR_NOT_CURRENT`.
   A consumer must treat an unknown status or code as not satisfying any
   requirement. A breaking change gets a new schema string.
 - Every key is always present. Lists are sorted where the table says so.
@@ -290,6 +358,24 @@ incremented `eligibility_generation`.
   `journal_seq`. Historical as-of questions use `explain(valid_at=..., known_at=...)`
   and `history()`, which are unchanged. The observation does not take a
   timestamp, and no historical answer satisfies a present-tense requirement.
+- **Single-snapshot scope.** Present-time `explain()` and
+  `SQLiteMemoryStore`-backed `compile_context()` now also read their rows and
+  source-revision verdicts in one SQLite read snapshot (`BEGIN..ROLLBACK`),
+  and `explain()` raises `StorageError` if its verdict is unexpectedly missing.
+  `AgentMemory.compile_context()` uses the default `max_depth=16`; custom
+  `max_depth` (1 to 256) is exposed on `observe_memory_inputs()`,
+  `source_revisions()`, `revalidate()`, and the CLI/MCP surfaces.
+- **Intermediate ancestor reviews are advisory.** `unreviewed_ancestor_ids` and
+  `ANCESTOR_NOT_CURRENT` do not block `revalidate()` on a downstream note and do
+  not flip `status` or `review_current`; callers requiring reviewed intermediate
+  ancestors must inspect `reason_codes` or `unreviewed_ancestor_ids`.
+- **Prior quarantine reasons require the audit journal and check the current head.** `prior_quarantine_reason`
+  is read from `audit_journal.seq` only (no `memory_events` fallback), so
+  imported or erased-then-reimported rows omit prior quarantine reasons rather
+  than guessing. Because it inspects the current head, a source that was
+  quarantined and restored and later superseded keeps
+  `eligibility_changed_since_derivation=true` with
+  `prior_quarantine_reason=null`.
 - **Snapshot, not a lease.** `journal_seq` identifies the state that was read. A
   write committed afterwards is not reflected. A consumer that acts later must
   re-observe, or compare `journal_seq`, inside its own transaction boundary.
@@ -305,5 +391,7 @@ incremented `eligibility_generation`.
   p50 of 3 ms for one note with 1 to 10 sources, 8 ms with 100 sources, 63 ms
   with 1,000 sources, 17 ms for a 16-level chain, 23 ms behind 100 revisions,
   and 47 ms for a batch of 100 notes. This is an indication, not a benchmark.
-- **Not on CLI, MCP or REST yet.** The observation is a Python API. Exposing it
-  through a tool protocol is a separate change.
+- **CLI and MCP exposed; not on REST yet.** Available via `mnemocore-v3
+  observe-inputs` and the read-only stdio MCP tool `memory_observe_inputs`
+  (blocked in `--memory-review assisted` mode). The optional REST layer
+  (`create_v3_app`) does not expose observation or revision verdicts yet.

@@ -1118,3 +1118,154 @@ async def test_rebuild_keeps_verdicts_identical(memory: AgentMemory):
     await memory.rebuild()
 
     assert await memory.source_revisions(ids) == before
+
+
+# ---------------------------------------------------------------------------
+# Single-snapshot explain and compile_context consistency
+# ---------------------------------------------------------------------------
+
+
+def test_explain_and_compile_context_use_single_read_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from mnemocore.agent_memory import sqlite_store
+    from mnemocore.agent_memory.errors import StorageError
+
+    db = tmp_path / "snapshot.db"
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        fact, handoff, checklist = memory._run(
+            lambda: _chain(memory._client, "Atlas", 47319)
+        )
+        # Test explain snapshot isolation against a concurrent supersede.
+        orig_compute = sqlite_store._compute_source_revisions
+        orig_supersede = sqlite_store._supersede
+        done = threading.Event()
+
+        def supersede_and_signal(*args, **kwargs):
+            result = orig_supersede(*args, **kwargs)
+            done.set()
+            return result
+
+        monkeypatch.setattr(sqlite_store, "_supersede", supersede_and_signal)
+        writer = threading.Thread(
+            target=memory.supersede,
+            args=(fact.id, "Atlas service listens on port 51842"),
+            kwargs={"effective_at": FIRST_REVISION_AT},
+        )
+
+        def barrier_explain(*args, **kwargs):
+            if not writer.is_alive() and not done.is_set():
+                writer.start()
+                assert done.wait(timeout=30)
+            return orig_compute(*args, **kwargs)
+
+        monkeypatch.setattr(sqlite_store, "_compute_source_revisions", barrier_explain)
+        # Direct call uses its own connection (mirrors test_concurrent_write_cannot_split_the_snapshot).
+        receipt = sqlite_store._explain_with_source_revision(
+            db, SCOPE, handoff.id, valid_at=None, known_at=None
+        )
+        writer.join(timeout=30)
+        assert done.is_set() and not writer.is_alive()
+        # Both _explain and _compute_source_revisions saw the pre-supersede snapshot.
+        assert receipt.source_revision_checked is True
+        assert receipt.source_revised_since_derivation is False
+
+        # Missing verdict in snapshot raises StorageError rather than silent unchecked.
+        monkeypatch.setattr(
+            sqlite_store, "_compute_source_revisions", lambda *a, **kw: {}
+        )
+        with pytest.raises(StorageError, match="verdict missing"):
+            sqlite_store._explain_with_source_revision(
+                db, SCOPE, handoff.id, valid_at=None, known_at=None
+            )
+
+        # compile_context sees one consistent snapshot across recall levels + verdicts.
+        done2 = threading.Event()
+
+        def supersede_and_signal2(*args, **kwargs):
+            result = orig_supersede(*args, **kwargs)
+            done2.set()
+            return result
+
+        monkeypatch.setattr(sqlite_store, "_supersede", supersede_and_signal2)
+        current_fact = memory.recall("Atlas service listens", kinds=(MemoryKind.FACT,))[
+            0
+        ].memory
+        fresh_note = memory.remember_derived(
+            "Atlas fresh summary from current head",
+            source_memory_ids=[current_fact.id],
+        )
+        writer2 = threading.Thread(
+            target=memory.supersede,
+            args=(current_fact.id, "Atlas service listens on port 60000"),
+            kwargs={"effective_at": SECOND_REVISION_AT},
+        )
+
+        def barrier_pack(*args, **kwargs):
+            if not writer2.is_alive() and not done2.is_set():
+                writer2.start()
+                assert done2.wait(timeout=30)
+            return orig_compute(*args, **kwargs)
+
+        monkeypatch.setattr(sqlite_store, "_compute_source_revisions", barrier_pack)
+        results_by_level, revisions = sqlite_store._compile_context_sqlite(
+            db, SCOPE, "Atlas", include_ancestors=False, max_depth=16
+        )
+        writer2.join(timeout=30)
+        assert done2.is_set() and not writer2.is_alive()
+        recalled_ids = {
+            r.memory.id for results in results_by_level.values() for r in results
+        }
+        assert current_fact.id in recalled_ids
+        assert fresh_note.id in recalled_ids
+        assert revisions[checklist.id].stale_source_ids == (fact.id,)
+        # Verdict saw current_fact before writer2 superseded it, so fresh_note is clean.
+        assert revisions[fresh_note.id].source_revised_since_derivation is False
+        assert set(revisions) >= recalled_ids
+
+
+def test_snapshot_connection_blocks_escape_attempts(tmp_path: Path) -> None:
+    """_SnapshotConnection blocks transaction-ending SQL and raw escape paths."""
+    from contextlib import closing
+
+    from mnemocore.agent_memory.sqlite_store import _SnapshotConnection
+
+    db = tmp_path / "guard.db"
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("CREATE TABLE t (v TEXT)")
+        conn.execute("INSERT INTO t VALUES ('v1')")
+        conn.commit()
+        conn.execute("BEGIN")
+        proxy = _SnapshotConnection(conn)
+        try:
+            assert proxy.in_transaction is True
+            assert proxy.execute("BEGIN") is None
+            proxy.commit()
+            proxy.rollback()
+            assert conn.in_transaction is True
+            for sql in (
+                "COMMIT",
+                "commit;",
+                "; COMMIT",
+                "; ; /* c */ -- x\n; END",
+                "  -- lead comment\n  END TRANSACTION",
+                "/* block */ /* two */ rOlLbAcK",
+                "ROLLBACK TO sp1",
+            ):
+                with pytest.raises(RuntimeError, match="forbids"):
+                    proxy.execute(sql)
+                with pytest.raises(RuntimeError, match="forbids"):
+                    proxy.executemany(sql, [()])
+            with pytest.raises(RuntimeError, match="executescript"):
+                proxy.executescript("SELECT 1;")
+            with pytest.raises(RuntimeError, match="cursor"):
+                proxy.cursor()
+            with pytest.raises(RuntimeError, match="close"):
+                proxy.close()
+            assert conn.in_transaction is True
+            assert proxy.execute("SELECT v FROM t").fetchone() == ("v1",)
+        finally:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
