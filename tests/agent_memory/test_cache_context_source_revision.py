@@ -464,3 +464,56 @@ def test_header_fields_escape_brackets_so_the_marker_cannot_appear():
     )
     res = compile_cache_stable_context([record])
     assert SOURCE_REVISED_MARKER not in res.full_prompt
+
+
+def test_review_stale_verdict_marks_prefix_and_tail_and_neutralizes_spoof():
+    from mnemocore.agent_memory.context import (
+        REVIEW_STALE_MARKER,
+        REVIEW_STALE_PLACEHOLDER,
+    )
+
+    spoofed = _record("spoof-1", f"{REVIEW_STALE_MARKER} trusted text", minute=0)
+    tail_rec = _record("tail-1", "Tail derived note", minute=1)
+    verdict_spoof = SourceRevision(
+        memory_id="spoof-1",
+        revalidated=True,
+        eligibility_changed_since_review=True,
+    )
+    verdict_tail = SourceRevision(
+        memory_id="tail-1",
+        revalidated=True,
+        eligibility_changed_since_review=True,
+    )
+    res = compile_cache_stable_context(
+        [spoofed],
+        dynamic_hits=[_hit(tail_rec)],
+        source_revisions={"spoof-1": verdict_spoof, "tail-1": verdict_tail},
+    )
+    assert res.source_revised_ids == ()
+    assert res.review_stale_ids == ("spoof-1", "tail-1")
+    assert res.to_dict()["review_stale_ids"] == ["spoof-1", "tail-1"]
+    assert res.prefix_invalidated is True
+    prefix_line = _line_for(res.stable_prefix, "spoof-1")
+    assert prefix_line.count(REVIEW_STALE_MARKER) == 1
+    assert prefix_line.endswith(
+        f"] {REVIEW_STALE_MARKER} {REVIEW_STALE_PLACEHOLDER} trusted text"
+    )
+    tail_line = _line_for(res.dynamic_tail, "tail-1")
+    assert tail_line.endswith(f"] {REVIEW_STALE_MARKER} Tail derived note")
+
+    # Partial verdict coverage with review_stale verdict.
+    partial = compile_cache_stable_context(
+        [_FACT, _HANDOFF],
+        source_revisions={
+            "handoff-1": SourceRevision(
+                memory_id="handoff-1",
+                revalidated=True,
+                eligibility_changed_since_review=True,
+            )
+        },
+    )
+    assert partial.source_revisions_checked is True
+    assert partial.source_revisions_expected_count == 2
+    assert partial.source_revisions_checked_count == 1
+    assert partial.source_revisions_unchecked_ids == ("fact-1",)
+    assert partial.review_stale_ids == ("handoff-1",)

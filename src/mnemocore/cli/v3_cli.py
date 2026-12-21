@@ -17,6 +17,9 @@ from pathlib import Path
 from typing import Any, BinaryIO, TextIO
 
 from mnemocore._surface import (
+    DEFAULT_MAX_LINEAGE_DEPTH,
+    MAX_LINEAGE_DEPTH,
+    MAX_OBSERVATION_IDS,
     build_context_config,
     collect_stats_sync,
     compile_context,
@@ -31,6 +34,8 @@ from mnemocore._surface import (
     serialize_scope,
     serialize_source_revision,
     validate_identifier_text,
+    validate_max_lineage_depth,
+    validate_observation_ids,
 )
 from mnemocore._version import __version__
 from mnemocore.agent_memory import (
@@ -42,6 +47,7 @@ from mnemocore.agent_memory import (
     SyncAgentMemory,
 )
 from mnemocore.agent_memory.context import (
+    REVIEW_STALE_MARKER,
     neutralize_source_revised_marker,
     source_revision_marker,
 )
@@ -255,6 +261,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         choices=[k.value for k in MemoryKind],
         help="Optional memory kind filter.",
+    )
+    p_recall.add_argument(
+        "--max-depth",
+        type=int,
+        default=DEFAULT_MAX_LINEAGE_DEPTH,
+        help=(
+            f"Maximum derivation lineage depth for revision verdicts "
+            f"(1..{MAX_LINEAGE_DEPTH}, default: {DEFAULT_MAX_LINEAGE_DEPTH})."
+        ),
     )
 
     p_history = subparsers.add_parser(
@@ -477,6 +492,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional caller model ID; records hidden for it are excluded.",
     )
+    p_compile.add_argument(
+        "--max-depth",
+        type=int,
+        default=DEFAULT_MAX_LINEAGE_DEPTH,
+        help=(
+            f"Maximum derivation lineage depth for revision verdicts "
+            f"(1..{MAX_LINEAGE_DEPTH}, default: {DEFAULT_MAX_LINEAGE_DEPTH})."
+        ),
+    )
     for _flag, _label in (
         ("max-pinned-bytes", "UTF-8 bytes for pinned core blocks"),
         ("max-pinned-lines", "lines for pinned core blocks"),
@@ -521,6 +545,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_revalidate.add_argument(
         "--actor", default=None, help="Optional identifier of who revalidated."
     )
+    p_revalidate.add_argument(
+        "--max-depth",
+        type=int,
+        default=DEFAULT_MAX_LINEAGE_DEPTH,
+        help=(
+            f"Maximum derivation lineage depth (1..{MAX_LINEAGE_DEPTH}, "
+            f"default: {DEFAULT_MAX_LINEAGE_DEPTH})."
+        ),
+    )
 
     p_trace = subparsers.add_parser(
         "trace-downstream",
@@ -528,6 +561,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common_options(p_trace, suppress_defaults=True)
     p_trace.add_argument("memory_id", help="Root memory record ID.")
+
+    p_observe = subparsers.add_parser(
+        "observe-inputs",
+        help="Read-only observation of derived-memory inputs and lineage coverage.",
+    )
+    _add_common_options(p_observe, suppress_defaults=True)
+    p_observe.add_argument(
+        "memory_ids",
+        nargs="+",
+        metavar="MEMORY_ID",
+        help=f"One or more memory record IDs (at most {MAX_OBSERVATION_IDS} distinct).",
+    )
+    p_observe.add_argument(
+        "--max-depth",
+        type=int,
+        default=DEFAULT_MAX_LINEAGE_DEPTH,
+        help=(
+            f"Maximum derivation lineage depth (1..{MAX_LINEAGE_DEPTH}, "
+            f"default: {DEFAULT_MAX_LINEAGE_DEPTH})."
+        ),
+    )
 
     p_relation = subparsers.add_parser(
         "relation",
@@ -603,7 +657,7 @@ def build_parser() -> argparse.ArgumentParser:
 # Integrity commands must never create a database: on a mistyped or moved path
 # they would otherwise report a freshly created empty file as a valid chain
 # ("Chain valid=True entries=0") and exit 0.
-_EXISTING_DB_REQUIRED_COMMANDS = frozenset({"manifest", "verify"})
+_EXISTING_DB_REQUIRED_COMMANDS = frozenset({"manifest", "observe-inputs", "verify"})
 
 
 def _resolve_common(args: argparse.Namespace) -> tuple[str, MemoryScope, bool]:
@@ -700,11 +754,17 @@ def _marked_content(content: str, revision: SourceRevision | None = None) -> str
     """Render stored *content* for the terminal, marked when its sources moved on.
 
     Marker-like stored text is neutralized first, so only the prefix added
-    here for a revised *revision* can ever read as a marker.
+    here for a revised or review-stale *revision* can ever read as a marker.
     """
     safe = neutralize_source_revised_marker(content)
-    if revision is not None and revision.source_revised_since_derivation:
-        return f"{source_revision_marker(revision.unavailable_source_ids)} {safe}"
+    if revision is not None:
+        marker = source_revision_marker(
+            revision.unavailable_source_ids,
+            source_revised=revision.source_revised_since_derivation,
+            eligibility_changed_since_review=revision.eligibility_changed_since_review,
+        )
+        if marker:
+            return f"{marker} {safe}"
     return safe
 
 
@@ -801,6 +861,7 @@ def main(
         if args.command == "recall":
             if not 1 <= args.limit <= _MAX_LIMIT:
                 raise ValueError(f"--limit must be between 1 and {_MAX_LIMIT}")
+            max_depth = validate_max_lineage_depth(args.max_depth, "--max-depth")
             with (
                 SyncAgentMemory.open(db_path, scope=scope) as memory,
                 SyncHybridMemoryRuntime(memory, scope=scope) as runtime,
@@ -810,7 +871,9 @@ def main(
                     scope, args.query, limit=args.limit, kind=kind_filter
                 )
                 revisions = fetch_source_revisions_sync(
-                    memory, [hit.memory.id for hit in hits]
+                    memory,
+                    [hit.memory.id for hit in hits],
+                    max_depth=max_depth,
                 )
             payload = {
                 "scope": serialize_scope(scope),
@@ -1344,6 +1407,7 @@ def main(
         if args.command == "compile-context":
             if not 1 <= args.limit <= _MAX_LIMIT:
                 raise ValueError(f"--limit must be between 1 and {_MAX_LIMIT}")
+            max_depth = validate_max_lineage_depth(args.max_depth, "--max-depth")
             model_id = (
                 None
                 if args.model is None
@@ -1370,6 +1434,7 @@ def main(
                         query=args.query,
                         limit=args.limit,
                         model_id=model_id,
+                        max_depth=max_depth,
                     ),
                 )
             _emit(
@@ -1405,20 +1470,32 @@ def main(
         if args.command == "revalidate":
             if args.reason is not None and not args.reason.strip():
                 raise ValueError("--reason must be a non-empty string when provided")
+            max_depth = validate_max_lineage_depth(args.max_depth, "--max-depth")
             actor = (
                 ""
                 if args.actor is None
                 else validate_identifier_text(args.actor, "--actor")
             )
             with SyncAgentMemory.open(db_path, scope=scope) as memory:
-                revision = memory.revalidate(
-                    args.memory_id, reason=args.reason or "", actor=actor
-                )
+                if max_depth == DEFAULT_MAX_LINEAGE_DEPTH:
+                    revision = memory.revalidate(
+                        args.memory_id, reason=args.reason or "", actor=actor
+                    )
+                else:
+                    revision = memory.revalidate(
+                        args.memory_id,
+                        reason=args.reason or "",
+                        actor=actor,
+                        max_depth=max_depth,
+                    )
+            line = f"Revalidated {revision.memory_id}"
+            if revision.eligibility_changed_since_review:
+                line = f"{line} {REVIEW_STALE_MARKER}"
             _emit(
                 out,
                 serialize_source_revision(revision),
                 as_json=as_json,
-                text_lines=[f"Revalidated {revision.memory_id}"],
+                text_lines=[line],
             )
             return 0
 
@@ -1436,6 +1513,39 @@ def main(
                     f"Downstream from {blast.root_id}: {len(blast.affected_ids)} affected ({affected_desc})"
                 ],
             )
+            return 0
+
+        if args.command == "observe-inputs":
+            memory_ids = validate_observation_ids(args.memory_ids, "memory_ids")
+            max_depth = validate_max_lineage_depth(args.max_depth, "--max-depth")
+            with SyncAgentMemory.open(db_path, scope=scope) as memory:
+                batch = memory.observe_memory_inputs(memory_ids, max_depth=max_depth)
+            lines = [
+                f"Schema: {batch.schema} journal_seq={batch.journal_seq} "
+                f"max_depth={batch.max_depth} requested={batch.requested_count} "
+                f"available={batch.available_count}"
+            ]
+            for obs in batch:
+                reasons = ",".join(obs.reason_codes) if obs.reason_codes else "none"
+                required = (
+                    str(obs.required_count) if obs.required_count is not None else "?"
+                )
+                extra = ""
+                if obs.prior_quarantine_reason is not None:
+                    extra += f" prior_quarantine_reason={obs.prior_quarantine_reason}"
+                if obs.unreviewed_ancestor_ids:
+                    extra += " unreviewed_ancestors=" + ",".join(
+                        obs.unreviewed_ancestor_ids
+                    )
+                lines.append(
+                    f"{obs.memory_id}: available={obs.available} status={obs.status} "
+                    f"record_status={obs.record_status or '-'} "
+                    f"review_current={obs.review_current} "
+                    f"revalidated={obs.revalidated} "
+                    f"lineage_complete={obs.lineage_complete} "
+                    f"checked={obs.checked_count}/{required} reasons={reasons}{extra}"
+                )
+            _emit(out, batch.to_dict(), as_json=as_json, text_lines=lines)
             return 0
 
         if args.command == "relation":

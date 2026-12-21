@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import builtins
+import re
 import sqlite3
 import weakref
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional, TypeVar
+from typing import TYPE_CHECKING, Any, Optional, TypeVar, cast
 
 from .blocks import (
     MemoryBlock,
@@ -21,8 +23,14 @@ from .blocks import get_block as _get_block
 from .blocks import list_blocks as _list_blocks
 from .blocks import replace_block as _replace_block
 from .blocks import upsert_block as _upsert_block
+from .context import CONTEXT_LEVELS
 from .erasure import ErasureReceipt, database_operation_lock, physically_erase
-from .errors import ClosedStoreError, MemoryNotFoundError, ValidationError
+from .errors import (
+    ClosedStoreError,
+    MemoryNotFoundError,
+    StorageError,
+    ValidationError,
+)
 from .fingerprint import fingerprint_similarity
 from .hashchain import (
     ChainVerificationResult,
@@ -67,8 +75,10 @@ from .sqlite_relations import (
 )
 from .sqlite_revision import (
     DEFAULT_MAX_LINEAGE_DEPTH,
+    _compute_source_revisions,
     _revalidate_sqlite,
     _source_revisions_sqlite,
+    _validate_max_depth,
 )
 from .sqlite_writes import (
     _bind_connection,
@@ -129,6 +139,88 @@ def _scope_watermark(
     return (int(row[0]), int(row[1]), str(row[2]))
 
 
+_LEADING_SQL_SKIP_RE = re.compile(
+    r"(?:\s+|;|/\*.*?\*/|--[^\r\n]*(?:\r?\n|$))+", re.DOTALL
+)
+_BLOCKED_SNAPSHOT_KEYWORDS = frozenset({"COMMIT", "END", "ROLLBACK"})
+
+
+def _check_snapshot_sql(sql: Any) -> None:
+    if not isinstance(sql, str):
+        return
+    pos = 0
+    while match := _LEADING_SQL_SKIP_RE.match(sql, pos):
+        pos = match.end()
+    keyword_match = re.match(r"([A-Za-z]+)", sql[pos:])
+    if keyword_match is not None:
+        keyword = keyword_match.group(1).upper()
+        if keyword in _BLOCKED_SNAPSHOT_KEYWORDS:
+            raise RuntimeError(f"Snapshot connection forbids {keyword} statements")
+
+
+class _SnapshotConnection:
+    """Keep inner read helpers inside one caller-owned SQLite read snapshot."""
+
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self._connection = connection
+
+    @property
+    def in_transaction(self) -> bool:
+        return True
+
+    @property
+    def row_factory(self) -> Any:
+        return self._connection.row_factory
+
+    @row_factory.setter
+    def row_factory(self, value: Any) -> None:
+        self._connection.row_factory = value
+
+    def execute(self, sql: str, parameters: Any = ()) -> Any:
+        if isinstance(sql, str) and sql.strip().upper() == "BEGIN":
+            return None
+        _check_snapshot_sql(sql)
+        return self._connection.execute(sql, parameters)
+
+    def executemany(self, sql: str, seq_of_parameters: Any) -> Any:
+        _check_snapshot_sql(sql)
+        return self._connection.executemany(sql, seq_of_parameters)
+
+    def executescript(self, sql_script: str) -> Any:
+        raise RuntimeError("Snapshot connection forbids executescript()")
+
+    def cursor(self, *args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("Snapshot connection forbids cursor()")
+
+    def close(self) -> None:
+        raise RuntimeError("Snapshot connection forbids close()")
+
+    def commit(self) -> None:
+        pass
+
+    def rollback(self) -> None:
+        pass
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._connection, name)
+
+
+@contextmanager
+def _read_snapshot(path: Path) -> Iterator[sqlite3.Connection]:
+    """Run multiple read helpers inside one rolled-back SQLite read transaction."""
+    with _connection_scope(path) as connection:
+        own_transaction = not connection.in_transaction
+        if own_transaction:
+            connection.execute("BEGIN")
+        proxy = cast(sqlite3.Connection, _SnapshotConnection(connection))
+        try:
+            with _bind_connection(path, proxy):
+                yield connection
+        finally:
+            if own_transaction and connection.in_transaction:
+                connection.execute("ROLLBACK")
+
+
 def _explain_with_source_revision(
     path: Path,
     scope: MemoryScope,
@@ -141,18 +233,30 @@ def _explain_with_source_revision(
 
     The source-revision verdict describes the store as it is now, so it is
     stamped only when neither ``valid_at`` nor ``known_at`` asks about the past.
-    The receipt and the verdict are two separate read transactions taken under
-    the same database operation lock (which excludes this store's own writers),
-    not one SQLite snapshot.
+    For a present-time query, both the receipt and the verdict are read inside
+    one SQLite read snapshot (``BEGIN..ROLLBACK``).
     """
-    receipt = _explain(path, scope, memory_id, valid_at=valid_at, known_at=known_at)
-    if valid_at is not None or known_at is not None or receipt.memory is None:
-        return receipt
-    revision = _source_revisions_sqlite(path, scope, (receipt.memory.id,)).get(
-        receipt.memory.id
-    )
+    if valid_at is not None or known_at is not None:
+        return _explain(path, scope, memory_id, valid_at=valid_at, known_at=known_at)
+    try:
+        with _read_snapshot(path) as connection:
+            receipt = _explain(
+                path, scope, memory_id, valid_at=valid_at, known_at=known_at
+            )
+            if receipt.memory is None:
+                return receipt
+            revision = _compute_source_revisions(
+                connection,
+                scope.scope_key,
+                (receipt.memory.id,),
+                DEFAULT_MAX_LINEAGE_DEPTH,
+            ).get(receipt.memory.id)
+    except sqlite3.Error as error:
+        raise StorageError(f"Failed to explain memory in {path}: {error}") from error
     if revision is None:
-        return receipt
+        raise StorageError(
+            f"Source-revision verdict missing for explained memory {receipt.memory.id!r}"
+        )
     return replace(
         receipt,
         source_revised_since_derivation=revision.source_revised_since_derivation,
@@ -160,7 +264,53 @@ def _explain_with_source_revision(
         revalidated=revision.revalidated,
         unavailable_source_ids=revision.unavailable_source_ids,
         source_revision_checked=True,
+        eligibility_changed_since_review=revision.eligibility_changed_since_review,
     )
+
+
+def _compile_context_sqlite(
+    path: Path,
+    scope: MemoryScope,
+    query: str,
+    *,
+    include_ancestors: bool,
+    max_depth: int,
+) -> tuple[dict[str, builtins.list[RecallResult]], dict[str, SourceRevision]]:
+    """Recall every context level and compute verdicts in one SQLite snapshot."""
+    depth = _validate_max_depth(max_depth)
+    results_by_level: dict[str, builtins.list[RecallResult]] = {}
+    revisions: dict[str, SourceRevision] = {}
+    try:
+        with _read_snapshot(path) as connection:
+            for level, kinds in CONTEXT_LEVELS:
+                results_by_level[level] = _recall(
+                    path,
+                    scope,
+                    query,
+                    kinds=kinds,
+                    limit=10,
+                    as_of=None,
+                    include_ancestors=include_ancestors,
+                )
+            ids_by_scope: dict[MemoryScope, dict[str, None]] = {}
+            for results in results_by_level.values():
+                for result in results:
+                    if result.memory.status is MemoryStatus.ACTIVE:
+                        ids_by_scope.setdefault(result.memory.scope, {})[
+                            result.memory.id
+                        ] = None
+            for memory_scope, memory_ids in ids_by_scope.items():
+                revisions.update(
+                    _compute_source_revisions(
+                        connection,
+                        memory_scope.scope_key,
+                        tuple(memory_ids),
+                        depth,
+                    )
+                )
+    except sqlite3.Error as error:
+        raise StorageError(f"Failed to compile context in {path}: {error}") from error
+    return (results_by_level, revisions)
 
 
 def _apply_hdv_rerank(
@@ -478,6 +628,23 @@ class SQLiteMemoryStore:
             _observe_memory_inputs_sqlite, scope, memory_ids, max_depth=max_depth
         )
 
+    async def compile_context_snapshot(
+        self,
+        scope: MemoryScope,
+        query: str,
+        *,
+        include_ancestors: bool = False,
+        max_depth: int = DEFAULT_MAX_LINEAGE_DEPTH,
+    ) -> tuple[dict[str, builtins.list[RecallResult]], dict[str, SourceRevision]]:
+        """Recall all context levels and read source-revision verdicts in one snapshot."""
+        return await self._run(
+            _compile_context_sqlite,
+            scope,
+            query,
+            include_ancestors=include_ancestors,
+            max_depth=max_depth,
+        )
+
     async def revalidate(
         self,
         scope: MemoryScope,
@@ -485,6 +652,7 @@ class SQLiteMemoryStore:
         *,
         reason: str = "",
         actor: str = "",
+        max_depth: int = DEFAULT_MAX_LINEAGE_DEPTH,
     ) -> SourceRevision:
         return await self._run(
             _revalidate_sqlite,
@@ -492,6 +660,7 @@ class SQLiteMemoryStore:
             memory_id,
             reason=reason,
             actor=actor,
+            max_depth=max_depth,
             hmac_key=self._hmac_key,
         )
 

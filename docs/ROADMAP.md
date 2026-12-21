@@ -2,7 +2,7 @@
 
 **Local-first, zero-dependency, bitemporal SQLite memory engine for AI agents**
 
-Version: 7.3.0 · License: MIT · **This file is the single canonical roadmap.**
+Version: 7.4.0 · License: MIT · **This file is the single canonical roadmap.**
 
 ---
 
@@ -15,7 +15,7 @@ retrieval, abstention, and graph reasoning.
 
 ---
 
-## Current Status (`v7.3.0`)
+## Current Status (`v7.4.0`)
 
 Evidence: on release commit `2b63d0ee6a04d77d8ee24b7e85f3bf57ae103d2c` (`v7.1.0`),
 the CI `test-v3` selection (`tests/agent_memory`, `tests/hybrid`,
@@ -34,12 +34,12 @@ is green.
 
 | Channel | Published version | Notes |
 | --- | --- | --- |
-| GitHub `main` | `7.3.0` | Release PR #82 |
-| GitHub Release | `v7.3.0` | Published 2026-12-20 |
-| PyPI (`mnemocore`) | `7.3.0` | `Development Status :: 5 - Production/Stable` |
-| Hugging Face Model (`Granis87/MnemoCore`) | `7.3.0` | Synced via `release-publish.yml` / `hf-sync.yml` |
-| Hugging Face Space (`Granis87/MnemoCore-Demo`) | `7.3.0` | `RUNNING` (`sdk: static`) |
-| Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`) | `7.0.2` | Repo `server.json` is `7.3.0`; registry republish pending |
+| GitHub `main` | `7.4.0` | Release PR `release/v7.4.0` |
+| GitHub Release | `v7.4.0` | Pending (planned 2026-12-21) |
+| PyPI (`mnemocore`) | `7.4.0` | Pending publish after release; `Development Status :: 5 - Production/Stable` |
+| Hugging Face Model (`Granis87/MnemoCore`) | `7.4.0` | Pending sync via `release-publish.yml` / `hf-sync.yml` |
+| Hugging Face Space (`Granis87/MnemoCore-Demo`) | `7.4.0` | Pending sync (`sdk: static`) |
+| Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`) | `7.0.2` | Repo `server.json` is `7.4.0`; registry republish pending |
 
 See [`CHANGELOG.md`](../CHANGELOG.md) for the per-release record,
 [`PERFORMANCE.md`](PERFORMANCE.md) for the single source of benchmark and latency

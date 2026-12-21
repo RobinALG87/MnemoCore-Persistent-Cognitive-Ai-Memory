@@ -67,6 +67,7 @@ REASON_CODES = frozenset(
         "LINEAGE_CYCLE",
         "REVIEW_NOT_CURRENT",
         "REVIEW_PREDATES_ELIGIBILITY_CHANGE",
+        "ANCESTOR_NOT_CURRENT",
     }
 )
 
@@ -171,6 +172,7 @@ class SourceObservation:
     eligibility_changed_since_derivation: Optional[bool] = None
     quarantine_reason: Optional[str] = None
     checked: bool = False
+    prior_quarantine_reason: Optional[str] = None
 
     def __post_init__(self) -> None:
         _require_str(self.source_id, "source_id")
@@ -195,6 +197,11 @@ class SourceObservation:
             and self.quarantine_reason not in QUARANTINE_REASON_CODES
         ):
             raise ValidationError("quarantine_reason must be an allowlisted code")
+        if (
+            self.prior_quarantine_reason is not None
+            and self.prior_quarantine_reason not in QUARANTINE_REASON_CODES
+        ):
+            raise ValidationError("prior_quarantine_reason must be an allowlisted code")
         _require_bool(self.checked, "checked")
         if self.checked and (not self.present or self.current_revision_id is None):
             raise ValidationError("a checked source needs a resolved current revision")
@@ -213,6 +220,7 @@ class SourceObservation:
                 self.eligibility_changed_since_derivation
             ),
             "quarantine_reason": self.quarantine_reason,
+            "prior_quarantine_reason": self.prior_quarantine_reason,
             "checked": self.checked,
         }
 
@@ -259,6 +267,8 @@ class MemoryInputObservation:
     dependency_revision: Optional[str] = None
     reason_codes: tuple[str, ...] = ()
     sources: tuple[SourceObservation, ...] = ()
+    prior_quarantine_reason: Optional[str] = None
+    unreviewed_ancestor_ids: tuple[str, ...] = ()
 
     @classmethod
     def unavailable(cls, memory_id: str) -> "MemoryInputObservation":
@@ -306,6 +316,7 @@ class MemoryInputObservation:
             "revoked_ids",
             "conflicted_ids",
             "truncated_at_ids",
+            "unreviewed_ancestor_ids",
         ):
             object.__setattr__(self, name, _id_tuple(getattr(self, name), name))
         codes = tuple(sorted(set(_id_tuple(self.reason_codes, "reason_codes"))))
@@ -318,6 +329,11 @@ class MemoryInputObservation:
             and self.quarantine_reason not in QUARANTINE_REASON_CODES
         ):
             raise ValidationError("quarantine_reason must be an allowlisted code")
+        if (
+            self.prior_quarantine_reason is not None
+            and self.prior_quarantine_reason not in QUARANTINE_REASON_CODES
+        ):
+            raise ValidationError("prior_quarantine_reason must be an allowlisted code")
         sources = tuple(self.sources)
         if any(not isinstance(item, SourceObservation) for item in sources):
             raise ValidationError("sources must contain SourceObservation items")
@@ -366,6 +382,8 @@ class MemoryInputObservation:
             "truncated_at_ids": list(self.truncated_at_ids),
             "cycle_detected": self.cycle_detected,
             "quarantine_reason": self.quarantine_reason,
+            "prior_quarantine_reason": self.prior_quarantine_reason,
+            "unreviewed_ancestor_ids": list(self.unreviewed_ancestor_ids),
             "origin_ref": self.origin_ref,
             "dependency_revision": self.dependency_revision,
             "reason_codes": list(self.reason_codes),

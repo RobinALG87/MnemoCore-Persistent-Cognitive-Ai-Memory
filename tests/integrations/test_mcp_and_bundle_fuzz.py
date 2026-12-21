@@ -127,6 +127,7 @@ def test_fuzz_mcp_content_length_headers_fail_closed(
                 "memory_remember",
                 "memory_forget",
                 "memory_revalidate",
+                "memory_observe_inputs",
                 "memory_export",
                 "memory_compile_cache_context",
             ]

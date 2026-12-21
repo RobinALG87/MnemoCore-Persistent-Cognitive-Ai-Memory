@@ -32,9 +32,14 @@ SOURCE_REVISED_MARKER = "[SOURCE REVISED SINCE DERIVATION]"
 # marker, so anything that detects SOURCE_REVISED_MARKER keeps working.
 SOURCE_UNAVAILABLE_MARKER = "[SOURCE QUARANTINED OR REMOVED]"
 
+# Emitted when a live native review predates a quarantine, restore or forget
+# event on the memory itself or one of its transitive sources or their heads.
+REVIEW_STALE_MARKER = "[REVIEW PREDATES ELIGIBILITY CHANGE]"
+
 # Stored text never carries a trusted marker: marker-like runs become these.
 SOURCE_REVISED_PLACEHOLDER = "[ESCAPED_SOURCE_REVISED_MARKER]"
 SOURCE_UNAVAILABLE_PLACEHOLDER = "[ESCAPED_SOURCE_UNAVAILABLE_MARKER]"
+REVIEW_STALE_PLACEHOLDER = "[ESCAPED_REVIEW_STALE_MARKER]"
 
 _MARKER_WORD_SEPARATOR = r"[\s_-]*"
 
@@ -50,10 +55,12 @@ def _marker_pattern(*words: str) -> str:
 _MARKER_PATTERN = (
     f"(?P<revised>{_marker_pattern('source', 'revised', 'since', 'derivation')})"
     f"|(?P<unavailable>{_marker_pattern('source', 'quarantined', 'or', 'removed')})"
+    f"|(?P<review_stale>{_marker_pattern('review', 'predates', 'eligibility', 'change')})"
 )
 _PLACEHOLDERS = {
     "revised": SOURCE_REVISED_PLACEHOLDER,
     "unavailable": SOURCE_UNAVAILABLE_PLACEHOLDER,
+    "review_stale": REVIEW_STALE_PLACEHOLDER,
 }
 # Matched against folded text (see ``_fold_for_marker``), so it is lowercase.
 _FOLDED_MARKER_RE = re.compile(_MARKER_PATTERN)
@@ -64,16 +71,29 @@ def _placeholder_for(match: re.Match[str]) -> str:
     return _PLACEHOLDERS[match.lastgroup or "revised"]
 
 
-def source_revision_marker(unavailable_source_ids: Sequence[str] = ()) -> str:
-    """Return the trusted marker text for a source-revised memory.
+def source_revision_marker(
+    unavailable_source_ids: Sequence[str] = (),
+    *,
+    source_revised: bool = True,
+    eligibility_changed_since_review: bool = False,
+) -> str:
+    """Return the trusted marker text for a stale or review-invalidated memory.
 
-    Always starts with :data:`SOURCE_REVISED_MARKER`; when any stale source
-    is unavailable (quarantined, forgotten or removed) it is followed by
-    :data:`SOURCE_UNAVAILABLE_MARKER`.
+    When *source_revised* is true, starts with :data:`SOURCE_REVISED_MARKER`,
+    followed by :data:`SOURCE_UNAVAILABLE_MARKER` when any stale source is
+    unavailable (quarantined, forgotten or removed). When
+    *eligibility_changed_since_review* is true, :data:`REVIEW_STALE_MARKER` is
+    appended (or returned alone when *source_revised* is false). Returns
+    ``""`` when neither flag is set.
     """
-    if unavailable_source_ids:
-        return f"{SOURCE_REVISED_MARKER} {SOURCE_UNAVAILABLE_MARKER}"
-    return SOURCE_REVISED_MARKER
+    parts: list[str] = []
+    if source_revised:
+        parts.append(SOURCE_REVISED_MARKER)
+        if unavailable_source_ids:
+            parts.append(SOURCE_UNAVAILABLE_MARKER)
+    if eligibility_changed_since_review:
+        parts.append(REVIEW_STALE_MARKER)
+    return " ".join(parts)
 
 
 def _fold_for_marker(text: str) -> tuple[str, list[int]]:
@@ -98,13 +118,13 @@ def _fold_for_marker(text: str) -> tuple[str, list[int]]:
 def neutralize_source_revised_marker(text: str) -> str:
     """Replace every marker-like run in untrusted *text* with a placeholder.
 
-    Only :data:`SOURCE_REVISED_MARKER` and :data:`SOURCE_UNAVAILABLE_MARKER`
-    emitted by MnemoCore itself may tell a model that a memory is stale, so
-    stored text must not be able to imitate either; each becomes its own
-    placeholder.  Matching folds case, NFKC/NFKD compatibility forms (full-width
-    brackets and letters), combining marks, zero-width and other format
-    characters, whitespace between letters, and whitespace, ``_`` or ``-``
-    between words.
+    Only :data:`SOURCE_REVISED_MARKER`, :data:`SOURCE_UNAVAILABLE_MARKER` and
+    :data:`REVIEW_STALE_MARKER` emitted by MnemoCore itself may tell a model
+    that a memory or its review is stale, so stored text must not be able to
+    imitate any of them; each becomes its own placeholder.  Matching folds
+    case, NFKC/NFKD compatibility forms (full-width brackets and letters),
+    combining marks, zero-width and other format characters, whitespace between
+    letters, and whitespace, ``_`` or ``-`` between words.
     The rest of *text* is returned unchanged.
 
     Cross-script homoglyphs (Cyrillic or Greek look-alike letters, exotic
@@ -203,20 +223,26 @@ def estimate_tokens(content: str) -> int:
 
 
 def render_context_item(item: ContextItem) -> str:
-    """Return *item*'s text for a prompt, marking it when its sources moved on.
+    """Return *item*'s text for a prompt, marking stale sources or reviews.
 
     A source-revised item stays visible for audit ("what did we tell the next
     shift?") but is prefixed with :data:`SOURCE_REVISED_MARKER`, followed by
     :data:`SOURCE_UNAVAILABLE_MARKER` when a stale source was quarantined,
-    forgotten or removed (see :func:`source_revision_marker`).  The content
-    itself passes through :func:`neutralize_source_revised_marker` first, so
-    only the prefix can ever read as a marker.
+    forgotten or removed, and :data:`REVIEW_STALE_MARKER` when a live native
+    review predates an eligibility change (see :func:`source_revision_marker`).
+    The content itself passes through :func:`neutralize_source_revised_marker`
+    first, so only the prefix can ever read as a marker.
     """
     if not isinstance(item, ContextItem):
         raise ValidationError("item must be a ContextItem")
     content = neutralize_source_revised_marker(item.content)
-    if item.source_revised_since_derivation:
-        return f"{source_revision_marker(item.unavailable_source_ids)} {content}"
+    marker = source_revision_marker(
+        item.unavailable_source_ids,
+        source_revised=item.source_revised_since_derivation,
+        eligibility_changed_since_review=item.eligibility_changed_since_review,
+    )
+    if marker:
+        return f"{marker} {content}"
     return content
 
 
@@ -315,6 +341,10 @@ def compile_context_pack(
                             () if revision is None else revision.unavailable_source_ids
                         ),
                         source_revision_checked=revision is not None,
+                        eligibility_changed_since_review=(
+                            revision is not None
+                            and revision.eligibility_changed_since_review
+                        ),
                     ),
                 )
             )

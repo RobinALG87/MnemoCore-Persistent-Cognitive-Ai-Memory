@@ -253,6 +253,7 @@ def test_cli_mcp_subcommand_delegates_to_v3_stdio(tmp_path: Path) -> None:
         "memory_blocks_list",
         "memory_compile_cache_context",
         "memory_trace_downstream",
+        "memory_observe_inputs",
         "memory_relation_timeline",
     }
 
@@ -279,6 +280,7 @@ def test_cli_mcp_subcommand_delegates_to_v3_stdio(tmp_path: Path) -> None:
         "memory_blocks_list",
         "memory_compile_cache_context",
         "memory_trace_downstream",
+        "memory_observe_inputs",
         "memory_remember",
         "memory_forget",
         "memory_quarantine",

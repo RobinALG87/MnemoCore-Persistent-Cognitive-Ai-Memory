@@ -596,6 +596,7 @@ class SourceRevision:
     stale_source_ids: tuple[str, ...] = ()
     revalidated: bool = False
     unavailable_source_ids: tuple[str, ...] = ()
+    eligibility_changed_since_review: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.memory_id, str) or not self.memory_id:
@@ -606,11 +607,22 @@ class SourceRevision:
         )
         object.__setattr__(self, "stale_source_ids", stale_ids)
         _validate_verdict_flags(self.revalidated, self.source_revised_since_derivation)
+        if not isinstance(self.eligibility_changed_since_review, bool):
+            raise ValidationError("eligibility_changed_since_review must be a boolean")
         object.__setattr__(
             self,
             "unavailable_source_ids",
             _normalize_unavailable_source_ids(self.unavailable_source_ids, stale_ids),
         )
+
+    @property
+    def review_current(self) -> bool:
+        """Whether a live native review has not been invalidated by eligibility changes.
+
+        ``observe_memory_inputs().review_current`` is stricter and also checks
+        active status, complete lineage and journaled eligibility history.
+        """
+        return self.revalidated and not self.eligibility_changed_since_review
 
 
 @dataclass(frozen=True, slots=True)
@@ -646,6 +658,7 @@ class MemoryReceipt:
     revalidated: bool = False
     unavailable_source_ids: tuple[str, ...] = ()
     source_revision_checked: bool = False
+    eligibility_changed_since_review: bool = False
 
     def __post_init__(self) -> None:
         stale_ids = _normalize_source_revision_fields(
@@ -660,7 +673,13 @@ class MemoryReceipt:
         )
         if not isinstance(self.source_revision_checked, bool):
             raise ValidationError("source_revision_checked must be a boolean")
-        if self.source_revised_since_derivation or self.revalidated:
+        if not isinstance(self.eligibility_changed_since_review, bool):
+            raise ValidationError("eligibility_changed_since_review must be a boolean")
+        if (
+            self.source_revised_since_derivation
+            or self.revalidated
+            or self.eligibility_changed_since_review
+        ):
             object.__setattr__(self, "source_revision_checked", True)
         if self.memory is not None:
             if not isinstance(self.memory, MemoryRecord):
@@ -718,6 +737,11 @@ class MemoryReceipt:
         if self.estimated_tokens < 1:
             raise ValidationError("estimated_tokens must be a positive integer")
 
+    @property
+    def review_current(self) -> bool:
+        """Whether a live native review has not been invalidated by eligibility changes."""
+        return self.revalidated and not self.eligibility_changed_since_review
+
 
 @dataclass(frozen=True, slots=True)
 class ContextItem:
@@ -757,6 +781,16 @@ class ContextItem:
     def source_revision_checked(self) -> bool:
         """Whether a source-revision verdict was read for this item."""
         return self.receipt.source_revision_checked
+
+    @property
+    def eligibility_changed_since_review(self) -> bool:
+        """Whether an eligibility event followed this item's live native review."""
+        return self.receipt.eligibility_changed_since_review
+
+    @property
+    def review_current(self) -> bool:
+        """Whether a live native review has not been invalidated by eligibility changes."""
+        return self.receipt.review_current
 
 
 @dataclass(frozen=True, slots=True)

@@ -56,6 +56,7 @@ from typing import TYPE_CHECKING, Any
 from ._util import is_positive_int
 from .blocks import MemoryBlock, render_blocks_prompt
 from .context import (
+    REVIEW_STALE_PLACEHOLDER,
     SOURCE_REVISED_PLACEHOLDER,
     SOURCE_UNAVAILABLE_PLACEHOLDER,
     estimate_tokens,
@@ -127,16 +128,14 @@ def _render_entry(
 
 def _validate_source_revisions(
     source_revisions: Mapping[str, SourceRevision] | None,
-) -> dict[str, str]:
-    """Map each id whose sources were revised to its trusted marker text.
+) -> tuple[dict[str, str], set[str], set[str]]:
+    """Map each revised or review-stale id to its trusted marker text.
 
-    The marker is
-    :data:`~mnemocore.agent_memory.context.SOURCE_REVISED_MARKER`, followed by
-    :data:`~mnemocore.agent_memory.context.SOURCE_UNAVAILABLE_MARKER` when a
-    stale source is unavailable (see :func:`source_revision_marker`).
+    Returns ``(markers, revised_ids, review_stale_ids)``. Markers are built
+    with :func:`source_revision_marker`.
     """
     if source_revisions is None:
-        return {}
+        return ({}, set(), set())
     if not isinstance(source_revisions, Mapping) or any(
         not isinstance(revision, SourceRevision) or revision.memory_id != memory_id
         for memory_id, revision in source_revisions.items()
@@ -144,11 +143,22 @@ def _validate_source_revisions(
         raise ValidationError(
             "source_revisions must map each memory id to its own SourceRevision"
         )
-    return {
-        memory_id: source_revision_marker(revision.unavailable_source_ids)
-        for memory_id, revision in source_revisions.items()
-        if revision.source_revised_since_derivation
-    }
+    markers: dict[str, str] = {}
+    revised_ids: set[str] = set()
+    review_stale_ids: set[str] = set()
+    for memory_id, revision in source_revisions.items():
+        if revision.source_revised_since_derivation:
+            revised_ids.add(memory_id)
+        if revision.eligibility_changed_since_review:
+            review_stale_ids.add(memory_id)
+        marker = source_revision_marker(
+            revision.unavailable_source_ids,
+            source_revised=revision.source_revised_since_derivation,
+            eligibility_changed_since_review=revision.eligibility_changed_since_review,
+        )
+        if marker:
+            markers[memory_id] = marker
+    return (markers, revised_ids, review_stale_ids)
 
 
 def _truncation_notice(kind: str, kept: int, supplied: int) -> str:
@@ -465,6 +475,7 @@ class CacheStableContextResult:
     source_revisions_expected_count: int = 0
     source_revisions_checked_count: int = 0
     source_revisions_unchecked_ids: tuple[str, ...] = ()
+    review_stale_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.source_revisions_checked, bool):
@@ -524,6 +535,7 @@ class CacheStableContextResult:
             "skipped_ids": list(self.skipped_ids),
             "skipped_count": self.skipped_count,
             "source_revised_ids": list(self.source_revised_ids),
+            "review_stale_ids": list(self.review_stale_ids),
             "source_revisions_checked": self.source_revisions_checked,
             "source_revisions_expected_count": self.source_revisions_expected_count,
             "source_revisions_checked_count": self.source_revisions_checked_count,
@@ -741,7 +753,9 @@ def compile_cache_stable_context(
         raise ValidationError("config must be a CacheStableContextConfig or None")
     if history_by_id is not None and not isinstance(history_by_id, Mapping):
         raise ValidationError("history_by_id must be a mapping or None")
-    revised_ids = _validate_source_revisions(source_revisions)
+    markers, revised_set, review_stale_set = _validate_source_revisions(
+        source_revisions
+    )
     if isinstance(records, (str, bytes)) or not isinstance(records, Sequence):
         raise ValidationError("records must be a sequence of MemoryRecord instances")
     if isinstance(blocks, (str, bytes)) or not isinstance(blocks, Sequence):
@@ -810,7 +824,7 @@ def compile_cache_stable_context(
             max_caveats=cfg.max_caveats_per_record,
             max_caveat_chars=cfg.max_caveat_chars,
             extra_caveats=extra_caveats,
-            source_marker=revised_ids.get(rec.id),
+            source_marker=markers.get(rec.id),
         )
         # Charged on the unmarked line: a verdict never changes what fits.
         line_tokens = estimate_tokens(budget_line)
@@ -845,7 +859,7 @@ def compile_cache_stable_context(
             history_by_id=history_by_id,
             max_caveats=cfg.max_caveats_per_record,
             max_caveat_chars=cfg.max_caveat_chars,
-            source_markers=revised_ids,
+            source_markers=markers,
         )
     )
     rendered_ids = {*obs_ids, *tail_ids}
@@ -861,7 +875,14 @@ def compile_cache_stable_context(
     )
     source_revised_ids = tuple(
         dict.fromkeys(
-            memory_id for memory_id in (*obs_ids, *tail_ids) if memory_id in revised_ids
+            memory_id for memory_id in (*obs_ids, *tail_ids) if memory_id in revised_set
+        )
+    )
+    review_stale_ids = tuple(
+        dict.fromkeys(
+            memory_id
+            for memory_id in (*obs_ids, *tail_ids)
+            if memory_id in review_stale_set
         )
     )
     distinct_rendered_ids = tuple(dict.fromkeys((*obs_ids, *tail_ids)))
@@ -901,7 +922,7 @@ def compile_cache_stable_context(
     # 4. Prefix invalidation: any supplied input that proves the log/blocks are
     # not a pure append of what a previous turn would have compiled.
     prefix_invalidated = (
-        cfg.compact_before is not None or not revised_ids.keys().isdisjoint(obs_ids)
+        cfg.compact_before is not None or not markers.keys().isdisjoint(obs_ids)
     )
     if not prefix_invalidated:
         for rec in records:
@@ -956,6 +977,7 @@ def compile_cache_stable_context(
         source_revisions_expected_count=len(distinct_rendered_ids),
         source_revisions_checked_count=len(distinct_rendered_ids) - len(unchecked_ids),
         source_revisions_unchecked_ids=unchecked_ids,
+        review_stale_ids=review_stale_ids,
     )
 
 
@@ -1041,6 +1063,7 @@ __all__ = [
     "MAX_REPORTED_SKIPPED_IDS",
     "OBSERVATION_LOG_END",
     "OBSERVATION_LOG_START",
+    "REVIEW_STALE_PLACEHOLDER",
     "SOURCE_REVISED_PLACEHOLDER",
     "SOURCE_UNAVAILABLE_PLACEHOLDER",
     "compile_cache_stable_context",

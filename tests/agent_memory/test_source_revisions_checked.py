@@ -147,6 +147,114 @@ def test_legacy_store_without_source_revisions_reports_not_checked(
     asyncio.run(scenario())
 
 
+def test_sqlite_subclass_overrides_are_not_bypassed_by_snapshot_path(
+    tmp_path: Path,
+) -> None:
+    """The single-snapshot compile path must not skip an overriding store.
+
+    A subclass that filters ``recall()`` or withholds ``source_revisions()``
+    is read through those methods, exactly as before the snapshot path.
+    """
+    calls: list[str] = []
+
+    class _OverridingStore(SQLiteMemoryStore):
+        async def recall(self, *args: Any, **kwargs: Any) -> Any:
+            calls.append("recall")
+            return await super().recall(*args, **kwargs)
+
+        async def source_revisions(self, *args: Any, **kwargs: Any) -> Any:
+            calls.append("source_revisions")
+            return {}
+
+    async def scenario() -> None:
+        store = await _OverridingStore.open(tmp_path / "m.db")
+        memory = AgentMemory(store, SCOPE)
+        try:
+            _, handoff_id = await _derived_chain(memory)
+            calls.clear()
+            pack = await memory.compile_context("Atlas port", token_budget=4000)
+        finally:
+            await memory.close()
+        assert calls.count("recall") == 5
+        assert calls.count("source_revisions") == 1
+        assert handoff_id in {item.receipt.memory_id for item in _items(pack)}
+        # The override withheld every verdict, so nothing is reported stale.
+        assert pack.source_revisions_checked is True
+        for item in _items(pack):
+            assert item.source_revised_since_derivation is False
+
+    asyncio.run(scenario())
+
+
+def test_snapshot_path_only_for_native_reads(tmp_path: Path) -> None:
+    """A native store takes the snapshot path; an instance-level override does not."""
+
+    async def scenario() -> None:
+        store = await SQLiteMemoryStore.open(tmp_path / "m.db")
+        memory = AgentMemory(store, SCOPE)
+        snapshot_calls: list[str] = []
+        recall_calls: list[str] = []
+        native_snapshot = store.compile_context_snapshot
+        native_recall = store.recall
+
+        async def counting_snapshot(*args: Any, **kwargs: Any) -> Any:
+            snapshot_calls.append("snapshot")
+            return await native_snapshot(*args, **kwargs)
+
+        async def counting_recall(*args: Any, **kwargs: Any) -> Any:
+            recall_calls.append("recall")
+            return await native_recall(*args, **kwargs)
+
+        try:
+            _, handoff_id = await _derived_chain(memory)
+            store.compile_context_snapshot = counting_snapshot  # type: ignore[method-assign]
+            native = await memory.compile_context("Atlas port", token_budget=4000)
+            assert (snapshot_calls, recall_calls) == (["snapshot"], [])
+
+            store.recall = counting_recall  # type: ignore[method-assign]
+            overridden = await memory.compile_context("Atlas port", token_budget=4000)
+            assert (snapshot_calls, recall_calls) == (["snapshot"], ["recall"] * 5)
+        finally:
+            await memory.close()
+        for pack in (native, overridden):
+            assert pack.source_revisions_checked is True
+            by_id = {item.receipt.memory_id: item for item in _items(pack)}
+            assert by_id[handoff_id].source_revised_since_derivation is True
+
+    asyncio.run(scenario())
+
+
+def test_cross_instance_and_spoofed_proxy_skip_snapshot_path(tmp_path: Path) -> None:
+    """``__self__`` check rejects foreign bound methods and class-spoofing proxies."""
+    from mnemocore.agent_memory.client import _uses_native_snapshot_reads
+
+    class _SpoofingProxy:
+        def __init__(self, inner: SQLiteMemoryStore) -> None:
+            self._inner = inner
+
+        @property
+        def __class__(self) -> Any:  # type: ignore[override]
+            return SQLiteMemoryStore
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._inner, name)
+
+    async def scenario() -> None:
+        store_a = await SQLiteMemoryStore.open(tmp_path / "a.db")
+        store_b = await SQLiteMemoryStore.open(tmp_path / "b.db")
+        try:
+            assert _uses_native_snapshot_reads(store_a) is True
+            proxy = _SpoofingProxy(store_a)
+            assert _uses_native_snapshot_reads(proxy) is False  # type: ignore[arg-type]
+            store_a.recall = store_b.recall  # type: ignore[method-assign]
+            assert _uses_native_snapshot_reads(store_a) is False
+        finally:
+            await store_a.close()
+            await store_b.close()
+
+    asyncio.run(scenario())
+
+
 # ---------------------------------------------------------------------------
 # Shared surface (CLI ``compile-context`` and MCP ``memory_compile_cache_context``)
 # ---------------------------------------------------------------------------

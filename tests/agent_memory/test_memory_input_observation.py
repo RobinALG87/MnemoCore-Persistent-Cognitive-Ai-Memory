@@ -10,6 +10,7 @@ four-row revalidation matrix from Hugging Face discussion #194015.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 import threading
@@ -38,7 +39,7 @@ from mnemocore.agent_memory import (
     sqlite_observation,
     sqlite_store,
 )
-from mnemocore.agent_memory.schema import _GUARD_TRIGGER_SQL
+from mnemocore.agent_memory.schema import _GUARD_TRIGGER_SQL, _IMMUTABLE_TRIGGER_SQL
 from mnemocore.agent_memory.sqlite_observation import (
     _compute_memory_input_observations,
 )
@@ -1010,6 +1011,8 @@ _OBSERVATION_KEYS = {
     "truncated_at_ids",
     "cycle_detected",
     "quarantine_reason",
+    "prior_quarantine_reason",
+    "unreviewed_ancestor_ids",
     "origin_ref",
     "dependency_revision",
     "reason_codes",
@@ -1026,6 +1029,7 @@ _SOURCE_KEYS = {
     "eligibility_generation",
     "eligibility_changed_since_derivation",
     "quarantine_reason",
+    "prior_quarantine_reason",
     "checked",
 }
 
@@ -1102,3 +1106,350 @@ def test_models_validate_their_invariants() -> None:
     assert batch.get("other") is None
     with pytest.raises(KeyError):
         batch["other"]
+
+
+# ---------------------------------------------------------------------------
+# HF #194015 matrix, intermediate ancestors, quarantine reason & max_depth
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("origin", ["pre_aba", "post_aba"])
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "unreviewed_none",
+        "unreviewed_qr",
+        "reviewed_none",
+        "qr_then_review",
+        "review_then_qr",
+    ],
+)
+async def test_hf_194015_symmetric_depth_matrix(
+    tmp_path: Path, origin: str, scenario: str
+) -> None:
+    """Symmetric depth-2 matrix across origins, review, and quarantine+restore."""
+    from mnemocore.agent_memory.cache_context import compile_cache_stable_context
+    from mnemocore.agent_memory.context import (
+        REVIEW_STALE_MARKER,
+        SOURCE_REVISED_MARKER,
+        render_context_item,
+    )
+
+    clock = _Clock()
+    db = tmp_path / f"{origin}_{scenario}.db"
+    async with await AgentMemory.open(db, scope=SCOPE) as memory:
+        v1 = await memory.remember("Atlas listens on 8080.", kind=MemoryKind.FACT)
+        pre_handoff = await memory.remember_derived(
+            "Pre-ABA handoff: Atlas listens on 8080.", source_memory_ids=[v1.id]
+        )
+        pre_note = await memory.remember_derived(
+            NOTE, source_memory_ids=[pre_handoff.id]
+        )
+        _, v3 = await _aba(memory, v1, clock)
+        post_handoff = await memory.remember_derived(
+            "Post-ABA handoff: Atlas listens on 8080.", source_memory_ids=[v3.id]
+        )
+        post_note = await memory.remember_derived(
+            NOTE, source_memory_ids=[post_handoff.id]
+        )
+
+        if origin == "pre_aba":
+            handoff, note = pre_handoff, pre_note
+            origin_matches = False
+        else:
+            handoff, note = post_handoff, post_note
+            origin_matches = True
+
+        if scenario == "unreviewed_qr":
+            await memory.quarantine(v3.id, reason="disputed")
+            await memory.restore(v3.id)
+        elif scenario == "reviewed_none":
+            await memory.revalidate(handoff.id)
+            await memory.revalidate(note.id)
+        elif scenario == "qr_then_review":
+            await memory.quarantine(v3.id, reason="disputed")
+            await memory.restore(v3.id)
+            await memory.revalidate(handoff.id)
+            await memory.revalidate(note.id)
+        elif scenario == "review_then_qr":
+            await memory.revalidate(handoff.id)
+            await memory.revalidate(note.id)
+            await memory.quarantine(v3.id, reason="disputed")
+            await memory.restore(v3.id)
+
+        obs = _one(await _observe(memory, note.id), note.id)
+        verdict = (await memory.source_revisions([note.id]))[note.id]
+        receipt = await memory.explain(note.id)
+        pack = await memory.compile_context("Probe Atlas 8080", token_budget=4000)
+        items = {
+            item.receipt.memory_id: item
+            for level in ("core", "working", "episodic", "semantic", "procedural")
+            for item in getattr(pack, level)
+        }
+        item = items[note.id]
+        rendered = render_context_item(item)
+        cache_res = compile_cache_stable_context(
+            [await memory.get(note.id)], source_revisions={note.id: verdict}
+        )
+
+    assert (obs.required_count, obs.checked_count) == (2, 2)
+    assert obs.origin_matches_current is origin_matches
+    assert obs.quarantine_reason is None
+    if scenario in {"reviewed_none", "qr_then_review"} or (
+        origin == "post_aba" and scenario == "unreviewed_none"
+    ):
+        assert obs.unreviewed_ancestor_ids == ()
+    else:
+        assert obs.unreviewed_ancestor_ids == (handoff.id,)
+        assert "ANCESTOR_NOT_CURRENT" in obs.reason_codes
+
+    has_qr = scenario in {"unreviewed_qr", "qr_then_review", "review_then_qr"}
+    assert obs.eligibility_changed_since_derivation is has_qr
+    if has_qr:
+        assert obs.prior_quarantine_reason == "disputed"
+    else:
+        assert obs.prior_quarantine_reason is None
+
+    if scenario == "unreviewed_none":
+        expected_status = "stale" if origin == "pre_aba" else "current"
+        assert obs.status == expected_status
+        assert obs.revalidated is False
+        assert obs.review_current is False
+        assert verdict.eligibility_changed_since_review is False
+        assert verdict.review_current is False
+        assert receipt.eligibility_changed_since_review is False
+        assert item.eligibility_changed_since_review is False
+        assert REVIEW_STALE_MARKER not in rendered
+        assert (SOURCE_REVISED_MARKER in rendered) is (origin == "pre_aba")
+        assert cache_res.review_stale_ids == ()
+    elif scenario == "unreviewed_qr":
+        assert obs.status == "stale"
+        assert obs.revalidated is False
+        assert obs.review_current is False
+        assert "SOURCE_ELIGIBILITY_CHANGED" in obs.reason_codes
+        assert verdict.eligibility_changed_since_review is False
+        assert REVIEW_STALE_MARKER not in rendered
+        assert cache_res.review_stale_ids == ()
+    elif scenario in {"reviewed_none", "qr_then_review"}:
+        assert obs.status == "revalidated"
+        assert obs.revalidated is True
+        assert obs.review_current is True
+        assert obs.eligibility_changed_since_review is False
+        assert verdict.revalidated is True
+        assert verdict.eligibility_changed_since_review is False
+        assert verdict.review_current is True
+        assert receipt.review_current is True
+        assert item.review_current is True
+        assert rendered == item.content
+        assert cache_res.review_stale_ids == ()
+        assert cache_res.prefix_invalidated is False
+    else:  # review_then_qr
+        assert obs.status == "stale"
+        assert obs.revalidated is True
+        assert obs.review_current is False
+        assert obs.eligibility_changed_since_review is True
+        assert "REVIEW_PREDATES_ELIGIBILITY_CHANGE" in obs.reason_codes
+        assert verdict.revalidated is True
+        assert verdict.eligibility_changed_since_review is True
+        assert verdict.review_current is False
+        assert receipt.revalidated is True
+        assert receipt.eligibility_changed_since_review is True
+        assert receipt.review_current is False
+        assert item.revalidated is True
+        assert item.eligibility_changed_since_review is True
+        assert item.review_current is False
+        assert rendered.startswith(f"{REVIEW_STALE_MARKER} ")
+        assert cache_res.review_stale_ids == (note.id,)
+        assert REVIEW_STALE_MARKER in cache_res.stable_prefix
+        assert cache_res.prefix_invalidated is True
+
+
+async def test_checklist_only_revalidation_flags_stale_intermediate_ancestor(
+    memory: AgentMemory,
+) -> None:
+    clock = _Clock()
+    fact = await memory.remember("Atlas listens on 8080.", kind=MemoryKind.FACT)
+    handoff = await memory.remember_derived(
+        "Handoff: Atlas on 8080.", source_memory_ids=[fact.id]
+    )
+    checklist = await memory.remember_derived(NOTE, source_memory_ids=[handoff.id])
+
+    # Unreviewed handoff after quarantine+restore, only checklist revalidated.
+    await memory.quarantine(fact.id, reason="security")
+    await memory.restore(fact.id)
+    await memory.revalidate(checklist.id)
+    obs = _one(await _observe(memory, checklist.id, handoff.id), checklist.id)
+    assert obs.status == "revalidated"
+    assert obs.review_current is True
+    assert obs.unreviewed_ancestor_ids == (handoff.id,)
+    assert "ANCESTOR_NOT_CURRENT" in obs.reason_codes
+    assert obs.prior_quarantine_reason == "security"
+
+    # Revalidating handoff clears the ancestor signal.
+    await memory.revalidate(handoff.id)
+    both = _one(await _observe(memory, checklist.id), checklist.id)
+    assert both.unreviewed_ancestor_ids == ()
+    assert "ANCESTOR_NOT_CURRENT" not in both.reason_codes
+
+    # Both reviewed -> ABA -> only checklist revalidated -> handoff stale again.
+    await _aba(memory, fact, clock)
+    await memory.revalidate(checklist.id)
+    aba_obs = _one(await _observe(memory, checklist.id), checklist.id)
+    assert aba_obs.unreviewed_ancestor_ids == (handoff.id,)
+    assert "ANCESTOR_NOT_CURRENT" in aba_obs.reason_codes
+
+    # Revalidate handoff, then quarantine+restore root -> checklist-only re-review
+    # flags handoff because handoff's review now predates the eligibility change.
+    await memory.revalidate(handoff.id)
+    assert (
+        _one(await _observe(memory, checklist.id), checklist.id).unreviewed_ancestor_ids
+        == ()
+    )
+    current_fact_id = next(
+        s.current_revision_id
+        for s in _one(await _observe(memory, checklist.id), checklist.id).sources
+        if s.source_id == fact.id
+    )
+    assert current_fact_id is not None
+    await memory.quarantine(current_fact_id, reason="withdrawn")
+    await memory.restore(current_fact_id)
+    await memory.revalidate(checklist.id)
+    stale_rev_obs = _one(await _observe(memory, checklist.id), checklist.id)
+    assert stale_rev_obs.unreviewed_ancestor_ids == (handoff.id,)
+    assert "ANCESTOR_NOT_CURRENT" in stale_rev_obs.reason_codes
+
+
+async def test_prior_quarantine_reason_follows_audit_journal_seq_and_allowlist(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "reason_order.db"
+    async with await AgentMemory.open(db, scope=SCOPE) as memory:
+        source = await memory.remember("Atlas listens on 8080.", kind=MemoryKind.FACT)
+        note = await memory.remember_derived(NOTE, source_memory_ids=[source.id])
+        await memory.quarantine(source.id, reason="disputed")
+        await memory.restore(source.id)
+        await memory.quarantine(source.id, reason="secret-free-text-canary")
+        await memory.restore(source.id)
+
+        # Verify restored reason is allowlisted and free text never leaks.
+        obs = _one(await _observe(memory, note.id), note.id)
+        assert obs.quarantine_reason is None
+        assert obs.prior_quarantine_reason == "unspecified"
+        assert obs.sources[0].quarantine_reason is None
+        assert obs.sources[0].prior_quarantine_reason == "unspecified"
+        assert "canary" not in json.dumps(obs.to_dict())
+
+    # Insert a newer-timestamped quarantine event with NO matching journal bump
+    # (simulating clock skew where an earlier event_id has a later occurred_at);
+    # observation must still pick the event referenced by the highest journal seq.
+    with closing(sqlite3.connect(db)) as conn:
+        first_q_id = conn.execute(
+            "SELECT id FROM memory_events WHERE scope_key = ? AND event_type = 'quarantined' "
+            "AND payload_json LIKE '%disputed%'",
+            (SCOPE.scope_key,),
+        ).fetchone()[0]
+        # The immutability trigger lives in _IMMUTABLE_TRIGGER_SQL; restore it
+        # verbatim so the schema validator accepts the reopened database.
+        trigger_sql = _IMMUTABLE_TRIGGER_SQL["trg_memory_events_immutable_update"]
+        conn.execute("DROP TRIGGER IF EXISTS trg_memory_events_immutable_update")
+        try:
+            conn.execute(
+                "UPDATE memory_events SET occurred_at = '2099-01-01T00:00:00.000000Z' WHERE id = ?",
+                (first_q_id,),
+            )
+            conn.commit()
+        finally:
+            conn.execute(trigger_sql)
+            conn.commit()
+    async with await AgentMemory.open(db, scope=SCOPE) as memory:
+        obs_after = _one(await _observe(memory, note.id), note.id)
+    assert obs_after.prior_quarantine_reason == "unspecified"
+    assert obs_after.sources[0].prior_quarantine_reason == "unspecified"
+
+
+async def test_max_depth_parity_and_custom_store_compatibility(tmp_path: Path) -> None:
+    db = tmp_path / "depth.db"
+    async with await AgentMemory.open(db, scope=SCOPE) as memory:
+        root = await memory.remember("Root fact", kind=MemoryKind.FACT)
+        chain = [root]
+        for idx in range(18):
+            chain.append(
+                await memory.remember_derived(
+                    f"Level {idx}", source_memory_ids=[chain[-1].id]
+                )
+            )
+        tail = chain[-1]
+        # Default 16 truncates; max_depth=20 succeeds on all facades.
+        assert (await memory.source_revisions([tail.id]))[
+            tail.id
+        ].source_revised_since_derivation is True
+        assert (await memory.source_revisions([tail.id], max_depth=20))[
+            tail.id
+        ].source_revised_since_derivation is False
+        assert (await memory.revalidate(tail.id, max_depth=20)).revalidated is True
+        obs = _one(await _observe(memory, tail.id, max_depth=20), tail.id)
+        assert obs.lineage_complete is True
+        assert obs.review_current is True
+        assert obs.required_count == 18
+
+    # SyncAgentMemory refuses to run on a thread with a running event loop, so
+    # the sync facade is exercised from a worker thread.
+    def _sync_facade_checks() -> None:
+        sess_scope = MemoryScope(
+            tenant_id=SCOPE.tenant_id,
+            user_id=SCOPE.user_id,
+            agent_id=SCOPE.agent_id,
+            project_id=SCOPE.project_id,
+            session_id="s-depth",
+        )
+        with SyncAgentMemory.open(db, scope=sess_scope) as sess_writer:
+            s_chain = [sess_writer.remember("Session root", kind=MemoryKind.FACT)]
+            for idx in range(18):
+                s_chain.append(
+                    sess_writer.remember_derived(
+                        f"Session level {idx}", source_memory_ids=[s_chain[-1].id]
+                    )
+                )
+            s_tail = s_chain[-1].id
+        with SyncAgentMemory.open(db, scope=SCOPE) as sync_mem:
+            assert (
+                sync_mem.source_revisions([tail.id], max_depth=20)[tail.id].revalidated
+                is True
+            )
+            assert sync_mem.revalidate(tail.id, max_depth=20).revalidated is True
+            session = sync_mem.start_session(session_id="s-depth")
+            # Exact-scope isolation: base-scope tail is absent from session.
+            assert session.source_revisions([tail.id], max_depth=20) == {}
+            # Real 18-level chain inside session scope verifies max_depth forwarding.
+            default_verdict = session.source_revisions([s_tail])[s_tail]
+            assert default_verdict.source_revised_since_derivation is True
+            deep_verdict = session.source_revisions([s_tail], max_depth=20)[s_tail]
+            assert deep_verdict.source_revised_since_derivation is False
+
+    await asyncio.to_thread(_sync_facade_checks)
+
+    class _NoMaxDepthStore:
+        async def source_revisions(
+            self, scope: MemoryScope, memory_ids: Any
+        ) -> dict[str, Any]:
+            return {}
+
+        async def revalidate(
+            self,
+            scope: MemoryScope,
+            memory_id: str,
+            *,
+            reason: str = "",
+            actor: str = "",
+        ) -> Any:
+            from mnemocore.agent_memory.models import SourceRevision
+
+            return SourceRevision(memory_id=memory_id, revalidated=True)
+
+    compat = AgentMemory(_NoMaxDepthStore(), SCOPE)  # type: ignore[arg-type]
+    assert await compat.source_revisions(["m"]) == {}
+    assert (await compat.revalidate("m")).revalidated is True
+    with pytest.raises(StorageError, match="max_depth"):
+        await compat.source_revisions(["m"], max_depth=20)
+    with pytest.raises(StorageError, match="max_depth"):
+        await compat.revalidate("m", max_depth=20)

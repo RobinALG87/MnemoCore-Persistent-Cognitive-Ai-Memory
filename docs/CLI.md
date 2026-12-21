@@ -28,7 +28,7 @@ python -m mnemocore.cli.v3_cli --help
 | Command | Arguments and options | Description |
 | --- | --- | --- |
 | `mnemocore-v3 remember` | `<content>` `--kind` `--confidence` `--metadata` `--idempotency-key` | Persist a new memory. |
-| `mnemocore-v3 recall` | `<query>` `--limit` `--kind` | Search memories using hybrid lexical + HDV retrieval. |
+| `mnemocore-v3 recall` | `<query>` `--limit` `--kind` `--max-depth` | Search memories using hybrid lexical + HDV retrieval. |
 | `mnemocore-v3 history` | `<memory_id>` | Show audit/event history for a memory ID. |
 | `mnemocore-v3 stats` | - | Show memory counts by status and kind for the bound scope. |
 | `mnemocore-v3 mcp` | `--allow-write` `--allow-export` `--model` `--admission` `--memory-review` `--review-approved-ids` `--review-approved-file` `--review-max-notes` `--review-max-input-tokens` `--review-max-output-tokens` `--review-max-per-session` `--candidate-budget` `--max-payload-bytes` | Run the zero-daemon v3 stdio MCP server. |
@@ -42,11 +42,12 @@ python -m mnemocore.cli.v3_cli --help
 | `mnemocore-v3 blocks list` | - | List pinned memory blocks. |
 | `mnemocore-v3 blocks set` | `<label>` `<value>` `--description` `--char-limit` `--read-only` | Create or replace a pinned block. |
 | `mnemocore-v3 blocks append` | `<label>` `<text>` `--expected-version` | Append text to an existing mutable pinned block. |
-| `mnemocore-v3 compile-context` | `--query` `--limit` `--model` `--max-pinned-bytes` `--max-pinned-lines` `--observation-token-budget` `--tail-token-budget` | Compile a prompt-cache-stable context from blocks, active records, and optional query. |
+| `mnemocore-v3 compile-context` | `--query` `--limit` `--model` `--max-depth` `--max-pinned-bytes` `--max-pinned-lines` `--observation-token-budget` `--tail-token-budget` | Compile a prompt-cache-stable context from blocks, active records, and optional query. |
 | `mnemocore-v3 quarantine` | `<memory_id>` `--reason` | Quarantine an active memory record from default recall, export, and review. |
 | `mnemocore-v3 restore` | `<memory_id>` `--reason` | Restore a quarantined memory record back to active status. |
-| `mnemocore-v3 revalidate` | `<memory_id>` `--reason` `--actor` | Re-affirm a derived memory against the current revisions of its sources. |
+| `mnemocore-v3 revalidate` | `<memory_id>` `--reason` `--actor` `--max-depth` | Re-affirm a derived memory against the current revisions of its sources. |
 | `mnemocore-v3 trace-downstream` | `<memory_id>` | Trace all memories transitively derived from a root memory ID. |
+| `mnemocore-v3 observe-inputs` | `<memory_ids>` `--max-depth` | Read-only observation of derived-memory inputs and lineage coverage. |
 | `mnemocore-v3 relation` | - | Manage bitemporal relations between memories in the bound scope. |
 | `mnemocore-v3 relation add` | `<source_id>` `<target_id>` `<relation_type>` `--valid-from` `--valid-to` `--confidence` | Idempotently add a bitemporal relation. |
 | `mnemocore-v3 relation invalidate` | `<relation_id>` `--effective-at` `--reason` | Close an active relation at effective_at. |
@@ -111,8 +112,9 @@ mnemocore-v3 --db ./memory.db recall "SQLite journal mode" --limit 5 --kind deci
 | `query` | *(required)* | Natural-language or keyword search query. |
 | `--limit` | `10` | Maximum number of hits to return. |
 | `--kind` | *(none)* | Optional `MemoryKind` filter applied before ranking and truncation. |
+| `--max-depth N` | `16` | Maximum derivation lineage depth for revision verdicts (`1` to `256`). |
 
-Each `--json` result carries `source_revised_since_derivation`, `stale_source_ids`, `unavailable_source_ids` and `revalidated` (see [`revalidate`](#revalidate)); the text output prefixes a source-revised hit with `[SOURCE REVISED SINCE DERIVATION]`, followed by `[SOURCE QUARANTINED OR REMOVED]` when a stale source was quarantined, forgotten or removed. Stored text that imitates either marker is printed as `[ESCAPED_SOURCE_REVISED_MARKER]` or `[ESCAPED_SOURCE_UNAVAILABLE_MARKER]`.
+Each `--json` result carries `source_revised_since_derivation`, `stale_source_ids`, `unavailable_source_ids`, `revalidated`, `eligibility_changed_since_review` and `review_current` (see [`revalidate`](#revalidate)); the text output prefixes a source-revised hit with `[SOURCE REVISED SINCE DERIVATION]`, followed by `[SOURCE QUARANTINED OR REMOVED]` when a stale source was quarantined, forgotten or removed, and emits `[REVIEW PREDATES ELIGIBILITY CHANGE]` when a live native review predates a quarantine, restore or forget event (alone or appended). Stored text that imitates any of the three markers is printed as `[ESCAPED_SOURCE_REVISED_MARKER]`, `[ESCAPED_SOURCE_UNAVAILABLE_MARKER]` or `[ESCAPED_REVIEW_STALE_MARKER]`.
 
 > **Single-record lookup**: Use `history <memory_id>` for full event history on the CLI, `memory.get(memory_id)` in Python, or `memory_get` over MCP.
 
@@ -198,10 +200,11 @@ mnemocore-v3 --db ./memory.db compile-context --query "SQLite" --model claude-so
 | `--max-pinned-lines N` | library default | Maximum lines for pinned core blocks. |
 | `--observation-token-budget N` | library default | Token budget for the observation prefix. |
 | `--tail-token-budget N` | library default | Token budget for the dynamic tail. |
+| `--max-depth N` | `16` | Maximum derivation lineage depth for revision verdicts (`1` to `256`). |
 
 Budget flags that are omitted fall back to the `CacheStableContextConfig` defaults, so output without them is unchanged. Each budget flag must be an integer from `1` up to a per-flag maximum (`build_context_config` in `src/mnemocore/_surface.py`); anything else is rejected with a message on `stderr` and exit status `1`. Covered by `tests/integrations/test_v3_cli.py::test_cli_compile_context_shares_mcp_options_and_output`.
 
-`--json` also reports `skipped_count` (eligible records and tail hits left out by the budgets), `skipped_ids` (the first 100 of them; `skipped_count > len(skipped_ids)` means the list was truncated) and `source_revised_ids` (rendered records marked `[SOURCE REVISED SINCE DERIVATION]` because a source of theirs was revised after they were derived), plus `source_revisions_checked` (`true` when the store supplied those verdicts) and the coverage counts `source_revisions_expected_count`, `source_revisions_checked_count` and `source_revisions_unchecked_ids`.
+`--json` also reports `skipped_count` (eligible records and tail hits left out by the budgets), `skipped_ids` (the first 100 of them; `skipped_count > len(skipped_ids)` means the list was truncated), `source_revised_ids` (rendered records marked `[SOURCE REVISED SINCE DERIVATION]` because a source of theirs was revised after they were derived) and `review_stale_ids` (distinct rendered records marked `[REVIEW PREDATES ELIGIBILITY CHANGE]` because a live native review predates an eligibility change), plus `source_revisions_checked` (`true` when the store supplied those verdicts) and the coverage counts `source_revisions_expected_count`, `source_revisions_checked_count` and `source_revisions_unchecked_ids`.
 
 ---
 
@@ -228,10 +231,22 @@ mnemocore-v3 --db ./memory.db restore <memory_id> --reason "verified_clean"
 Record that a derived memory was re-checked against the current revisions of its sources. This clears its `source_revised_since_derivation` flag until any source is revised again. It appends one content-free `revalidated` audit-journal entry and changes nothing else; trust and attestation are never raised. Only SHA-256 digests of `--reason` and `--actor` are stored. `--reason`, when given, must not be blank or whitespace-only.
 
 ```bash
-mnemocore-v3 --db ./memory.db revalidate <memory_id> --reason "re-checked with on-call" --actor oncall --json
+mnemocore-v3 --db ./memory.db revalidate <memory_id> --reason "re-checked with on-call" --actor oncall --max-depth 32 --json
 ```
 
+`--max-depth` accepts an integer from `1` to `256` (default `16`). `--json` includes `eligibility_changed_since_review` and `review_current` alongside `revalidated`; the text output appends `[REVIEW PREDATES ELIGIBILITY CHANGE]` if `eligibility_changed_since_review` is true.
+
 The command fails (exit status `1`) for a memory that is not active or is not derived, for a lineage deeper than the depth bound, and when a source is quarantined or forgotten or has no single active revision. A source that is absent from the scope (for example erased) does not block it; it is recorded as absent, and the flag returns if that source reappears.
+
+### `observe-inputs`
+
+Read-only batch observation of one or more memory IDs and their transitive derivation inputs inside one SQLite read snapshot of the exact bound scope. Refuses a missing `--db` without creating a file. Accepts up to `1,000` distinct IDs (`MAX_OBSERVATION_IDS`) and `--max-depth` in `1..256` (default `16`).
+
+```bash
+mnemocore-v3 --db ./memory.db observe-inputs <memory_id_1> <memory_id_2> --max-depth 16 --json
+```
+
+`--json` emits the `mnemocore.memory-input-observation/1` payload (see [`MEMORY_INPUT_OBSERVATION.md`](MEMORY_INPUT_OBSERVATION.md)). Text output reports `schema`, `journal_seq`, `max_depth`, request/available counts, per-record `status`, `record_status`, `review_current`, `revalidated`, `lineage_complete`, `checked`, `reasons`, and (when present) allowlisted `prior_quarantine_reason` and `unreviewed_ancestors`. IDs outside the scope return an opaque unavailable observation (`RECORD_UNAVAILABLE`).
 
 ### `trace-downstream`
 

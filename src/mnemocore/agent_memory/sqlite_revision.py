@@ -36,12 +36,19 @@ from .errors import (
 from .hashchain import (
     REVALIDATED_EVENT_TYPE,
     _digests_equal,
+    _erased_memory_ids,
     _parse_revalidation_payload,
     _revalidation_anchors,
     append_journal_entry,
     revalidation_ancestry_digest,
 )
-from .models import MemoryScope, MemoryStatus, SourceRevision, _normalize_identifier
+from .models import (
+    MemoryEventType,
+    MemoryScope,
+    MemoryStatus,
+    SourceRevision,
+    _normalize_identifier,
+)
 from .provenance import (
     Provenance,
     _has_control_or_format,
@@ -54,6 +61,13 @@ DEFAULT_MAX_LINEAGE_DEPTH = 16
 MAX_LINEAGE_DEPTH = 256
 
 _ACTIVE = MemoryStatus.ACTIVE.value
+_ELIGIBILITY_EVENT_TYPES = frozenset(
+    {
+        MemoryEventType.QUARANTINED.value,
+        MemoryEventType.RESTORED.value,
+        MemoryEventType.FORGOTTEN.value,
+    }
+)
 # Statuses an ancestor may have and still be re-anchored to a live head.
 # Quarantined, forgotten or unknown ancestors block revalidation; a missing
 # ancestor (no row in the scope) is anchored explicitly as absent.
@@ -359,6 +373,75 @@ def _live_revalidations(
     return recorded
 
 
+def _eligibility_changed_after_review(
+    connection: sqlite3.Connection,
+    scope_key: str,
+    revalidated_ids: Sequence[str],
+    lineages: Mapping[str, _Lineage],
+    heads: Mapping[str, str | None],
+) -> dict[str, bool]:
+    """Check whether any live native review predates an eligibility journal entry.
+
+    Only called when at least one requested memory has ``revalidated=True``, so
+    unreviewed or plain memories incur zero extra queries.
+    """
+    if not revalidated_ids:
+        return {}
+    wanted = set(revalidated_ids)
+    for memory_id in revalidated_ids:
+        for ancestor in lineages[memory_id].ancestors:
+            wanted.add(ancestor)
+            head = heads.get(ancestor)
+            if head is not None:
+                wanted.add(head)
+    event_types = sorted(_ELIGIBILITY_EVENT_TYPES | {REVALIDATED_EVENT_TYPE, "erased"})
+    review_seq: dict[str, int] = {}
+    eligibility: dict[str, list[int]] = {}
+    for seq, event_type, memory_id, payload_json in connection.execute(
+        f"""
+        SELECT seq, event_type, memory_id, payload_json
+        FROM audit_journal
+        WHERE scope_key = ? AND event_type IN ({_placeholders(event_types)})
+        ORDER BY seq
+        """,
+        (scope_key, *event_types),
+    ):
+        if event_type == "erased":
+            erased = set(_erased_memory_ids(payload_json))
+            if memory_id is not None:
+                erased.add(str(memory_id))
+            for erased_id in erased & wanted:
+                review_seq.pop(erased_id, None)
+                eligibility.pop(erased_id, None)
+            continue
+        if memory_id is None or str(memory_id) not in wanted:
+            continue
+        mid = str(memory_id)
+        if event_type in _ELIGIBILITY_EVENT_TYPES:
+            eligibility.setdefault(mid, []).append(int(seq))
+        else:
+            review_seq[mid] = int(seq)
+    result: dict[str, bool] = {}
+    for memory_id in revalidated_ids:
+        seq = review_seq.get(memory_id)
+        if seq is None:
+            result[memory_id] = False
+            continue
+        touched = {
+            memory_id,
+            *lineages[memory_id].ancestors,
+            *(
+                head
+                for ancestor in lineages[memory_id].ancestors
+                if (head := heads.get(ancestor)) is not None
+            ),
+        }
+        result[memory_id] = any(
+            event > seq for mid in touched for event in eligibility.get(mid, ())
+        )
+    return result
+
+
 def _compute_source_revisions(
     connection: sqlite3.Connection,
     scope_key: str,
@@ -372,7 +455,24 @@ def _compute_source_revisions(
         sorted(set().union(*(lineages[memory_id].ancestors for memory_id in derived)))
     )
     revalidations = _live_revalidations(connection, scope_key, derived)
-    return _source_revision_verdicts(graph, lineages, heads, revalidations)
+    verdicts = _source_revision_verdicts(graph, lineages, heads, revalidations)
+    revalidated_ids = [
+        memory_id for memory_id, verdict in verdicts.items() if verdict.revalidated
+    ]
+    if not revalidated_ids:
+        return verdicts
+    changed = _eligibility_changed_after_review(
+        connection, scope_key, revalidated_ids, lineages, heads
+    )
+    if not any(changed.values()):
+        return verdicts
+    return _source_revision_verdicts(
+        graph,
+        lineages,
+        heads,
+        revalidations,
+        eligibility_changed_after_review=changed,
+    )
 
 
 def _source_revision_verdicts(
@@ -380,6 +480,8 @@ def _source_revision_verdicts(
     lineages: Mapping[str, _Lineage],
     heads: Mapping[str, str | None],
     revalidations: Mapping[str, Mapping[str, str | None]],
+    *,
+    eligibility_changed_after_review: Mapping[str, bool] | None = None,
 ) -> dict[str, SourceRevision]:
     """Native verdicts from already-resolved lineage, heads and revalidations.
 
@@ -404,16 +506,24 @@ def _source_revision_verdicts(
                     or recorded[ancestor] != head
                 ):
                     stale.add(ancestor)
+        is_revalidated = recorded is not None and not stale
         verdicts[memory_id] = SourceRevision(
             memory_id=memory_id,
             source_revised_since_derivation=bool(stale),
             stale_source_ids=tuple(sorted(stale)),
-            revalidated=recorded is not None and not stale,
+            revalidated=is_revalidated,
             unavailable_source_ids=tuple(
                 sorted(
                     ancestor
                     for ancestor in stale
                     if _unavailable(graph, ancestor, heads.get(ancestor))
+                )
+            ),
+            eligibility_changed_since_review=(
+                is_revalidated
+                and bool(
+                    eligibility_changed_after_review
+                    and eligibility_changed_after_review.get(memory_id)
                 )
             ),
         )
