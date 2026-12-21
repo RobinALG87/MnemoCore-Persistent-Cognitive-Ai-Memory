@@ -30,16 +30,16 @@ retrieval-only replays are freshly reproduced in [PERFORMANCE.md](PERFORMANCE.md
 and the packaging smoke (wheel + sdist, clean venv, entry points, `py.typed`)
 is green.
 
-### Release channel status (verified 2026-12-20)
+### Release channel status (verified 2026-12-21)
 
 | Channel | Published version | Notes |
 | --- | --- | --- |
-| GitHub `main` | `7.4.0` | Release PR `release/v7.4.0` |
-| GitHub Release | `v7.4.0` | Pending (planned 2026-12-21) |
-| PyPI (`mnemocore`) | `7.4.0` | Pending publish after release; `Development Status :: 5 - Production/Stable` |
-| Hugging Face Model (`Granis87/MnemoCore`) | `7.4.0` | Pending sync via `release-publish.yml` / `hf-sync.yml` |
-| Hugging Face Space (`Granis87/MnemoCore-Demo`) | `7.4.0` | Pending sync (`sdk: static`) |
-| Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`) | `7.0.2` | Repo `server.json` is `7.4.0`; registry republish pending |
+| GitHub `main` | `7.4.0` | Merged via PR #83 (`3a2aa7a`) |
+| GitHub Release | `v7.4.0` | Published (`release-publish.yml` run `50797856474`) |
+| PyPI (`mnemocore`) | `7.4.0` | Published; `Development Status :: 5 - Production/Stable` |
+| Hugging Face Model (`Granis87/MnemoCore`) | `7.4.0` | Synced via `hf-sync.yml` run `50798355408` |
+| Hugging Face Space (`Granis87/MnemoCore-Demo`) | `7.4.0` | Synced (`sdk: static`) |
+| Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`) | `7.4.0` | Active (`isLatest=true`), published via GitHub OIDC (`mcp-registry-publish.yml` run `50804622191`) |
 
 See [`CHANGELOG.md`](../CHANGELOG.md) for the per-release record,
 [`PERFORMANCE.md`](PERFORMANCE.md) for the single source of benchmark and latency
