@@ -64,7 +64,7 @@ from .sqlite_provenance import (
 )
 from .sqlite_rebuild import _rebuild
 from .sqlite_recall import _apply_hdv_rerank as _recall_apply_hdv_rerank
-from .sqlite_recall import _recall
+from .sqlite_recall import _lexical_candidates, _recall
 from .sqlite_recall import _rows_to_recall_results as _recall_rows_to_recall_results
 from .sqlite_relations import (
     MemoryRelation,
@@ -516,6 +516,24 @@ class SQLiteMemoryStore:
             status=status,
             limit=limit,
             offset=offset,
+        )
+
+    async def lexical_candidates(
+        self,
+        scope: MemoryScope,
+        terms: Sequence[str],
+        *,
+        status: MemoryStatus = MemoryStatus.ACTIVE,
+        kind: Optional[MemoryKind] = None,
+        limit: int = 200,
+    ) -> builtins.list[MemoryRecord]:
+        """Search the whole exact scope for records matching any of *terms*.
+
+        Candidate generation for the hybrid runtime, not a ranking: up to
+        *limit* content matches plus up to *limit* recall-keyword matches.
+        """
+        return await self._run(
+            _lexical_candidates, scope, terms, status=status, kind=kind, limit=limit
         )
 
     async def history(

@@ -915,13 +915,15 @@ def _remember_many(
 
 # A supersession closes exactly one active lifecycle at the same instant
 # that the source row is updated. Keep the original end, including SQL NULL.
+# Unary plus keeps the planner off the (scope_key, status) lifecycle index, which
+# scans every active row in the scope per record; memory_id is the selective key.
 _SELECT_WITH_PRIOR_INTERVAL = """
     SELECT m.*, prior.known_to AS superseded_at, prior.valid_to AS previous_valid_to
     FROM memories AS m
     LEFT JOIN memory_lifecycle AS prior
       ON m.status = 'superseded'
-     AND prior.memory_id = m.id AND prior.scope_key = m.scope_key
-     AND prior.status = 'active' AND prior.known_to = m.updated_at
+     AND prior.memory_id = m.id AND +prior.scope_key = m.scope_key
+     AND +prior.status = 'active' AND prior.known_to = m.updated_at
 """
 
 
@@ -1038,7 +1040,7 @@ def _forget(
                     """
                     UPDATE memory_lifecycle
                     SET known_to = ?
-                    WHERE memory_id = ? AND scope_key = ? AND status = ?
+                    WHERE memory_id = ? AND +scope_key = ? AND +status = ?
                       AND known_to IS NULL
                     """,
                     (
@@ -1408,7 +1410,7 @@ def _supersede(
                     """
                     UPDATE memory_lifecycle
                     SET known_to = ?
-                    WHERE memory_id = ? AND scope_key = ? AND status = ?
+                    WHERE memory_id = ? AND +scope_key = ? AND +status = ?
                       AND known_to IS NULL
                     """,
                     (
@@ -1577,18 +1579,20 @@ def _list(
     normalized_kind = (
         _coerce_enum(kind, MemoryKind, "kind") if kind is not None else None
     )
-    sql = (
+    # Page over narrow rows first, so the sort never carries full contents.
+    page = "SELECT id FROM memories WHERE scope_key = ? AND status = ?"
+    parameters: list[Any] = [scope.scope_key, normalized_status.value]
+    if normalized_kind is not None:
+        page += " AND kind = ?"
+        parameters.append(normalized_kind.value)
+    page += " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+    parameters.extend((limit, offset))
+    select = (
         _SELECT_WITH_PRIOR_INTERVAL
         if normalized_status == MemoryStatus.SUPERSEDED
         else "SELECT m.* FROM memories AS m"
     )
-    sql += " WHERE m.scope_key = ? AND m.status = ?"
-    parameters: list[Any] = [scope.scope_key, normalized_status.value]
-    if normalized_kind is not None:
-        sql += " AND m.kind = ?"
-        parameters.append(normalized_kind.value)
-    sql += " ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?"
-    parameters.extend((limit, offset))
+    sql = f"{select} WHERE m.id IN ({page}) ORDER BY m.created_at DESC, m.id DESC"
     try:
         with _connection_scope(path) as connection:
             connection.row_factory = sqlite3.Row

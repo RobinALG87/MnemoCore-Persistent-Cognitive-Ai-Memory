@@ -20,7 +20,13 @@ class ExactScopeError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class RetrievalObservability:
-    """Content-free details for the most recent bounded candidate scan."""
+    """Content-free details for the most recent bounded candidate scan.
+
+    ``candidate_count`` counts the warm pool, which holds at most the runtime's
+    candidate budget. ``pool_truncated`` is ``True`` when the scope holds more
+    records than that pool; ``overflow_count`` is how many of the older records
+    a scope-wide lexical search added to this query.
+    """
 
     candidate_count: int
     scoring_version: str = SCORING_VERSION
@@ -29,6 +35,8 @@ class RetrievalObservability:
     intent: str | None = None
     ppr_used: bool = False
     fts_backend: str | None = None
+    pool_truncated: bool = False
+    overflow_count: int = 0
 
     def __post_init__(self) -> None:
         if (

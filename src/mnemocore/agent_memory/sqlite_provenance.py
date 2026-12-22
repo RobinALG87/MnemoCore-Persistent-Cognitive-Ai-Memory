@@ -149,7 +149,7 @@ def _quarantine(
                     """
                     UPDATE memory_lifecycle
                     SET known_to = ?
-                    WHERE memory_id = ? AND scope_key = ? AND status = ?
+                    WHERE memory_id = ? AND +scope_key = ? AND +status = ?
                       AND known_to IS NULL
                     """,
                     (
@@ -342,7 +342,7 @@ def _restore(
                     """
                     UPDATE memory_lifecycle
                     SET known_to = ?
-                    WHERE memory_id = ? AND scope_key = ? AND status = ?
+                    WHERE memory_id = ? AND +scope_key = ? AND +status = ?
                       AND known_to IS NULL
                     """,
                     (

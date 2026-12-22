@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Memories beyond the candidate budget are found again.** `HybridMemoryRuntime`, and with it CLI `recall` and MCP `memory_search`, kept only the newest `candidate_budget` records (default 5,000) in its warm pool. In a larger scope every older memory was silently unreachable: the answer was "No matching memories found", although core `AgentMemory.recall()` found it. When a scope holds more records than the pool, the whole scope is now also searched through the canonical FTS table and the recall keywords, and the matches are ranked together with the pool. Results within the budget are unchanged. `RetrievalObservability` gains `pool_truncated` and `overflow_count`; `candidate_count` still counts the warm pool only. The test `test_recall_candidate_budget_bounds_paged_scan` had pinned the old behaviour (it asserted that the best match was *not* returned) and was replaced by `test_candidate_budget_bounds_the_pool_without_hiding_older_matches`.
+- **Core `recall()` no longer matches on English stopwords** when the query has other words. "What is the capital of France?" used to return every note containing "what", "is" or "the". A query made only of stopwords is still searched as before.
+- **Lifecycle lookups use the `memory_id` index.** The query planner chose the `(scope_key, status)` index and scanned every active row in the scope per record in `get()` of a superseded memory, `list(status=SUPERSEDED)`, `supersede()`, `forget()`, `quarantine()` and `restore()`. `list()` now sorts ids instead of full rows. No schema or index change.
+
 ## [7.4.0] - 2026-12-21
 
 ### Added

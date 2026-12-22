@@ -537,7 +537,7 @@ async def test_recall_pages_past_one_thousand_scope_local_candidates_and_reports
 
 
 @pytest.mark.asyncio
-async def test_recall_candidate_budget_bounds_paged_scan(tmp_path):
+async def test_candidate_budget_bounds_the_pool_without_hiding_older_matches(tmp_path):
     scope = _scope("local")
     async with await AgentMemory.open(tmp_path / "memory.db", scope=scope) as memory:
         target = await memory.remember("needle precise ranking phrase")
@@ -551,8 +551,11 @@ async def test_recall_candidate_budget_bounds_paged_scan(tmp_path):
         runtime = HybridMemoryRuntime(memory, scope=scope, candidate_budget=1000)
         results = await runtime.recall(scope, "needle precise ranking phrase")
 
-    assert target.id not in {result.memory.id for result in results}
+    # The warm pool stays bounded, but the best match is older than the pool and
+    # must still be found.
+    assert results[0].memory.id == target.id
     assert runtime.last_retrieval_observability.candidate_count == 1000
+    assert runtime.last_retrieval_observability.pool_truncated is True
 
 
 @pytest.mark.asyncio

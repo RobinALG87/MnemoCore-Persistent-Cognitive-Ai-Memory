@@ -8,6 +8,7 @@ import statistics
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -95,6 +96,9 @@ DEFAULT_CANDIDATE_BUDGET = 5_000
 MAX_CANDIDATE_BUDGET = 10_000
 DEFAULT_RUNTIME_PREFILTER_THRESHOLD = 1_500
 _CANDIDATE_PAGE_SIZE = 1_000
+# Records a scope-wide search may add per channel once the pool is truncated.
+_OVERFLOW_CANDIDATES = 200
+_OVERFLOW_CANDIDATES_TEMPORAL = 1_000
 _PPR_INHIBITION_DECAY = 0.85
 
 
@@ -359,6 +363,7 @@ def _execute_planned_retrieval(
     active_records: tuple[MemoryRecord, ...],
     graph_active_records: tuple[MemoryRecord, ...],
     superseded_records: tuple[MemoryRecord, ...],
+    overflow_records: tuple[MemoryRecord, ...],
     fts_index: ScopedFTSIndex,
     vector_cache: ScopedHDVCache,
     embedding_cache: ScopedEmbeddingCache | None,
@@ -385,14 +390,14 @@ def _execute_planned_retrieval(
     temporal_active = enable_planning and _has_temporal_filter(plan)
     if temporal_active:
         combined: dict[str, MemoryRecord] = {r.id: r for r in active_records}
-        for rec in superseded_records:
+        for rec in (*superseded_records, *overflow_records):
             combined.setdefault(rec.id, rec)
         pool: Sequence[MemoryRecord] = filter_records_by_temporal_plan(
             tuple(combined.values()), plan.temporal
         )
         can_reuse_fts = False
     else:
-        pool = active_records
+        pool = (*active_records, *overflow_records)
         can_reuse_fts = (
             kind_filter is None or len(active_records) <= retriever._prefilter_threshold
         )
@@ -406,8 +411,9 @@ def _execute_planned_retrieval(
         visible_records.append(record)
 
     # Candidate count reflects the full visible scope-budgeted pool before
-    # query-specific pruning.
-    candidate_count = len(visible_records)
+    # query-specific pruning; overflow records are reported separately.
+    overflow_ids = {record.id for record in overflow_records}
+    candidate_count = sum(1 for r in visible_records if r.id not in overflow_ids)
     effective_query = plan.effective_query if enable_planning else query
     stage1_limit = max(limit * 3, 20) if (enable_ppr and plan.use_ppr) else limit
     request = RetrievalRequest(scope=scope, query=effective_query, limit=stage1_limit)
@@ -455,20 +461,25 @@ def _execute_planned_retrieval(
         else None
     )
 
-    response = active_retriever.retrieve_with_abstention(
-        request,
-        visible_records,
-        fts_index=fts_index if can_reuse_fts else None,
-        vector_cache=vector_cache,
-        utility_scores=utility_scores,
-        hidden_memory_ids=hidden_set if hidden_set else None,
-        utility_weight=utility_weight,
-        decay=active_decay,
-        reference_time=reference_time,
-        strategy_boosts=strategy_boosts,
-        embedding_cache=embedding_cache,
-        historical=temporal_active,
-    )
+    with (
+        fts_index.overlay(overflow_records)
+        if (can_reuse_fts and overflow_records)
+        else nullcontext()
+    ):
+        response = active_retriever.retrieve_with_abstention(
+            request,
+            visible_records,
+            fts_index=fts_index if can_reuse_fts else None,
+            vector_cache=vector_cache,
+            utility_scores=utility_scores,
+            hidden_memory_ids=hidden_set if hidden_set else None,
+            utility_weight=utility_weight,
+            decay=active_decay,
+            reference_time=reference_time,
+            strategy_boosts=strategy_boosts,
+            embedding_cache=embedding_cache,
+            historical=temporal_active,
+        )
 
     ppr_hits: tuple[AssociativeHit, ...] = ()
     final_results = response.results
@@ -737,6 +748,7 @@ class HybridMemoryRuntime:
             self._cached_active_records: tuple[MemoryRecord, ...] = ()
             self._cached_superseded_records: tuple[MemoryRecord, ...] = ()
             self._superseded_loaded: bool = False
+            self._pool_truncated: bool = False
             self._last_retrieval_observability = RetrievalObservability(
                 candidate_count=0
             )
@@ -854,7 +866,45 @@ class HybridMemoryRuntime:
         if self._embedding_cache is not None:
             self._embedding_cache.sync_with(active_records)
         self._graph_index.prune_missing({rec.id for rec in active_records})
+        self._pool_truncated = (
+            len(active_records) >= self._candidate_budget
+            if current_watermark is None
+            else current_watermark[1] > len(active_records)
+        )
         self._cached_watermark = current_watermark
+
+    async def _overflow_records(
+        self,
+        query: str,
+        *,
+        limit: int,
+        kind: MemoryKind | None,
+        pools: Mapping[MemoryStatus, Sequence[MemoryRecord]],
+        temporal: bool,
+    ) -> tuple[MemoryRecord, ...]:
+        """Find matching records that the truncated *pools* left out.
+
+        The warm pool holds the newest ``candidate_budget`` records. Older ones
+        are looked up through the store's own full-text index, so a memory never
+        becomes unfindable because newer ones were written.
+        """
+        search = getattr(self._memory._store, "lexical_candidates", None)
+        terms = self._fts_index.informative_terms(query)
+        if not callable(search) or not terms:
+            return ()
+        per_channel = max(
+            limit * 4,
+            _OVERFLOW_CANDIDATES_TEMPORAL if temporal else _OVERFLOW_CANDIDATES,
+        )
+        found: dict[str, MemoryRecord] = {}
+        for status, pool in pools.items():
+            known = {record.id for record in pool}
+            for record in await search(
+                self._scope, terms, status=status, kind=kind, limit=per_channel
+            ):
+                if record.id not in known:
+                    found.setdefault(record.id, record)
+        return tuple(found.values())
 
     async def active_records_snapshot(self) -> tuple[MemoryRecord, ...]:
         """Return the cached exact-scope active records (refreshing if stale)."""
@@ -908,6 +958,26 @@ class HybridMemoryRuntime:
             )
             self._superseded_loaded = True
 
+        temporal = self._enable_planning and _has_temporal_filter(plan_preview)
+        truncated_pools: dict[MemoryStatus, Sequence[MemoryRecord]] = {}
+        if self._pool_truncated:
+            truncated_pools[MemoryStatus.ACTIVE] = active_pool
+        if temporal and len(self._cached_superseded_records) >= self._candidate_budget:
+            truncated_pools[MemoryStatus.SUPERSEDED] = self._cached_superseded_records
+        overflow_records: tuple[MemoryRecord, ...] = ()
+        if truncated_pools:
+            overflow_records = await self._overflow_records(
+                (
+                    plan_preview.effective_query
+                    if self._enable_planning
+                    else request.query
+                ),
+                limit=request.limit,
+                kind=kind_filter,
+                pools=truncated_pools,
+                temporal=temporal,
+            )
+
         planned_response = _execute_planned_retrieval(
             scope=request.scope,
             query=request.query,
@@ -918,6 +988,7 @@ class HybridMemoryRuntime:
             active_records=active_pool,
             graph_active_records=self._cached_active_records,
             superseded_records=self._cached_superseded_records,
+            overflow_records=overflow_records,
             fts_index=self._fts_index,
             vector_cache=self._vector_cache,
             embedding_cache=self._embedding_cache,
@@ -942,6 +1013,8 @@ class HybridMemoryRuntime:
             intent=planned_response.plan.intent,
             ppr_used=bool(planned_response.ppr_hits),
             fts_backend=planned_response.fts_backend,
+            pool_truncated=bool(truncated_pools),
+            overflow_count=len(overflow_records),
         )
         return planned_response
 
@@ -982,6 +1055,8 @@ class HybridMemoryRuntime:
             )
         per_query_limit = min(max(limit * 3, limit), 100)
         responses: list[PlannedRetrievalResponse] = []
+        pool_truncated = False
+        overflow_count = 0
         for text in (query, *extra):
             responses.append(
                 await self.recall_with_plan(
@@ -994,6 +1069,9 @@ class HybridMemoryRuntime:
                     abstention=abstention,
                 )
             )
+            observed = self._last_retrieval_observability
+            pool_truncated = pool_truncated or observed.pool_truncated
+            overflow_count += observed.overflow_count
         primary = responses[0]
         answering = [r for r in responses if not r.abstained]
         candidate_count = sum(r.candidate_count for r in responses)
@@ -1026,6 +1104,8 @@ class HybridMemoryRuntime:
             intent=primary.plan.intent,
             ppr_used=any(bool(r.ppr_hits) for r in responses),
             fts_backend=primary.fts_backend,
+            pool_truncated=pool_truncated,
+            overflow_count=overflow_count,
         )
         return fused_response
 

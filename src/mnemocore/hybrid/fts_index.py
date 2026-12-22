@@ -17,12 +17,14 @@ import re
 import sqlite3
 import threading
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from mnemocore.agent_memory import MemoryRecord, MemoryScope
 from mnemocore.agent_memory.recall_keywords import recall_keywords_of
+from mnemocore.agent_memory.stopwords import DEFAULT_STOPWORDS, NORDIC_STOPWORDS
 
 from .contracts import ExactScopeError
 from .eligibility import dedupe_latest_revisions, is_retrievable
@@ -55,183 +57,6 @@ _CREATE_FTS_MEMORIES_NO_DIACRITIC_FOLD = """
 """
 _SUPPORTED_LANGUAGES = frozenset({"default", "en", "nordic", "sv", "no"})
 _NORDIC_LANGUAGES = frozenset({"nordic", "sv", "no"})
-
-# Swedish and Norwegian stop-words; intentionally preserves polarity/negation
-# tokens ("inte", "ej", "aldrig", "ingen", "inget", "inga", "ikke", "aldri",
-# "uten", "utan", "alltid") so constraint queries remain accurate.
-NORDIC_STOPWORDS: frozenset[str] = frozenset(
-    {
-        # Swedish
-        "att",
-        "av",
-        "blev",
-        "bli",
-        "blir",
-        "blivit",
-        "de",
-        "dem",
-        "den",
-        "denna",
-        "deras",
-        "dess",
-        "dessa",
-        "det",
-        "detta",
-        "dig",
-        "din",
-        "dina",
-        "ditt",
-        "du",
-        "där",
-        "då",
-        "efter",
-        "eller",
-        "en",
-        "er",
-        "era",
-        "ert",
-        "ett",
-        "från",
-        "för",
-        "ha",
-        "hade",
-        "han",
-        "hans",
-        "har",
-        "henne",
-        "hennes",
-        "hon",
-        "honom",
-        "hur",
-        "här",
-        "i",
-        "inför",
-        "inom",
-        "jag",
-        "kan",
-        "kunde",
-        "man",
-        "med",
-        "mellan",
-        "men",
-        "mig",
-        "min",
-        "mina",
-        "mitt",
-        "mot",
-        "mycket",
-        "ni",
-        "nu",
-        "när",
-        "någon",
-        "något",
-        "några",
-        "och",
-        "om",
-        "oss",
-        "på",
-        "samma",
-        "sedan",
-        "sig",
-        "sin",
-        "sina",
-        "sitt",
-        "ska",
-        "skulle",
-        "som",
-        "så",
-        "sådan",
-        "till",
-        "under",
-        "upp",
-        "ut",
-        "vad",
-        "var",
-        "vara",
-        "varit",
-        "varje",
-        "vars",
-        "vem",
-        "vi",
-        "vid",
-        "vilka",
-        "vilken",
-        "vilket",
-        "vår",
-        "våra",
-        "vårt",
-        "än",
-        "är",
-        "åt",
-        "över",
-        # Norwegian (Bokmål / Nynorsk overlap)
-        "alle",
-        "at",
-        "bare",
-        "begge",
-        "ble",
-        "blei",
-        "da",
-        "deg",
-        "dei",
-        "deim",
-        "deira",
-        "dere",
-        "deres",
-        "disse",
-        "dette",
-        "eg",
-        "ein",
-        "eit",
-        "eller",
-        "enn",
-        "er",
-        "et",
-        "etter",
-        "for",
-        "fordi",
-        "fra",
-        "før",
-        "hadde",
-        "ham",
-        "henne",
-        "hennes",
-        "her",
-        "hun",
-        "hva",
-        "hvem",
-        "hver",
-        "hvilke",
-        "hvilken",
-        "hvilket",
-        "hvis",
-        "hvor",
-        "hvordan",
-        "hvorfor",
-        "inn",
-        "jeg",
-        "kunne",
-        "meg",
-        "mellom",
-        "mine",
-        "må",
-        "nå",
-        "når",
-        "og",
-        "også",
-        "opp",
-        "over",
-        "seg",
-        "sine",
-        "skal",
-        "til",
-        "ved",
-        "vil",
-        "ville",
-        "våre",
-        "å",
-    }
-)
 
 
 def stem_nordic_token(token: str) -> str:
@@ -283,108 +108,6 @@ def stem_nordic_token(token: str) -> str:
             return word[:-1]
     return word
 
-
-# Minimal generic English stop-words; intentionally preserves polarity/negation
-# tokens ("not", "no", "never", "always") so constraint queries stay accurate.
-DEFAULT_STOPWORDS: frozenset[str] = frozenset(
-    {
-        "a",
-        "about",
-        "after",
-        "against",
-        "am",
-        "an",
-        "and",
-        "any",
-        "are",
-        "as",
-        "at",
-        "be",
-        "been",
-        "before",
-        "being",
-        "between",
-        "both",
-        "but",
-        "by",
-        "can",
-        "could",
-        "did",
-        "do",
-        "does",
-        "doing",
-        "during",
-        "each",
-        "for",
-        "from",
-        "had",
-        "has",
-        "have",
-        "having",
-        "he",
-        "her",
-        "here",
-        "hers",
-        "him",
-        "his",
-        "how",
-        "i",
-        "if",
-        "in",
-        "into",
-        "is",
-        "it",
-        "its",
-        "me",
-        "more",
-        "most",
-        "my",
-        "of",
-        "on",
-        "or",
-        "our",
-        "out",
-        "over",
-        "she",
-        "should",
-        "so",
-        "some",
-        "such",
-        "than",
-        "that",
-        "the",
-        "their",
-        "them",
-        "then",
-        "there",
-        "these",
-        "they",
-        "this",
-        "those",
-        "through",
-        "to",
-        "too",
-        "under",
-        "up",
-        "very",
-        "was",
-        "we",
-        "were",
-        "what",
-        "when",
-        "where",
-        "which",
-        "while",
-        "who",
-        "whom",
-        "why",
-        "will",
-        "with",
-        "would",
-        "you",
-        "your",
-    }
-)
 
 _FTS5_AVAILABLE: bool | None = None
 
@@ -837,6 +560,63 @@ class ScopedFTSIndex:
                     del self._fallback_docs[memory_id]
                     del self._fallback_lengths[memory_id]
                     self._doc_count = max(0, self._doc_count - 1)
+
+    def informative_terms(self, query: str) -> tuple[str, ...]:
+        """Return the unique non-stopword terms of *query* as this index stores them.
+
+        Unlike :meth:`search`, a query made only of stop-words yields nothing.
+        """
+        terms = (
+            stem_nordic_token(token) if self._nordic else token
+            for token in _TOKEN_RE.findall(query.casefold())
+            if token not in self._stopwords
+        )
+        return tuple(dict.fromkeys(terms))[:_MAX_QUERY_TERMS]
+
+    @contextmanager
+    def overlay(self, records: Iterable[MemoryRecord]) -> Iterator[None]:
+        """Index *records* for the duration of the block, then restore the index.
+
+        Lets one query rank records outside the warm index with the same BM25
+        statistics as the rest, without the result of any later query depending
+        on what was asked before. Holds the index lock for the whole block.
+        """
+        materialized = tuple(records)
+        for record in materialized:
+            self._check_record(record)
+        with self._lock:
+            before = self._doc_count
+            if not self._use_fts5:
+                docs, lengths = dict(self._fallback_docs), dict(self._fallback_lengths)
+                try:
+                    for record in materialized:
+                        self._index_fallback(record)
+                    self._doc_count = len(self._fallback_docs)
+                    yield
+                finally:
+                    self._fallback_docs, self._fallback_lengths = docs, lengths
+                    self._doc_count = before
+                return
+            conn = self._require_open_conn()
+            conn.execute("BEGIN")
+            try:
+                for record in materialized:
+                    conn.execute(
+                        "INSERT INTO fts_memories (memory_id, content, keywords) "
+                        "VALUES (?, ?, ?)",
+                        (
+                            record.id,
+                            _prepare_fts_text(record.content, stem_nordic=self._nordic),
+                            _prepare_fts_text(
+                                _keyword_text(record), stem_nordic=self._nordic
+                            ),
+                        ),
+                    )
+                self._doc_count = before + len(materialized)
+                yield
+            finally:
+                conn.rollback()
+                self._doc_count = before
 
     def search(
         self,
