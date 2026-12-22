@@ -22,7 +22,12 @@ from mnemocore.agent_memory.provenance import extract_provenance, extract_trust
 from mnemocore.agent_memory.recall_keywords import recall_keywords_of
 
 from .contracts import ExactScopeError, HybridRecallResult, RetrievalRequest
-from .eligibility import dedupe_latest_revisions, is_retrievable
+from .eligibility import (
+    arrival_key,
+    dedupe_latest_revisions,
+    is_retrievable,
+    newest_first,
+)
 from .fts_index import (
     DEFAULT_STOPWORDS,
     SEARCH_LANGUAGES,
@@ -375,7 +380,7 @@ class DeterministicHybridRetriever:
                 -result.score,
                 -result.hdv_score,
                 -result.lexical_score,
-                result.memory.id,
+                newest_first(result.memory),
             )
         )
         return tuple(results[: request.limit])
@@ -1087,15 +1092,6 @@ class HybridRetriever:
         fts_scores = {
             m.memory_id: m.score for m in fts_matches if m.memory_id in records_by_id
         }
-        # Always compact FTS ranks over visible records_by_id so stale,
-        # quarantined, or hidden rows in an external fts_index never leave gaps.
-        fts_ranks = {
-            m.memory_id: idx
-            for idx, m in enumerate(
-                (m for m in fts_matches if m.memory_id in records_by_id),
-                start=1,
-            )
-        }
 
         if use_prefilter:
             prefilter_ordered: dict[str, None] = dict.fromkeys(fts_scores.keys())
@@ -1103,7 +1099,7 @@ class HybridRetriever:
                 recent_records = heapq.nlargest(
                     self._prefilter_recent_fallback,
                     scoped_records,
-                    key=lambda rec: (rec.updated_at, rec.id),
+                    key=lambda rec: (rec.updated_at, arrival_key(rec)),
                 )
                 for rec in recent_records:
                     prefilter_ordered.setdefault(rec.id, None)
@@ -1153,7 +1149,7 @@ class HybridRetriever:
                         for rec in heapq.nlargest(
                             self._prefilter_recent_fallback,
                             records_to_score,
-                            key=lambda rec: (rec.updated_at, rec.id),
+                            key=lambda rec: (rec.updated_at, arrival_key(rec)),
                         )
                     )
                     if self._prefilter_recent_fallback > 0
@@ -1307,22 +1303,31 @@ class HybridRetriever:
                 candidate_count=len(scoped_records),
             )
 
-        # Compute HDV ranks (and lexical fallback ranks when FTS has no hits) for RRF mode.
-        hdv_ranked_ids = sorted(
-            candidate_ids,
-            key=lambda mid: (-hdv_scores[mid], mid),
-        )
-        hdv_ranks = {mid: idx for idx, mid in enumerate(hdv_ranked_ids, start=1)}
-        if fts_ranks:
-            lexical_rrf_ranks = fts_ranks
-        else:
-            lex_ranked_ids = sorted(
-                (mid for mid in candidate_ids if lex_scores[mid] > 0.0),
-                key=lambda mid: (-lex_scores[mid], mid),
+        hdv_ranks: dict[str, int] = {}
+        lexical_rrf_ranks: dict[str, int] = {}
+        if self._fusion_mode == "rrf":
+
+            def ranks(scores: Mapping[str, float]) -> dict[str, int]:
+                ordered = sorted(
+                    scores,
+                    key=lambda mid: (-scores[mid], newest_first(records_by_id[mid])),
+                )
+                return {mid: idx for idx, mid in enumerate(ordered, start=1)}
+
+            hdv_ranks = ranks({mid: hdv_scores[mid] for mid in candidate_ids})
+            # Rank only visible records, so that stale, quarantined or hidden rows
+            # in an external fts_index never leave gaps. Without FTS hits, plain
+            # word overlap decides.
+            lexical_rrf_ranks = ranks(
+                {
+                    m.memory_id: -m.bm25_raw
+                    for m in fts_matches
+                    if m.memory_id in records_by_id
+                }
+                or {
+                    mid: lex_scores[mid] for mid in candidate_ids if lex_scores[mid] > 0
+                }
             )
-            lexical_rrf_ranks = {
-                mid: idx for idx, mid in enumerate(lex_ranked_ids, start=1)
-            }
 
         if strategy_boosts is not None and self._fusion_mode == "convex":
             eff_fts = self._fts_weight * lexical_divisor
@@ -1430,7 +1435,7 @@ class HybridRetriever:
                 -result.score,
                 -result.lexical_score,
                 -result.hdv_score,
-                result.memory.id,
+                newest_first(result.memory),
             )
         )
 
@@ -1445,7 +1450,7 @@ class HybridRetriever:
                     -result.score,
                     -result.lexical_score,
                     -result.hdv_score,
-                    result.memory.id,
+                    newest_first(result.memory),
                 ),
             )
             if decay_active
@@ -1533,7 +1538,7 @@ class HybridRetriever:
                     -entry[1].score,
                     -entry[1].lexical_score,
                     -entry[1].hdv_score,
-                    entry[1].memory.id,
+                    newest_first(entry[1].memory),
                 )
             )
 

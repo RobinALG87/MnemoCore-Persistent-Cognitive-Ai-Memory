@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Hashable, Iterable, Mapping
+from datetime import datetime
 from typing import Any
 
 from mnemocore.agent_memory.models import MemoryRecord, MemoryStatus
@@ -91,9 +92,33 @@ def _by_id(record: MemoryRecord) -> Hashable:
     return record.id
 
 
+def arrival_key(record: MemoryRecord) -> tuple[datetime, str, datetime, str]:
+    """Order for breaking ties between memories, oldest observation first.
+
+    Ids are random, so they only decide between copies with the same content and
+    times. Two databases with the same memories then rank them the same way.
+    """
+    return (record.observed_at, record.content, record.created_at, record.id)
+
+
+def newest_first(record: MemoryRecord) -> tuple[float, str, float, str]:
+    """Last part of a sort key: among equal scores, the newest memory comes first.
+
+    Plain values, because thousands of weak candidates can share one score.
+    """
+    return (
+        -record.observed_at.timestamp(),
+        record.content,
+        -record.created_at.timestamp(),
+        record.id,
+    )
+
+
 __all__ = [
     "STATUS_SEVERITY",
+    "arrival_key",
     "dedupe_latest_revisions",
     "is_retrievable",
     "latest_revision",
+    "newest_first",
 ]

@@ -38,6 +38,7 @@ from .contracts import (
     RetrievalObservability,
     RetrievalRequest,
 )
+from .eligibility import newest_first
 from .fts_index import ScopedFTSIndex, is_nordic
 from .graph_builder import ScopedGraphIndex
 from .multi_query import fuse_ranked_lists, normalize_reformulations
@@ -367,7 +368,7 @@ def _blend_ppr_with_lateral_inhibition(
             -result.score,
             -result.lexical_score,
             -result.hdv_score,
-            result.memory.id,
+            newest_first(result.memory),
         ),
     )
     return tuple(ranked[:limit])

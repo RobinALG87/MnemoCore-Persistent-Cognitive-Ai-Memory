@@ -17,7 +17,7 @@ from __future__ import annotations
 import heapq
 import math
 from collections import defaultdict, deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -29,7 +29,7 @@ from mnemocore.agent_memory import (
     utc_now,
 )
 
-from .eligibility import dedupe_latest_revisions, is_retrievable
+from .eligibility import dedupe_latest_revisions, is_retrievable, newest_first
 
 DEFAULT_EXCLUDED_RELATION_TYPES: frozenset[str] = frozenset(
     {"supersedes", "contradicts"}
@@ -189,42 +189,49 @@ def _edge_is_active_at(
 def _reconstruct_shortest_paths(
     seed_ids: Iterable[str],
     adj: Mapping[str, Mapping[str, tuple[float, str]]],
+    ranked_ids: Sequence[str],
 ) -> dict[str, tuple[int, tuple[str, ...], tuple[str, ...]]]:
-    """Find deterministic min-hop, max-confidence paths from *seed_ids*."""
-    # Priority key: (hops, -log_confidence_sum, node_id)
-    best: dict[str, tuple[int, float, tuple[str, ...], tuple[str, ...]]] = {}
-    heap: list[tuple[int, float, str, tuple[str, ...], tuple[str, ...]]] = []
+    """Find deterministic min-hop, max-confidence paths from *seed_ids*.
 
-    for sid in sorted(seed_ids):
-        best[sid] = (0, 0.0, (sid,), ())
-        heapq.heappush(heap, (0, 0.0, sid, (sid,), ()))
+    *ranked_ids* holds every reachable node; between equally good paths, the one
+    through the nodes that come first there wins.
+    """
+    rank = {node_id: position for position, node_id in enumerate(ranked_ids)}
+    # Priority key: (hops, -log_confidence_sum, path), with nodes as their rank
+    best: dict[int, tuple[int, float, tuple[int, ...], tuple[str, ...]]] = {}
+    heap: list[tuple[int, float, int, tuple[int, ...], tuple[str, ...]]] = []
+
+    for seed in sorted(rank[seed_id] for seed_id in seed_ids):
+        best[seed] = (0, 0.0, (seed,), ())
+        heapq.heappush(heap, (0, 0.0, seed, (seed,), ()))
 
     while heap:
-        hops, neg_log_conf, node_id, path, edge_types = heapq.heappop(heap)
-        recorded = best.get(node_id)
+        hops, neg_log_conf, node, path, edge_types = heapq.heappop(heap)
+        recorded = best.get(node)
         if recorded is not None and (hops, neg_log_conf) > (recorded[0], recorded[1]):
             continue
 
-        for nbr_id, (conf, rel_type) in adj.get(node_id, {}).items():
+        for nbr_id, (conf, rel_type) in adj.get(ranked_ids[node], {}).items():
+            nbr = rank[nbr_id]
             step_penalty = -math.log(max(conf, 1e-12))
             cand_hops = hops + 1
             cand_neg_log = neg_log_conf + step_penalty
-            cand_path = (*path, nbr_id)
+            cand_path = (*path, nbr)
             cand_types = (*edge_types, rel_type)
-            prev = best.get(nbr_id)
+            prev = best.get(nbr)
             if prev is None or (cand_hops, cand_neg_log, cand_path) < (
                 prev[0],
                 prev[1],
                 prev[2],
             ):
-                best[nbr_id] = (cand_hops, cand_neg_log, cand_path, cand_types)
+                best[nbr] = (cand_hops, cand_neg_log, cand_path, cand_types)
                 heapq.heappush(
-                    heap, (cand_hops, cand_neg_log, nbr_id, cand_path, cand_types)
+                    heap, (cand_hops, cand_neg_log, nbr, cand_path, cand_types)
                 )
 
     return {
-        node_id: (hops, path, edge_types)
-        for node_id, (hops, _neg_log, path, edge_types) in best.items()
+        ranked_ids[node]: (hops, tuple(ranked_ids[i] for i in path), edge_types)
+        for node, (hops, _neg_log, path, edge_types) in best.items()
     }
 
 
@@ -365,18 +372,23 @@ def bitemporal_ppr(
     if seed_total <= 0.0:
         return []
 
-    node_ids = sorted(active_nodes.keys())
     scope_key = scope.scope_key
-    active_node_ids = set(node_ids)
+    active_node_ids = set(active_nodes)
 
     # Accumulate transition weights and track strongest confidence edge label per pair.
-    outgoing_weights: dict[str, dict[str, float]] = defaultdict(
-        lambda: defaultdict(float)
-    )
+    outgoing_weights: dict[str, dict[str, float]] = defaultdict(dict)
+    # Pairs with several edges: fsum gives the same sum whatever order they come in.
+    parallel: dict[tuple[str, str], list[float]] = {}
     best_edge_for_path: dict[str, dict[str, tuple[float, str]]] = defaultdict(dict)
 
     def _register_directed(src: str, dst: str, conf: float, rel_type: str) -> None:
-        outgoing_weights[src][dst] += conf
+        row = outgoing_weights[src]
+        if dst in row:
+            confs = parallel.setdefault((src, dst), [row[dst]])
+            confs.append(conf)
+            row[dst] = math.fsum(confs)
+        else:
+            row[dst] = conf
         existing = best_edge_for_path[src].get(dst)
         if existing is None or (conf, rel_type) > (existing[0], existing[1]):
             best_edge_for_path[src][dst] = (conf, rel_type)
@@ -410,7 +422,9 @@ def bitemporal_ppr(
             if dst not in reachable:
                 reachable.add(dst)
                 bfs_queue.append(dst)
-    reachable_ids = sorted(reachable)
+    # Newest first: the order of nodes with equal scores, whatever their ids are.
+    reachable_ids = sorted(reachable, key=lambda nid: newest_first(active_nodes[nid]))
+    rank = {nid: position for position, nid in enumerate(reachable_ids)}
 
     q: dict[str, float] = {
         nid: raw_seeds.get(nid, 0.0) / seed_total for nid in reachable_ids
@@ -424,12 +438,12 @@ def bitemporal_ppr(
         if not nbrs:
             dangling_nodes.append(nid)
             continue
-        total_w = sum(nbrs.values())
+        total_w = math.fsum(nbrs.values())
         if total_w <= 0.0:
             dangling_nodes.append(nid)
             continue
         transitions[nid] = tuple(
-            (dst, weight / total_w) for dst, weight in sorted(nbrs.items())
+            (dst, weight / total_w) for dst, weight in nbrs.items()
         )
 
     # Power iteration: p_{k+1} = (1 - d) * q + d * P^T p_k
@@ -453,7 +467,9 @@ def bitemporal_ppr(
         if l1_diff < tol:
             break
 
-    shortest_paths = _reconstruct_shortest_paths(raw_seeds.keys(), best_edge_for_path)
+    shortest_paths = _reconstruct_shortest_paths(
+        raw_seeds, best_edge_for_path, reachable_ids
+    )
 
     hits: list[AssociativeHit] = []
     for nid in reachable_ids:
@@ -476,7 +492,7 @@ def bitemporal_ppr(
             )
         )
 
-    hits.sort(key=lambda h: (-h.ppr_score, h.hop_distance, h.memory_id))
+    hits.sort(key=lambda h: (-h.ppr_score, h.hop_distance, rank[h.memory_id]))
     return hits[:limit]
 
 

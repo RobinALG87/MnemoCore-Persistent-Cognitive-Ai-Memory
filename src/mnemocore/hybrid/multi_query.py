@@ -16,6 +16,7 @@ import re
 from collections.abc import Sequence
 
 from .contracts import HybridRecallResult
+from .eligibility import newest_first
 
 MAX_REFORMULATIONS = 6
 MAX_REFORMULATION_CHARS = 500
@@ -80,8 +81,8 @@ def fuse_ranked_lists(
     The fused score is the RRF sum divided by its maximum possible value (rank 1 in
     every list), so it lies in ``[0, 1]``.  Ties are broken by the best rank any
     single query gave the memory, then by highest underlying query score
-    (``score``, ``lexical_score``, ``hdv_score``), and finally by memory id so
-    fusion is deterministic and never flips on random UUIDs when scores differ.
+    (``score``, ``lexical_score``, ``hdv_score``), and finally by putting the newest
+    memory first, so fusion is deterministic and never flips on random UUIDs.
     Component scores (lexical, HDV) are the maxima across queries.
     """
     if not ranked_lists:
@@ -114,7 +115,7 @@ def fuse_ranked_lists(
             -best_score[mid],
             -lexical[mid],
             -hdv[mid],
-            mid,
+            newest_first(best[mid].memory),
         ),
     )
     fused: list[HybridRecallResult] = []
