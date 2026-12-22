@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Corrections from every surface.** A changed fact could only be replaced from Python; over MCP, the CLI and REST an agent had to store a second, conflicting fact. New: MCP tool `memory_supersede`, CLI commands `supersede`, `get` and `forget`, and `POST /v3/memories/{id}/supersede`. The replaced fact stays in the history. `memory_remember` and `remember` also accept `valid_from` / `valid_to`.
 - **MCP tool annotations and server instructions.** Clients can tell read tools from write tools, and the server says once when to search, store and supersede. Protocol `2025-11-25` is supported.
+- **Swedish and Norwegian search can be switched on.** The Nordic profile existed only inside `ScopedFTSIndex` and no surface could use it. `--language nordic` on `mnemocore-v3 recall`, `compile-context` and `mnemocore-mcp`, and `language="nordic"` on the hybrid runtimes and `create_v3_app`, make `bokning` find `bokningarna` and `nycklar` find `nyckeln`. The default is unchanged, and so is the database.
 
 ### Changed
 
@@ -51,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A failed write to the hybrid sidecar** (a locked file, for example) was recorded as saved, and the gap survived restarts. The next write now sends the whole graph.
 - **List items.** The first word of a bullet, quote or heading ("- Added ...") was taken for a name and linked unrelated memories.
 - **A semantic model that changes vector size** under the same name made recall raise `ValueError`; stored vectors of the old size are now computed again.
+- **Nordic word forms.** The stemmer missed many common forms (`möte` / `möten`, `nyckel` / `nycklar`) and merged some different words. On the word lists in `benchmarks/nordic_word_forms.py` it now links 94-100 % of the forms, up from 50-70 %, and merges 2 of 60 look-alike pairs.
 
 ## [7.4.0] - 2026-12-21
 

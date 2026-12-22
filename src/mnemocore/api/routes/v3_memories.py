@@ -220,6 +220,7 @@ async def _open(request: Request, scope: MemoryScope):
     """
     path = _sqlite_path(request)
     cache = getattr(request.app.state, "v3_sqlite_init_cache", None)
+    language = getattr(request.app.state, "v3_search_language", "default")
     resolved = path.expanduser().resolve()
     if cache is not None and cache.is_ready(resolved) and resolved.exists():
         try:
@@ -231,11 +232,16 @@ async def _open(request: Request, scope: MemoryScope):
             raise
         store = SQLiteMemoryStore(resolved)
         runtime = HybridMemoryRuntime(
-            AgentMemory(store, scope), scope=scope, decay=DecayConfig.kind_aware()
+            AgentMemory(store, scope),
+            scope=scope,
+            decay=DecayConfig.kind_aware(),
+            language=language,
         )
         return runtime, runtime
     factory = RuntimeFactory(path)
-    runtime = await factory.open(scope=scope, decay=DecayConfig.kind_aware())
+    runtime = await factory.open(
+        scope=scope, decay=DecayConfig.kind_aware(), language=language
+    )
     if cache is not None:
         cache.mark_ready(resolved)
     return factory, runtime

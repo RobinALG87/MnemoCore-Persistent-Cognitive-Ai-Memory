@@ -61,6 +61,7 @@ from mnemocore.hybrid import (
     DreamProviderError,
     SyncHybridMemoryRuntime,
 )
+from mnemocore.hybrid.fts_index import SEARCH_LANGUAGES
 from mnemocore.mcp import v3_stdio
 from mnemocore.mcp.v3_stdio import DEFAULT_DB_PATH
 
@@ -214,6 +215,18 @@ def _add_common_options(
     )
 
 
+def _add_language_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--language",
+        default="default",
+        choices=SEARCH_LANGUAGES,
+        help=(
+            "Search profile. 'nordic' (or 'sv'/'no') links Swedish and Norwegian "
+            "word forms (default: default)."
+        ),
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(
         prog="mnemocore-v3",
@@ -308,6 +321,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common_options(p_recall, suppress_defaults=True)
     p_recall.add_argument("query", help="Search query text.")
+    _add_language_option(p_recall)
     p_recall.add_argument(
         "--limit", type=int, default=10, help="Maximum hits to return (default: 10)."
     )
@@ -536,6 +550,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Compile a prompt-cache-stable context from blocks, active records, and optional query.",
     )
     _add_common_options(p_compile, suppress_defaults=True)
+    _add_language_option(p_compile)
     p_compile.add_argument(
         "--query",
         default=None,
@@ -1020,7 +1035,10 @@ def main(
             with (
                 SyncAgentMemory.open(db_path, scope=scope) as memory,
                 SyncHybridMemoryRuntime(
-                    memory, scope=scope, decay=DecayConfig.kind_aware()
+                    memory,
+                    scope=scope,
+                    decay=DecayConfig.kind_aware(),
+                    language=args.language,
                 ) as runtime,
             ):
                 kind_filter = MemoryKind(args.kind) if args.kind is not None else None
@@ -1593,6 +1611,7 @@ def main(
                         limit=args.limit,
                         model_id=model_id,
                         max_depth=max_depth,
+                        language=args.language,
                     ),
                 )
             _emit(

@@ -532,14 +532,22 @@ class SQLiteMemoryStore:
         status: MemoryStatus = MemoryStatus.ACTIVE,
         kind: Optional[MemoryKind] = None,
         limit: int = 200,
+        prefixes: bool = False,
     ) -> builtins.list[MemoryRecord]:
         """Search the whole exact scope for records matching any of *terms*.
 
         Candidate generation for the hybrid runtime, not a ranking: up to
-        *limit* content matches plus up to *limit* recall-keyword matches.
+        *limit* content matches plus up to *limit* recall-keyword matches. With
+        *prefixes* every term matches the words that begin with it.
         """
         return await self._run(
-            _lexical_candidates, scope, terms, status=status, kind=kind, limit=limit
+            _lexical_candidates,
+            scope,
+            terms,
+            status=status,
+            kind=kind,
+            limit=limit,
+            prefixes=prefixes,
         )
 
     async def history(

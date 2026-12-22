@@ -63,11 +63,12 @@ For coding agents and desktop AI clients (Claude Code, Cursor, Codex, Windsurf),
 
 | Flag | Default | Purpose |
 | --- | --- | --- |
-| `--allow-write` | `false` | Opt in to write tools (`memory_remember`, `memory_forget`, `memory_record_outcome`, block edits, quarantine/restore). |
+| `--allow-write` | `false` | Opt in to write tools (`memory_remember`, `memory_supersede`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`, `memory_relation_add`, `memory_relation_invalidate`, `memory_relation_supersede`). |
 | `--allow-export` | `false` | Opt in to `memory_export`. |
 | `--admission {off,content,strict}` | `off` | Pre-write secret, high-entropy token, and near-duplicate screening via `AdmissionFilter`. |
 | `--model ID` | *(none)* | Bind caller model ID for per-model counterfactual utility hiding (`hidden_for`). |
-| `--candidate-budget N` | `5000` | Upper bound on records scanned per retrieval call. |
+| `--candidate-budget N` | `5000` | Newest active records kept ready in memory for ranking. Older records are looked up in the database, so they are still found. |
+| `--language NAME` | `default` | Search profile: `default`, `en`, `nordic`, `sv` or `no`. The last three are the same profile and link Swedish and Norwegian word forms. |
 | `--max-payload-bytes N` | `1048576` | Hard JSON-RPC frame size limit (1 MiB default). |
 
 - All stored content returned over MCP is tagged `untrusted-stored-content` to separate recalled data from executable instructions.
@@ -111,6 +112,7 @@ from mnemocore.api.scope_authorization import ScopeAuthorizer
 app = create_v3_app(
     sqlite_path="/var/lib/mnemocore/memory.db",
     scope_authorizer=my_scope_authorizer,
+    # language="nordic",  # link Swedish and Norwegian word forms in recall
 )
 ```
 

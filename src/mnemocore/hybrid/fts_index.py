@@ -13,6 +13,7 @@ folds diacritics while the fallback only casefolds.
 from __future__ import annotations
 
 import math
+import os
 import re
 import sqlite3
 import threading
@@ -55,58 +56,129 @@ _CREATE_FTS_MEMORIES_NO_DIACRITIC_FOLD = """
         tokenize='unicode61 remove_diacritics 0'
     )
 """
-_SUPPORTED_LANGUAGES = frozenset({"default", "en", "nordic", "sv", "no"})
+#: Search profiles. ``sv``, ``no`` and ``nordic`` are the same profile, and so are
+#: ``en`` and ``default``.
+SEARCH_LANGUAGES = ("default", "en", "nordic", "no", "sv")
 _NORDIC_LANGUAGES = frozenset({"nordic", "sv", "no"})
 
 
-def stem_nordic_token(token: str) -> str:
-    """Conservative pure-stdlib Swedish/Norwegian suffix stemmer.
+# Words whose final -er belongs to the word itself. Without this list "filter" and
+# "filt" (blanket) or "bruker" (user) and "bruk" (use) would share a stem.
+_ER_WORDS = (
+    "adapter bruker center charter cluster container december docker fönster "
+    "filter folder header kalender kammer kluster kolleger lager leder master "
+    "mönster mønster november nummer oktober offer order papper parameter parser "
+    "register router semester senter september server siffer teater vinter worker"
+)
+# Words that end like an inflected form but are not one.
+_NORDIC_KEEP = frozenset({"altar", "data", "metadata", "radar", "sonar"})
+_NORDIC_VOWELS = frozenset("aeiouyåäöæø")
+# Longest first. Each entry is (ending, what to put back).
+_NORDIC_ENDINGS = (
+    ("ades", ""),
+    ("aren", ""),
+    ("arna", ""),
+    ("eren", ""),
+    ("erna", ""),
+    ("erne", ""),
+    ("orna", ""),
+    ("ade", ""),
+    ("ane", ""),
+    ("are", ""),
+    ("eln", "el"),
+    ("ena", ""),
+    ("ene", ""),
+    ("ere", ""),
+    ("ern", "er"),
+    ("orn", "or"),
+    ("an", ""),
+    ("ar", ""),
+    ("en", ""),
+    ("er", ""),
+    ("et", ""),
+    ("or", ""),
+    ("a", ""),
+    ("e", ""),
+)
+_NORDIC_GENITIVE_RE = re.compile(r"(?:[ae]n|et|[aeo]rna|ena|erne|ene)s$")
+# dator, faktor, motor, sensor: -or is part of the word, unlike veckor.
+_NORDIC_OR_WORD_RE = re.compile(r"(?:(?<!^g)(?<!^sk)ator|itor|ktor|ntor|otor|nsor)$")
+_DOUBLED_BEFORE_LR_RE = re.compile(r"([^\W\d_])\1(?=[lr]$)")
 
-    Preserves all Nordic diacritics (``å``, ``ä``, ``ö``, ``æ``, ``ø``) so
-    minimal pairs such as ``får``/``far`` and ``møte``/``mote`` never collide,
-    while collapsing high-frequency plural and definite noun inflections.
+
+def _nordic_er_forms() -> dict[str, str]:
+    forms: dict[str, str] = {}
+    for word in _ER_WORDS.split():
+        # server/servrar, nummer/numret: the e disappears in some forms.
+        short = word[:-2] + "r"
+        root = _DOUBLED_BEFORE_LR_RE.sub(r"\1", short)
+        for ending in ("", "n", "en", "et", "s", "ns", "e", "ne", "a", "na"):
+            forms[word + ending] = root
+        for stem in (short, root):
+            for ending in ("ar", "arna", "e", "en", "ena", "ene", "er", "et"):
+                forms[stem + ending] = root
+    return forms
+
+
+_NORDIC_ER_FORMS = _nordic_er_forms()
+
+
+def _strip_nordic_ending(word: str) -> str:
+    if _NORDIC_OR_WORD_RE.search(word):
+        return word
+    for ending, rest in _NORDIC_ENDINGS:
+        if not word.endswith(ending):
+            continue
+        stem = word[: -len(ending)] + rest
+        if len(stem) >= 3 and not _NORDIC_VOWELS.isdisjoint(stem):
+            return stem
+    return word
+
+
+def stem_nordic_token(token: str) -> str:
+    """Pure-stdlib Swedish/Norwegian suffix stemmer for nouns and simple verbs.
+
+    Links the regular forms of a word (``möte``, ``mötet``, ``möten``, ``mötena``)
+    and keeps every Nordic letter, so ``får``/``far`` and ``møte``/``mote`` stay
+    apart. Forms with a vowel change (``bok``/``böcker``) are not linked.
     """
     word = token.casefold()
-    if len(word) < 4:
+    if len(word) < 4 or word in _NORDIC_KEEP or not word.isalpha():
         return word
+    if len(word) >= 6 and _NORDIC_GENITIVE_RE.search(word):
+        word = word[:-1]
 
-    # Preserve -het / -ning derivational stems cleanly before generic stripping.
-    for suf in ("heterna", "hetene", "heten", "heter"):
-        if word.endswith(suf) and len(word) - len(suf) >= 3:
-            return word[: -len(suf)] + "het"
-    for suf in ("ningarna", "ningene", "ningen", "ningar", "ninger"):
-        if word.endswith(suf) and len(word) - len(suf) >= 2:
-            return word[: -len(suf)] + "ning"
+    # Nouns in -het and -ning keep that ending: enhet/enheter, bokning/bokningar.
+    for ending in ("heterna", "hetene", "heten", "heter", "het"):
+        if word.endswith(ending) and len(word) - len(ending) >= 2:
+            return word[: -len(ending)] + "het"
+    for ending in ("ingarna", "ingene", "ingen", "ingar", "inger", "ing"):
+        if word.endswith(ending) and len(word) - len(ending) >= 3:
+            return word[: -len(ending)] + "ing"
 
-    # High-precision definite plural & plural noun suffixes (longest first).
-    for suf, min_stem in (
-        ("elserna", 3),
-        ("elsene", 3),
-        ("erna", 3),
-        ("arna", 3),
-        ("orna", 3),
-        ("erne", 4),
-        ("ene", 3),
-        ("ane", 3),
-        ("ne", 5),
-        ("na", 5),
-        ("en", 4),
-        ("et", 4),
-        ("er", 4),
-        ("ar", 4),
-        ("or", 4),
-    ):
-        if word.endswith(suf) and len(word) - len(suf) >= min_stem:
-            stem = word[: -len(suf)]
-            # Collapse trailing weak -e/-a on longer stems (e.g. faktura/fakturorna, møte/møtene).
-            return stem
+    # Twice, because an ending can hide another: paketet > paket, serveren > server.
+    stem = word
+    for _ in range(2):
+        known = _NORDIC_ER_FORMS.get(stem)
+        if known is not None:
+            return known
+        stem = _strip_nordic_ending(stem)
 
-    # Normalize weak final -e/-a on multi-syllable words so base matches inflected stem
-    # (e.g. "møte" -> "møt" matching "møtene" -> "møt", "faktura" -> "faktur").
-    if len(word) >= 4 and word[-1] in ("a", "e"):
-        if len(word) >= 6 or (word[-1] == "e" and any(ch in "åäöæø" for ch in word)):
-            return word[:-1]
-    return word
+    if stem.endswith("el") and len(stem) >= 5 and stem[-3] not in _NORDIC_VOWELS:
+        # nyckel/nycklar, regel/regler
+        stem = stem[:-2] + "l"
+    stem = _DOUBLED_BEFORE_LR_RE.sub(r"\1", stem)
+    if stem != word and len(stem) >= 4:
+        if stem[-1] == "r" and stem[-2] not in _NORDIC_VOWELS and stem[-2] != "r":
+            # adapter/adaptrar for words outside the list above
+            stem = stem[:-1]
+        elif stem[-1] == "n" and stem[-2] in "ktp":
+            # vatten/vattnet, tecken/tecknet
+            stem = stem[:-1]
+    if stem.endswith("mm"):
+        # program/programmet, rum/rummet
+        stem = stem[:-1]
+    return stem
 
 
 _FTS5_AVAILABLE: bool | None = None
@@ -217,6 +289,11 @@ class ScopedFTSIndex:
         and falls back cleanly if unavailable.
     stopwords:
         Optional custom stop-word set (defaults to :data:`DEFAULT_STOPWORDS`).
+    language:
+        ``"nordic"`` (or ``"sv"``/``"no"``) links Swedish and Norwegian word
+        forms, keeps ``å``, ``ä``, ``ö``, ``æ`` and ``ø`` distinct from ``a``
+        and ``o``, and drops Nordic stop-words. The choice only affects this
+        index, never what is stored.
     """
 
     def __init__(
@@ -230,10 +307,10 @@ class ScopedFTSIndex:
     ) -> None:
         if not isinstance(scope, MemoryScope):
             raise TypeError("scope must be a MemoryScope")
-        if not isinstance(language, str) or language not in _SUPPORTED_LANGUAGES:
+        if not isinstance(language, str) or language not in SEARCH_LANGUAGES:
             raise ValueError(
                 f"unsupported language {language!r}; expected one of "
-                f"{sorted(_SUPPORTED_LANGUAGES)}"
+                f"{sorted(SEARCH_LANGUAGES)}"
             )
         self._scope = scope
         self._language = language
@@ -572,6 +649,25 @@ class ScopedFTSIndex:
             if token not in self._stopwords
         )
         return tuple(dict.fromkeys(terms))[:_MAX_QUERY_TERMS]
+
+    def lookup_prefixes(self, query: str) -> tuple[str, ...]:
+        """Word beginnings shared by every form of the *query* terms.
+
+        For searching text that was not stemmed. ``nycklar`` gives ``nyck``, which
+        also begins ``nyckel``. Empty unless this is a Nordic index.
+        """
+        if not self._nordic:
+            return ()
+        prefixes: dict[str, None] = {}
+        for token in _TOKEN_RE.findall(query.casefold()):
+            if token in self._stopwords:
+                continue
+            stem = stem_nordic_token(token)
+            shared = os.path.commonprefix((token, stem))
+            if len(stem) >= 4 and stem[-1] in "lr" and stem[-2] not in _NORDIC_VOWELS:
+                shared = shared[: len(stem) - 1]
+            prefixes[shared if len(shared) >= 2 else token] = None
+        return tuple(prefixes)[:_MAX_QUERY_TERMS]
 
     @contextmanager
     def overlay(self, records: Iterable[MemoryRecord]) -> Iterator[None]:

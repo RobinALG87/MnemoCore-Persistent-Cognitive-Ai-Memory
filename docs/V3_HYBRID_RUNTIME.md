@@ -30,8 +30,26 @@ with SyncHybridMemoryRuntime.open("memory.db", scope=scope, candidate_budget=500
 Key runtime guarantees:
 
 - **Pre-truncation visibility & kind filtering**: `hidden_memory_ids` (for per-model utility hiding) and `kind` filters are applied across the full `candidate_budget` **before** ranking and slicing to `limit` — never via a fixed overfetch multiplier.
+- **No memory is out of reach**: the newest `candidate_budget` active records are kept ready in memory. When a scope holds more, each recall also searches the whole scope in the database for records that share words with the query, and ranks both groups together. A memory outside the budget that shares no word with the query is not found.
 - **Per-scope `ScopedHDVCache`**: Records are encoded once per `(id, updated_at, content_sha256, encoder_version)` and cached in a bounded LRU, so repeated recalls skip re-encoding. Latency figures are in [PERFORMANCE.md](PERFORMANCE.md).
 - **Exact-scope isolation**: Requesting any scope other than the bound scope raises `ExactScopeError`.
+
+### Swedish and Norwegian word forms (`language="nordic"`)
+
+By default a query must use the same word form as the memory. `bokning` does not find `bokningarna`, and `nycklar` does not find `nyckeln`. Pass `language="nordic"` (or `"sv"` / `"no"`, the same profile) to link them:
+
+```python
+with SyncHybridMemoryRuntime.open("memory.db", scope=scope, language="nordic") as rt:
+    rt.recall(scope, "nycklar")  # also finds "Nyckeln till serverrummet ..."
+```
+
+- The same option exists as `--language` on `mnemocore-v3 recall`, `mnemocore-v3 compile-context` and `mnemocore-mcp`, and as `create_v3_app(..., language=...)`.
+- The profile strips noun, adjective and verb endings by rule, keeps `å`, `ä`, `ö`, `æ` and `ø` apart from `a` and `o`, and ignores Nordic function words except negations.
+- It only changes how a query is matched. Nothing in the database changes, so you can switch at any time.
+- It also applies to English text in the same store, where some words lose an ending. Keep the default for stores that are mostly English.
+- It does not cover vowel changes (`hand` / `händer`), compounds (`serverrum` / `server`) or irregular verbs, and core `AgentMemory.recall()` does not use it.
+
+`benchmarks/nordic_word_forms.py` holds the word lists the rules are tested on. On words written down after the rules were final, 89 % of the Swedish and 100 % of the Norwegian pairs were linked. The project wrote both the rules and the lists, so treat this as a regression test and not as an independent result.
 
 ---
 

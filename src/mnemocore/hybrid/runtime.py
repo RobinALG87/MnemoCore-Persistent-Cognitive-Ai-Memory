@@ -12,6 +12,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from mnemocore._surface import list_all
 from mnemocore.agent_memory import (
@@ -451,6 +452,7 @@ def _execute_planned_retrieval(
             embedder=retriever._embedder,
             semantic_weight=retriever._semantic_weight,
             semantic_screen_k=retriever._semantic_screen_k,
+            language=retriever._language,
         )
     )
 
@@ -683,6 +685,7 @@ class HybridMemoryRuntime:
         prefilter_threshold: int = DEFAULT_RUNTIME_PREFILTER_THRESHOLD,
         embedder: SemanticEmbedder | None = None,
         semantic_weight: float = 0.0,
+        language: str = "default",
         projection_store: ScopedProjectionStore | None = None,
         persist_projections: bool = False,
         owns_projection_store: bool = False,
@@ -729,7 +732,7 @@ class HybridMemoryRuntime:
                 if embedder is not None
                 else None
             )
-            self._fts_index = ScopedFTSIndex(scope)
+            self._fts_index = ScopedFTSIndex(scope, language=language)
             self._graph_index = ScopedGraphIndex(
                 scope, projection_store=active_projection_store
             )
@@ -743,6 +746,7 @@ class HybridMemoryRuntime:
                 prefilter_threshold=prefilter_threshold,
                 embedder=embedder,
                 semantic_weight=semantic_weight,
+                language=language,
             )
             self._cached_watermark: tuple[int, int, str] | None = None
             self._cached_active_records: tuple[MemoryRecord, ...] = ()
@@ -773,6 +777,7 @@ class HybridMemoryRuntime:
         prefilter_threshold: int = DEFAULT_RUNTIME_PREFILTER_THRESHOLD,
         embedder: SemanticEmbedder | None = None,
         semantic_weight: float = 0.0,
+        language: str = "default",
         projection_store: ScopedProjectionStore | None = None,
         persist_projections: bool = False,
         owns_projection_store: bool = False,
@@ -793,6 +798,7 @@ class HybridMemoryRuntime:
                 prefilter_threshold=prefilter_threshold,
                 embedder=embedder,
                 semantic_weight=semantic_weight,
+                language=language,
                 projection_store=projection_store,
                 persist_projections=persist_projections,
                 owns_projection_store=owns_projection_store,
@@ -889,9 +895,13 @@ class HybridMemoryRuntime:
         becomes unfindable because newer ones were written.
         """
         search = getattr(self._memory._store, "lexical_candidates", None)
-        terms = self._fts_index.informative_terms(query)
+        # The store's own index holds unstemmed words, so stems are looked up as
+        # word beginnings there.
+        prefixes = self._fts_index.lookup_prefixes(query)
+        terms = prefixes or self._fts_index.informative_terms(query)
         if not callable(search) or not terms:
             return ()
+        options: dict[str, Any] = {"prefixes": True} if prefixes else {}
         per_channel = max(
             limit * 4,
             _OVERFLOW_CANDIDATES_TEMPORAL if temporal else _OVERFLOW_CANDIDATES,
@@ -900,7 +910,12 @@ class HybridMemoryRuntime:
         for status, pool in pools.items():
             known = {record.id for record in pool}
             for record in await search(
-                self._scope, terms, status=status, kind=kind, limit=per_channel
+                self._scope,
+                terms,
+                status=status,
+                kind=kind,
+                limit=per_channel,
+                **options,
             ):
                 if record.id not in known:
                     found.setdefault(record.id, record)
@@ -1270,6 +1285,7 @@ class SyncHybridMemoryRuntime:
         prefilter_threshold: int = DEFAULT_RUNTIME_PREFILTER_THRESHOLD,
         embedder: SemanticEmbedder | None = None,
         semantic_weight: float = 0.0,
+        language: str = "default",
         projection_store: ScopedProjectionStore | None = None,
         persist_projections: bool = False,
         owns_projection_store: bool = False,
@@ -1290,6 +1306,7 @@ class SyncHybridMemoryRuntime:
             prefilter_threshold=prefilter_threshold,
             embedder=embedder,
             semantic_weight=semantic_weight,
+            language=language,
             projection_store=projection_store,
             persist_projections=persist_projections,
             owns_projection_store=owns_projection_store,
@@ -1312,6 +1329,7 @@ class SyncHybridMemoryRuntime:
         prefilter_threshold: int = DEFAULT_RUNTIME_PREFILTER_THRESHOLD,
         embedder: SemanticEmbedder | None = None,
         semantic_weight: float = 0.0,
+        language: str = "default",
         projection_store: ScopedProjectionStore | None = None,
         persist_projections: bool = False,
         owns_projection_store: bool = False,
@@ -1331,6 +1349,7 @@ class SyncHybridMemoryRuntime:
                 prefilter_threshold=prefilter_threshold,
                 embedder=embedder,
                 semantic_weight=semantic_weight,
+                language=language,
                 projection_store=projection_store,
                 persist_projections=persist_projections,
                 owns_projection_store=owns_projection_store,

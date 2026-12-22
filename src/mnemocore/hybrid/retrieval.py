@@ -23,7 +23,7 @@ from mnemocore.agent_memory.recall_keywords import recall_keywords_of
 
 from .contracts import ExactScopeError, HybridRecallResult, RetrievalRequest
 from .eligibility import dedupe_latest_revisions, is_retrievable
-from .fts_index import DEFAULT_STOPWORDS, ScopedFTSIndex, _tokenize
+from .fts_index import DEFAULT_STOPWORDS, SEARCH_LANGUAGES, ScopedFTSIndex, _tokenize
 from .semantic import (
     ScopedEmbeddingCache,
     SemanticEmbedder,
@@ -844,6 +844,7 @@ class HybridRetriever:
         semantic_weight: float = 0.0,
         semantic_screen_k: int = 128,
         dedupe_exact_content: bool = False,
+        language: str = "default",
     ) -> None:
         if fusion_mode not in ("convex", "rrf"):
             raise ValueError("fusion_mode must be 'convex' or 'rrf'")
@@ -933,6 +934,9 @@ class HybridRetriever:
         if not isinstance(dedupe_exact_content, bool):
             raise TypeError("dedupe_exact_content must be a bool")
         self._dedupe_exact_content = dedupe_exact_content
+        if language not in SEARCH_LANGUAGES:
+            raise ValueError(f"language must be one of {sorted(SEARCH_LANGUAGES)}")
+        self._language = language
 
     def retrieve_with_abstention(
         self,
@@ -1043,7 +1047,9 @@ class HybridRetriever:
 
         owned_index: ScopedFTSIndex | None = None
         if fts_index is None:
-            owned_index = ScopedFTSIndex(request.scope, use_fts5=self._use_fts5)
+            owned_index = ScopedFTSIndex(
+                request.scope, use_fts5=self._use_fts5, language=self._language
+            )
             owned_index.rebuild(scoped_records, historical=historical)
             active_index = owned_index
         else:

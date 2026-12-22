@@ -199,6 +199,7 @@ User-visible defaults and limits, read from code by `scripts/docs/gen_reference.
 Key subcommand flags:
 
 - `recall --limit <N> --kind <kind>` — Pre-truncation `MemoryKind` filter
+- `recall --language <name>` / `compile-context --language <name>` - Search profile; `nordic` links Swedish and Norwegian word forms
 - `compile-context [--query <text>] [--limit <N>]` — Compile prompt-cache-stable context
 - `quarantine <memory_id> --reason <text>` / `restore <memory_id> [--reason <text>]` / `trace-downstream <memory_id>`
 - `export [--format {json,jsonl}] [--output <path>] [--no-blocks] [--no-utility] [--allow-secrets] [--signing-key-env <VAR>]`
@@ -216,7 +217,8 @@ Key subcommand flags:
 | `--memory-review {off,assisted}` | `off` | Isolate server strictly to the 3 read-only review tools (`assisted` requires `--workspace`). |
 | `--review-approved-ids`, `--review-approved-file` | `None` | Out-of-band approved ID allowlist (hard upper bound). |
 | `--review-max-notes`, `--review-max-input-tokens`, `--review-max-output-tokens`, `--review-max-per-session` | `30`, `6000`, `1200`, `2` | Hard resource budgets for assisted review. |
-| `--candidate-budget` | `5000` | Maximum candidate records scanned by `HybridMemoryRuntime`. |
+| `--candidate-budget` | `5000` | Newest active records kept ready in memory for ranking. Older records are looked up in the database, so they are still found. |
+| `--language {default,en,nordic,no,sv}` | `default` | Search profile: `default`, `en`, `nordic`, `sv` or `no`. The last three are the same profile and link Swedish and Norwegian word forms. |
 | `--max-payload-bytes` | `1048576` | Maximum JSON-RPC message payload size in bytes (1 MiB). |
 
 See [CLI.md](CLI.md) and [AGENT_MEMORY_INTEGRATIONS.md](AGENT_MEMORY_INTEGRATIONS.md) for usage examples.

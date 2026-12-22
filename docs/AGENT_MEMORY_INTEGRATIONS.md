@@ -23,7 +23,8 @@ MnemoCore integrates cleanly with coding agents and web services through a **zer
 | `--review-approved-ids <csv>` | `None` | Out-of-band comma-separated allowlist of memory IDs eligible for assisted review. |
 | `--review-approved-file <path>` | `None` | Out-of-band newline or JSON-array file of approved memory IDs. |
 | `--review-max-notes` / `--review-max-input-tokens` / `--review-max-output-tokens` / `--review-max-per-session` | `30` / `6000` / `1200` / `2` | Server-side assisted review budget ceilings. |
-| `--candidate-budget <int>` | `5000` | Maximum active records scanned per hybrid search. |
+| `--candidate-budget <int>` | `5000` | Newest active records kept ready in memory for ranking. Older records are looked up in the database, so they are still found. |
+| `--language <name>` | `default` | Search profile: `default`, `en`, `nordic`, `sv` or `no`. The last three are the same profile and link Swedish and Norwegian word forms. |
 | `--max-payload-bytes <int>` | `1048576` | Maximum JSON-RPC message body size. |
 
 ### Safety Invariants in MCP

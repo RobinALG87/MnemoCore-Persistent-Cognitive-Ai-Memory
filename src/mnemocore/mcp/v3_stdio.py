@@ -75,6 +75,7 @@ from mnemocore.hybrid import (
     HybridMemoryRuntime,
     ScopedProjectionStore,
 )
+from mnemocore.hybrid.fts_index import SEARCH_LANGUAGES
 from mnemocore.hybrid.multi_query import (
     MAX_REFORMULATION_CHARS,
     MAX_REFORMULATIONS,
@@ -1265,6 +1266,7 @@ class V3StdioMCPServer:
         review_policy: ReviewPolicy | None = None,
         candidate_budget: int = 5000,
         max_payload_bytes: int = MAX_PAYLOAD_BYTES,
+        language: str = "default",
     ) -> V3StdioMCPServer:
         if admission_mode not in ADMISSION_MODES:
             raise ValueError(
@@ -1304,6 +1306,7 @@ class V3StdioMCPServer:
                 scope=scope,
                 candidate_budget=candidate_budget,
                 decay=DecayConfig.kind_aware(),
+                language=language,
                 projection_store=projection_store,
                 owns_projection_store=True,
             )
@@ -2269,6 +2272,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Maximum candidate records scanned by HybridMemoryRuntime (default: 5000).",
     )
     parser.add_argument(
+        "--language",
+        default="default",
+        choices=SEARCH_LANGUAGES,
+        help=(
+            "Search profile. 'nordic' (or 'sv'/'no') links Swedish and Norwegian "
+            "word forms (default: default)."
+        ),
+    )
+    parser.add_argument(
         "--max-payload-bytes",
         type=int,
         default=MAX_PAYLOAD_BYTES,
@@ -2381,6 +2393,7 @@ async def _run_server(
         review_policy=review_policy,
         candidate_budget=args.candidate_budget,
         max_payload_bytes=args.max_payload_bytes,
+        language=args.language,
     )
     try:
         await server.serve(reader, writer)

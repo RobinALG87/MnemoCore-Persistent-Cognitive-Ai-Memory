@@ -493,13 +493,14 @@ async def compile_context(
     model_id: str | None = None,
     runtime: HybridMemoryRuntime | None = None,
     max_depth: int = DEFAULT_MAX_LINEAGE_DEPTH,
+    language: str = "default",
 ) -> CacheStableContextResult:
     """Compile the prompt-cache-stable context exactly as the MCP tool does.
 
     Records hidden for *model_id* are removed from both the stable prefix and
     the dynamic tail.  When *query* is set and no *runtime* is supplied, a
-    temporary exact-scope runtime is used for the tail recall (it never closes
-    the borrowed *memory*).  Source revision verdicts for every candidate are
+    temporary exact-scope runtime searching in *language* is used for the tail
+    recall (it never closes the borrowed *memory*).  Source revision verdicts for every candidate are
     read in one call, so stale derived records carry the staleness marker; a
     legacy facade or store without ``source_revisions`` yields a result with
     ``source_revisions_checked=False`` instead of failing.
@@ -528,7 +529,10 @@ async def compile_context(
             from mnemocore.hybrid import DecayConfig, HybridMemoryRuntime
 
             temp_runtime = HybridMemoryRuntime(
-                memory, scope=scope, decay=DecayConfig.kind_aware()
+                memory,
+                scope=scope,
+                decay=DecayConfig.kind_aware(),
+                language=language,
             )
             try:
                 dynamic_hits = await temp_runtime.recall(

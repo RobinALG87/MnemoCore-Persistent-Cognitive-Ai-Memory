@@ -53,12 +53,15 @@ def _fts_match_query(query: str) -> str:
     return " OR ".join(f'"{token}"' for token in unique_tokens)
 
 
-def _candidate_match_query(terms: Sequence[str]) -> str:
+def _candidate_match_query(terms: Sequence[str], *, prefixes: bool = False) -> str:
     """Build a recall-oriented FTS5 expression: longer terms match as prefixes.
 
     ``invoices`` becomes ``"invoice"*`` so candidates include close word forms.
-    Ranking is left to the caller.
+    Ranking is left to the caller. With *prefixes* the terms already are word
+    beginnings and are used as given, whatever their length.
     """
+    if prefixes:
+        return " OR ".join(f'"{term}"*' for term in dict.fromkeys(terms))
     parts: list[str] = []
     for term in terms:
         if len(term) < _MIN_PREFIX_TERM_LENGTH:
@@ -77,6 +80,7 @@ def _lexical_candidates(
     status: MemoryStatus,
     kind: Optional[MemoryKind],
     limit: int,
+    prefixes: bool = False,
 ) -> list[MemoryRecord]:
     """Return up to *limit* records per channel matching *terms*, scope-wide.
 
@@ -114,7 +118,11 @@ def _lexical_candidates(
                 WHERE memory_fts MATCH ? AND {filters}
                 ORDER BY bm25(memory_fts) ASC, m.id ASC LIMIT ?
                 """,
-                (_candidate_match_query(unique_terms), *filter_values, limit),
+                (
+                    _candidate_match_query(unique_terms, prefixes=prefixes),
+                    *filter_values,
+                    limit,
+                ),
             ).fetchall()
             keyword_rows = connection.execute(
                 f"""

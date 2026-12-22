@@ -37,7 +37,11 @@ class RuntimeFactory:
         return self._metadata
 
     async def open(
-        self, *, scope: MemoryScope, decay: DecayConfig | None = None
+        self,
+        *,
+        scope: MemoryScope,
+        decay: DecayConfig | None = None,
+        language: str = "default",
     ) -> HybridMemoryRuntime:
         """Open an owned runtime bound to the explicitly supplied exact scope."""
         if not isinstance(scope, MemoryScope):
@@ -47,7 +51,7 @@ class RuntimeFactory:
                 raise RuntimeError("factory already owns an open runtime")
 
             runtime = await HybridMemoryRuntime.open(
-                self._sqlite_path, scope=scope, decay=decay
+                self._sqlite_path, scope=scope, decay=decay, language=language
             )
             self._runtime = runtime
             self._metadata = RuntimeMetadata(
