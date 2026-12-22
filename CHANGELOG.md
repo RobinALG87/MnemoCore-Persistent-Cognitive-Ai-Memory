@@ -62,6 +62,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A store subclass that overrides `list()`**, to hide records for example, is respected again by the hybrid runtime's faster reads.
 - **Saved Nordic `ScopedFTSIndex` files** are indexed again when they were written with an older stemmer.
 
+### Docs
+
+- **LongMemEval-S retrieval replay repeated** (`n=500`, retrieval-only, not QA accuracy). `hybrid_fts5` without planning gives the figures published for `v7.1.0`. Core `recall()` finds slightly more than before the stopword change. Details in `docs/PERFORMANCE.md` section 6.
+
 ## [7.4.0] - 2026-12-21
 
 ### Added

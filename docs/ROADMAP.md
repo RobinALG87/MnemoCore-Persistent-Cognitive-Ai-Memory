@@ -145,7 +145,8 @@ v7.0.0 (2026-12-15) was the consolidation and evidence release; v7.0.1–v7.0.2 
 
 - **Experimental features have no shipped caller.** Each group in `mnemocore.experimental` is either wired into a shipped surface with benchmark evidence or removed; see [FEATURES.md](FEATURES.md).
 - **One-machine baseline.** All latency numbers come from a single Windows machine.
-- **The LongMemEval-S and zero-overlap replays have not been repeated since `v7.1.0`.** Recall changed after that, so repeat them before quoting the numbers for a newer version.
+- **The zero-overlap, `+MQ` and `bm25` replays have not been repeated since `v7.1.0`.** The plain LongMemEval-S replay has, with the same `hybrid_fts5` figures; see [PERFORMANCE.md](PERFORMANCE.md) section 6. No replay script is in the repository yet, so nobody else can repeat the published numbers.
+- **"Last week" counts seven days back to the minute.** A question asked at 21:24 misses a memory from 18:03 on the first day. One LongMemEval-S question loses the only evidence from that week this way. Starting the window at midnight would keep it.
 - **REST builds its search index for every recall request.** The CLI does too, but it is a new process each time. Only the MCP server and long-lived Python runtimes stay warm.
 
 ## After v7 (parking list)
