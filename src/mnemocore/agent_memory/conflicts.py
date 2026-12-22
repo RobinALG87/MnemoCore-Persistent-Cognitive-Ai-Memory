@@ -505,8 +505,8 @@ def _score_pair(
         (new_tokens & cand_tokens) - _POLARITY_STRIP - _SLOT_BOILERPLATE_TOKENS
     )
 
-    if _environments(new_tokens) != _environments(cand_tokens):
-        return None
+    cand_environments = _environments(cand_tokens)
+    same_environments = _environments(new_tokens) == cand_environments
 
     has_subject_overlap = bool(shared_entities) or len(shared_non_entity) >= 2
     if not has_subject_overlap:
@@ -524,6 +524,13 @@ def _score_pair(
                 and _contains_exact_term(cand_norm, old_val)
                 and not _contains_exact_term(cand_norm, new_val)
             ):
+                # "moved from staging to production" names the new environment too.
+                # What it replaces is about the environments that were there before.
+                if (
+                    not same_environments
+                    and _environments(new_tokens - {new_val}) != cand_environments
+                ):
+                    continue
                 trans_excluded = {old_val, new_val}
                 trans_new_entities = new_entities - trans_excluded
                 trans_cand_entities = cand_entities - trans_excluded
@@ -546,6 +553,9 @@ def _score_pair(
                     shared_entities=trans_shared_entities,
                     target_kind=candidate.kind,
                 )
+
+    if not same_environments:
+        return None
 
     # 2. Singular attribute slot conflict
     cand_slots = _extract_slots(candidate.content)

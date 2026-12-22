@@ -9,7 +9,13 @@ from pathlib import Path
 import pytest
 
 from mnemocore import MemoryKind, MemoryScope, SyncAgentMemory
-from mnemocore.agent_memory.admission import AdmissionFilter, evaluate
+from mnemocore.agent_memory import AgentMemory, MemoryStatus
+from mnemocore.agent_memory.admission import (
+    AdmissionConfig,
+    AdmissionFilter,
+    admit_or_skip,
+    evaluate,
+)
 from mnemocore.agent_memory.conflicts import find_contradictions
 
 SCOPE = MemoryScope(user_id="u", agent_id="a")
@@ -141,3 +147,54 @@ def test_settings_of_different_environments_do_not_contradict(tmp_path: Path) ->
     assert [c.memory_id for c in find_contradictions(changed, [staging])] == [
         staging.id
     ]
+
+
+@pytest.mark.parametrize(
+    ("stored", "update"),
+    [
+        (
+            "The Atlas server is local",
+            "The Atlas server moved from local to production",
+        ),
+        (
+            "The Atlas server runs in staging",
+            "The Atlas server switched from staging to production.",
+        ),
+        (
+            "The Atlas server is on Hetzner",
+            "The Atlas server moved from Hetzner to staging",
+        ),
+    ],
+)
+async def test_a_move_between_environments_replaces_the_old_fact(
+    tmp_path: Path, stored: str, update: str
+) -> None:
+    active_filter = AdmissionFilter(AdmissionConfig(auto_supersede=True))
+    async with await AgentMemory.open(tmp_path / "move.db", scope=SCOPE) as memory:
+        old = await memory.remember(stored, kind=MemoryKind.FACT)
+        [conflict] = find_contradictions(update, [old])
+        assert conflict.reason == "transition_update"
+        result = await admit_or_skip(
+            memory, SCOPE, update, kind=MemoryKind.FACT, admission_filter=active_filter
+        )
+        assert result.decision.superseded_ids == (old.id,)
+        active = await memory.list(status=MemoryStatus.ACTIVE)
+        assert [record.content for record in active] == [update]
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        "The staging Atlas server moved from Hetzner to AWS",
+        "The staging Atlas server on Hetzner moved from local to preview",
+        "The Atlas server moved from staging to preview",
+    ],
+)
+def test_a_move_in_another_environment_does_not_contradict(
+    tmp_path: Path, update: str
+) -> None:
+    with SyncAgentMemory.open(tmp_path / "other.db", scope=SCOPE) as memory:
+        production = memory.remember(
+            "The production Atlas server is on Hetzner", kind=MemoryKind.FACT
+        )
+    assert find_contradictions(update, [production]) == ()
