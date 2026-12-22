@@ -102,7 +102,7 @@ mnemocore-v3 --db ./memory.db --tenant local --user default --agent default stat
 | `mnemocore-v3 dream` | `--similarity` `--batch-size` `--max-clusters` `--max-usd` `--model` `--include-superseded` | Plan a bounded, offline memory-dreaming pass (no model calls). |
 | `mnemocore-v3 onboard` | `--answers` `--apply` | Plan or apply guided scope onboarding (dry-run by default). |
 | `mnemocore-v3 export` | `--format` `--output` `--no-blocks` `--no-utility` `--allow-secrets` `--signing-key-env` | Export a portable hash-verified memory bundle or JSONL memory records. |
-| `mnemocore-v3 import` | `<bundle_path>` `--trust-ledger` `--allow-rescope` `--signing-key-env` | Verify and import a portable memory bundle into the scope. |
+| `mnemocore-v3 import` | `<bundle_path>` `--trust-ledger` `--allow-secrets` `--allow-rescope` `--signing-key-env` | Verify and import a portable memory bundle into the scope. |
 | `mnemocore-v3 blocks` | - | Manage pinned core memory blocks in the bound scope. |
 | `mnemocore-v3 blocks list` | - | List pinned memory blocks. |
 | `mnemocore-v3 blocks set` | `<label>` `<value>` `--description` `--char-limit` `--read-only` | Create or replace a pinned block. |

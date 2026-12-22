@@ -33,6 +33,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Cache-stable context on large scopes.** Compiling read the history of every active record one at a time; it now reads the quarantine entries it needs in one query.
 - **Assisted-review templates.** The Claude Code and Codex examples ran as agent `memory-reviewer`, whose exact scope holds no notes. They now use the writing agent's ID.
 - **Strict admission names the duplicate.** A refused duplicate write now includes the ID of the memory it repeats.
+- **`erase()` on Windows with the database open elsewhere.** Any other process holding the file, such as a running MCP server, made every erasure fail, and with a hybrid sidecar open the call failed after the main database had already been rewritten. The rewrite is now written into the open file in one transaction, and the sidecar is scrubbed first.
+- **Leftovers of a killed `erase()`.** A temporary copy holding the text to be erased could stay on disk for good. The next open or erase removes it.
+- **Stalls with several writers on Windows.** The database lock was retried once per second, so a writer could wait up to ten seconds while others kept writing. It is now polled every 1-30 ms.
+- **Bundles give back what was exported.** Metadata numbers were rounded to three decimals; numbers above 9e12 and strings over 100,000 characters made the whole export fail; signed bundles lost block ownership; and `export --allow-secrets` had no counterpart (`import --allow-secrets`, `import_bundle(allow_secrets=True)`). Older releases read the new decimal form as a small mapping, and only for numbers they would have rounded or refused.
+- **Imported times in the future.** A bundle could carry a memory whose `updated_at` lay so far ahead that it could be neither forgotten nor quarantined. Creation and update times are now capped at the time of the import.
+- **`rebuild()` after the clock was set back.** An imported memory that was then changed under an earlier clock made the history impossible to replay. Events now always follow the latest change to the same memory.
+- **`rebuild()` with many forgotten memories.** It scanned the search index once per forgotten, superseded or quarantined memory; it now reads it once.
+- **Relations.** Superseding a relation that had an end date no longer makes the replacement open-ended, and the `reason` given when invalidating a relation is stored in its event.
+- **Lone surrogates** in ids and text raise `ValidationError` instead of `UnicodeEncodeError`.
 
 ## [7.4.0] - 2026-12-21
 

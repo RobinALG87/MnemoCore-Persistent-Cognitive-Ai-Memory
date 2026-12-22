@@ -40,7 +40,7 @@ python -m mnemocore.cli.v3_cli --help
 | `mnemocore-v3 dream` | `--similarity` `--batch-size` `--max-clusters` `--max-usd` `--model` `--include-superseded` | Plan a bounded, offline memory-dreaming pass (no model calls). |
 | `mnemocore-v3 onboard` | `--answers` `--apply` | Plan or apply guided scope onboarding (dry-run by default). |
 | `mnemocore-v3 export` | `--format` `--output` `--no-blocks` `--no-utility` `--allow-secrets` `--signing-key-env` | Export a portable hash-verified memory bundle or JSONL memory records. |
-| `mnemocore-v3 import` | `<bundle_path>` `--trust-ledger` `--allow-rescope` `--signing-key-env` | Verify and import a portable memory bundle into the scope. |
+| `mnemocore-v3 import` | `<bundle_path>` `--trust-ledger` `--allow-secrets` `--allow-rescope` `--signing-key-env` | Verify and import a portable memory bundle into the scope. |
 | `mnemocore-v3 blocks` | - | Manage pinned core memory blocks in the bound scope. |
 | `mnemocore-v3 blocks list` | - | List pinned memory blocks. |
 | `mnemocore-v3 blocks set` | `<label>` `<value>` `--description` `--char-limit` `--read-only` | Create or replace a pinned block. |
@@ -399,7 +399,8 @@ mnemocore-v3 --db ./memory.db import backup.json \
 | `bundle_path` | *(required)* | Path to the portable bundle JSON file. |
 | `--trust-ledger` | `false` | Restore utility ledger stats and per-model hiding decisions from the bundle. |
 | `--allow-rescope` | `false` | Permit importing a bundle exported from a different `MemoryScope`. |
-| `--signing-key-env VAR` | *(none)* | Environment variable holding the HMAC-SHA256 key required to verify `hmac_sha256`. |
+| `--allow-secrets` | `false` | Accept text that looks like a secret (the counterpart of `export --allow-secrets`). |
+| `--signing-key-env VAR` | *(none)* | Environment variable holding the HMAC-SHA256 key required to verify `hmac_sha256`. Also required to restore `read_only` blocks and block ownership. |
 
 ---
 

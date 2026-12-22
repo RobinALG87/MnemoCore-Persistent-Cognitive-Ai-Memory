@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import sqlite3
 import threading
 import time
@@ -64,6 +65,89 @@ def _cleanup_temp_db_files(tmp_path: Path) -> None:
             candidate.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+_STALE_ERASURE_FILE_RE = re.compile(
+    r"\.erase-(?:proposals-)?[0-9a-f]{32}\.tmp(?:-wal|-shm|-journal)?"
+)
+
+
+def remove_stale_erasure_files(path: Path) -> None:
+    """Delete temporary copies left behind by an erasure that was killed.
+
+    Such a copy can hold the very text that was being erased. The caller must
+    hold :func:`database_operation_lock`, so no erasure of *path* is running and
+    every match is a leftover.
+    """
+    prefixes = (f".{path.name}", f".{path.name}.hybrid.db")
+    try:
+        with os.scandir(path.parent) as entries:
+            leftovers = [
+                entry.path
+                for entry in entries
+                if any(
+                    entry.name.startswith(prefix)
+                    and _STALE_ERASURE_FILE_RE.fullmatch(entry.name[len(prefix) :])
+                    for prefix in prefixes
+                )
+            ]
+    except OSError:
+        return
+    for leftover in leftovers:
+        try:
+            os.unlink(leftover)
+        except OSError:
+            pass
+
+
+_OVERWRITE_TIMEOUT_SECONDS = 10.0
+
+
+def _overwrite_database(temporary: Path, path: Path) -> None:
+    """Write the finished rewrite into *path* through SQLite, page by page.
+
+    Windows refuses to replace a file that any process has open, even an idle
+    one. SQLite's backup replaces the whole content in one transaction instead,
+    other connections see it as a normal change, and the truncating checkpoint
+    then removes the old pages from the file and from the WAL.
+    """
+    deadline = time.monotonic() + _OVERWRITE_TIMEOUT_SECONDS
+
+    def _stop_when_blocked(_status: int, _remaining: int, _total: int) -> None:
+        if time.monotonic() > deadline:
+            raise StorageError(
+                f"{path} is in use by another program; close it and erase again "
+                "(nothing was changed)"
+            )
+
+    with (
+        closing(sqlite3.connect(temporary)) as source,
+        closing(sqlite3.connect(path, timeout=_OVERWRITE_TIMEOUT_SECONDS)) as target,
+    ):
+        source.backup(target, progress=_stop_when_blocked, sleep=0.05)
+        checkpoint = target.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if checkpoint is not None and int(checkpoint[0]) != 0:
+            raise StorageError(
+                f"The memories were erased from {path}, but another program is "
+                "reading the file, so their old bytes remain on disk until that "
+                "program closes and the next write completes"
+            )
+    with path.open("r+b") as file_handle:
+        os.fsync(file_handle.fileno())
+
+
+def _install_rewrite(temporary: Path, path: Path) -> bool:
+    """Make *path* hold the finished rewrite; True when the file was replaced."""
+    try:
+        os.replace(temporary, path)
+    except PermissionError:
+        if os.name != "nt" or path.is_symlink():
+            raise
+        _overwrite_database(temporary, path)
+        return False
+    for suffix in ("-wal", "-shm"):
+        Path(f"{path}{suffix}").unlink(missing_ok=True)
+    return True
 
 
 def register_sidecar_closer(sidecar_path: Path, holder: Any) -> None:
@@ -206,9 +290,7 @@ def _prepare_hybrid_sidecar_scrub(
 def _finalize_hybrid_sidecar_scrub(sidecar_path: Path, tmp_sidecar: Path) -> None:
     """Phase 2: atomically replace the hybrid sidecar and remove stale WAL/SHM."""
     _assert_no_symlink_sidecar(sidecar_path)
-    os.replace(tmp_sidecar, sidecar_path)
-    for suffix in ("-wal", "-shm"):
-        Path(f"{sidecar_path}{suffix}").unlink(missing_ok=True)
+    _install_rewrite(tmp_sidecar, sidecar_path)
     _restrict_file_permissions(sidecar_path)
 
 
@@ -256,15 +338,36 @@ _LOCK_MAX_BACKOFF_SECONDS = 2.0
 _LOCK_JITTER_FRACTION = 0.5
 
 
+_LOCK_POLL_SECONDS = 10.0
+_LOCK_MAX_POLL_INTERVAL_SECONDS = 0.02
+
+
 def _msvcrt_lock_byte(file_descriptor: int) -> None:
-    """Perform one Windows byte-range lock attempt (msvcrt imported lazily)."""
+    """Take the Windows byte lock, polling for up to about ten seconds.
+
+    ``LK_LOCK`` waits the same time but looks only once per second, so a writer
+    that lost one race stalled for whole seconds while others kept taking turns.
+    Like ``LK_LOCK``, this raises EDEADLK when the lock stays taken.
+    """
     import msvcrt
 
-    msvcrt.locking(  # type: ignore[attr-defined]
-        file_descriptor,
-        msvcrt.LK_LOCK,  # type: ignore[attr-defined]
-        1,
-    )
+    deadline = time.monotonic() + _LOCK_POLL_SECONDS
+    interval = 0.001
+    while True:
+        try:
+            msvcrt.locking(  # type: ignore[attr-defined]
+                file_descriptor,
+                msvcrt.LK_NBLCK,  # type: ignore[attr-defined]
+                1,
+            )
+            return
+        except OSError as error:
+            if error.errno != errno.EACCES:
+                raise
+            if time.monotonic() >= deadline:
+                raise OSError(errno.EDEADLK, os.strerror(errno.EDEADLK)) from error
+        time.sleep(interval * (1.0 + random.uniform(0.0, _LOCK_JITTER_FRACTION)))
+        interval = min(interval * 2, _LOCK_MAX_POLL_INTERVAL_SECONDS)
 
 
 def _acquire_windows_lock(handle: BinaryIO) -> None:
@@ -455,7 +558,8 @@ def physically_erase(
 
     The replacement database is rebuilt (FTS5 index rebuilt + optimized),
     VACUUMed, integrity/foreign-key checked, fsynced, and atomically moved
-    over the original with stale ``-wal``/``-shm`` sidecars removed, so
+    over the original with stale ``-wal``/``-shm`` sidecars removed (on Windows,
+    when another process has the file open: written into it and checkpointed), so
     erased content is absent from the raw bytes of the resulting file
     (pinned by regression tests that scan the file bytes before/after).
     """
@@ -467,6 +571,7 @@ def physically_erase(
         not isinstance(value, str) or not value.strip() for value in requested
     ):
         raise ValidationError("memory_ids must contain at least one non-empty id")
+    remove_stale_erasure_files(path)
     temporary = path.with_name(f".{path.name}.erase-{uuid4().hex}.tmp")
     prepared_sidecar: tuple[Path, Path] | None = None
     try:
@@ -794,12 +899,13 @@ def physically_erase(
         # any sidecar failure aborts cleanly without mutating `path`.
         prepared_sidecar = _prepare_hybrid_sidecar_scrub(path, scope_key, erased)
         replacement_sha256 = _sha256_file(temporary)
-        os.replace(temporary, path)
-        for suffix in ("-wal", "-shm"):
-            Path(f"{path}{suffix}").unlink(missing_ok=True)
-        _restrict_file_permissions(path)
+        # The sidecar goes first: it can be rebuilt from the main database, so a
+        # failure between the two leaves nothing half erased.
         if prepared_sidecar is not None:
             _finalize_hybrid_sidecar_scrub(*prepared_sidecar)
+        if not _install_rewrite(temporary, path):
+            replacement_sha256 = _sha256_file(path)
+        _restrict_file_permissions(path)
         if os.name != "nt":
             try:
                 directory_fd = os.open(path.parent, os.O_RDONLY)
@@ -848,6 +954,7 @@ def physically_erase_proposals(
     bytes via ``journal_mode=DELETE``, ``VACUUM``, integrity checks, ``fsync``,
     and atomic ``os.replace()``.
     """
+    remove_stale_erasure_files(path)
     temporary = path.with_name(f".{path.name}.erase-proposals-{uuid4().hex}.tmp")
     try:
         with closing(sqlite3.connect(path, timeout=10)) as checkpoint_conn:
@@ -922,9 +1029,7 @@ def physically_erase_proposals(
         with temporary.open("r+b") as file_handle:
             os.fsync(file_handle.fileno())
         _restrict_file_permissions(temporary)
-        os.replace(temporary, path)
-        for suffix in ("-wal", "-shm"):
-            Path(f"{path}{suffix}").unlink(missing_ok=True)
+        _install_rewrite(temporary, path)
         _restrict_file_permissions(path)
         if os.name != "nt":
             try:

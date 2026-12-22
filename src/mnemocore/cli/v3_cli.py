@@ -475,6 +475,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Import utility ledger statistics from the bundle (disabled by default).",
     )
     p_import.add_argument(
+        "--allow-secrets",
+        action="store_true",
+        help="Import text that looks like a secret (pair of export --allow-secrets).",
+    )
+    p_import.add_argument(
         "--allow-rescope",
         action="store_true",
         help="Allow importing a bundle whose recorded scope differs from target scope.",
@@ -1489,6 +1494,7 @@ def main(
                     raw_bundle,
                     trust_ledger=bool(args.trust_ledger),
                     allow_rescope=bool(args.allow_rescope),
+                    allow_secrets=bool(args.allow_secrets),
                     signing_key=signing_key,
                 )
             payload = asdict(report)

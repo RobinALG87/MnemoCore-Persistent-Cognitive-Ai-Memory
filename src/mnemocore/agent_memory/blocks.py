@@ -250,6 +250,24 @@ def _get_block_owner(
     return None if row is None else str(row[0])
 
 
+def _set_block_owner(
+    conn: sqlite3.Connection, scope_key: str, label: str, owner: str, now_str: str
+) -> None:
+    _ensure_block_owners_table(conn)
+    conn.execute(
+        """
+        INSERT INTO memory_block_owners (
+            scope_key, label, owner_agent_id, updated_at
+        )
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(scope_key, label) DO UPDATE SET
+            owner_agent_id = excluded.owner_agent_id,
+            updated_at = excluded.updated_at
+        """,
+        (scope_key, label, owner, now_str),
+    )
+
+
 def _check_single_writer(
     existing_owner: str | None,
     caller_agent_id: str | None,
@@ -556,19 +574,7 @@ def upsert_block(
                 )
 
         if effective_owner is not None:
-            _ensure_block_owners_table(conn)
-            conn.execute(
-                """
-                INSERT INTO memory_block_owners (
-                    scope_key, label, owner_agent_id, updated_at
-                )
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(scope_key, label) DO UPDATE SET
-                    owner_agent_id = excluded.owner_agent_id,
-                    updated_at = excluded.updated_at
-                """,
-                (scope_key, norm_label, effective_owner, now_str),
-            )
+            _set_block_owner(conn, scope_key, norm_label, effective_owner, now_str)
 
         _append_block_journal_entry(
             conn,

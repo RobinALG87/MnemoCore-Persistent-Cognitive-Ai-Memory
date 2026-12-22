@@ -140,6 +140,14 @@ by mode, and `verify_chain()` reports which mode it ran in via the result's
 - **`os.replace` does not wipe old disk blocks.** The atomic swap replaces the
   file, but the filesystem may keep the old file's blocks until they are
   overwritten; see `docs/FORGETTING.md`.
+- **Windows, with the database open elsewhere.** Windows does not allow a file
+  to be replaced while any process has it open. The finished rewrite is then
+  written into the existing file in one SQLite transaction, followed by a
+  truncating checkpoint. If another program is reading at that moment, `erase()`
+  raises and says whether anything was changed.
+- **Interrupted erasure.** A killed `erase()` can leave a temporary copy
+  (`.<db>.erase-*.tmp`) that still holds the erased text. The next open or erase
+  of the same database deletes it.
 - **Memory blocks are scope-level and not covered by per-memory erasure.**
   `memory_blocks` / `memory_block_owners` are shared scope-wide prompt blocks,
   not per-memory records. They are intentionally **not** redacted by a

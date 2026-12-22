@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from collections.abc import Set
 
 # Derived rowids live in [2**61, 2**62): far from small legacy auto rowids and
 # with headroom below the signed 64-bit maximum.
@@ -76,4 +77,23 @@ def delete_fts_rows(
     ).rowcount
 
 
-__all__ = ["delete_fts_rows", "fts_rowid_for", "insert_fts_row"]
+def delete_fts_rows_for_ids(conn: sqlite3.Connection, memory_ids: Set[str]) -> None:
+    """Delete the FTS rows of many memories with a single pass over the table.
+
+    :func:`delete_fts_rows` scans the table once for each id that has no row,
+    which is every forgotten, superseded and quarantined memory.
+    """
+    rowids = [
+        (rowid,)
+        for rowid, memory_id in conn.execute("SELECT rowid, memory_id FROM memory_fts")
+        if memory_id in memory_ids
+    ]
+    conn.executemany("DELETE FROM memory_fts WHERE rowid = ?", rowids)
+
+
+__all__ = [
+    "delete_fts_rows",
+    "delete_fts_rows_for_ids",
+    "fts_rowid_for",
+    "insert_fts_row",
+]

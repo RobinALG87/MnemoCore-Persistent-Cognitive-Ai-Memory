@@ -13,7 +13,7 @@ import weakref
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 from uuid import uuid4
@@ -21,7 +21,11 @@ from uuid import uuid4
 if TYPE_CHECKING:
     from .provenance import Provenance
 
-from .erasure import _restrict_file_permissions, database_operation_lock
+from .erasure import (
+    _restrict_file_permissions,
+    database_operation_lock,
+    remove_stale_erasure_files,
+)
 from .errors import (
     MemoryConflictError,
     MemoryNotFoundError,
@@ -49,6 +53,7 @@ from .sqlite_codecs import (
     _row_to_history,
     _row_to_record,
     _timestamp_from_input,
+    _timestamp_from_storage,
     _timestamp_to_storage,
 )
 from .store import MemoryWrite
@@ -410,6 +415,7 @@ def _initialize_schema(path: Path) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with database_operation_lock(path):
+            remove_stale_erasure_files(path)
             with closing(_connect(path)) as connection:
                 initialize_or_migrate(connection, path)
             _restrict_database_files(path)
@@ -417,6 +423,31 @@ def _initialize_schema(path: Path) -> None:
         raise StorageError(
             f"Failed to initialize SQLite database at {path}: {error}"
         ) from error
+
+
+def _next_event_time(
+    connection: sqlite3.Connection,
+    scope: MemoryScope,
+    record: MemoryRecord,
+    now: datetime,
+) -> datetime:
+    """Return *now*, or just after the latest change to *record* if that is later.
+
+    Events are replayed in time order, so one that follows another must not
+    carry an earlier time when the clock has been set back. An imported record
+    keeps its old ``updated_at``, which is why the open interval counts too.
+    """
+    latest = record.updated_at
+    row = connection.execute(
+        """
+        SELECT known_from FROM memory_lifecycle
+        WHERE memory_id = ? AND +scope_key = ? AND known_to IS NULL
+        """,
+        (record.id, scope.scope_key),
+    ).fetchone()
+    if row is not None:
+        latest = max(latest, _timestamp_from_storage(row[0], "known_from"))
+    return now if now > latest else latest + timedelta(microseconds=1)
 
 
 def _reject_caller_provenance(metadata: Optional[Mapping[str, Any]]) -> None:
@@ -980,9 +1011,7 @@ def _forget(
                         f"{record.status.value!r}"
                     )
 
-                now = utc_now()
-                if now <= record.updated_at:
-                    now = record.updated_at + timedelta(microseconds=1)
+                now = _next_event_time(connection, scope, record, utc_now())
                 timestamp = _timestamp_to_storage(now)
                 event = MemoryEvent(
                     id=uuid4().hex,
@@ -1248,9 +1277,7 @@ def _supersede(
                         "effective_at must be before the source valid_to boundary"
                     )
 
-                now = utc_now()
-                if now <= source_before.updated_at:
-                    now = source_before.updated_at + timedelta(microseconds=1)
+                now = _next_event_time(connection, scope, source_before, utc_now())
                 timestamp = _timestamp_to_storage(now)
                 effective_timestamp = _timestamp_to_storage(boundary)
                 previous_valid_to = source_before.valid_to

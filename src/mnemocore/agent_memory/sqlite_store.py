@@ -403,7 +403,12 @@ class SQLiteMemoryStore:
                     conn = self._conn_holder.get_or_open()
                     before_changes = conn.total_changes
                     with _bind_connection(self._path, conn):
-                        result = worker(self._path, *args, **kwargs)
+                        try:
+                            result = worker(self._path, *args, **kwargs)
+                        except UnicodeEncodeError as error:
+                            raise ValidationError(
+                                "text must not contain lone UTF-16 surrogates"
+                            ) from error
                     if (
                         self._conn_holder.conn is conn
                         and conn.total_changes != before_changes
