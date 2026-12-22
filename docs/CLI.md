@@ -27,7 +27,10 @@ python -m mnemocore.cli.v3_cli --help
 <!-- BEGIN GENERATED: cli-commands -->
 | Command | Arguments and options | Description |
 | --- | --- | --- |
-| `mnemocore-v3 remember` | `<content>` `--kind` `--confidence` `--metadata` `--idempotency-key` | Persist a new memory. |
+| `mnemocore-v3 remember` | `<content>` `--kind` `--confidence` `--metadata` `--idempotency-key` `--valid-from` `--valid-to` | Persist a new memory. |
+| `mnemocore-v3 supersede` | `<memory_id>` `<content>` `--effective-at` `--reason` `--confidence` `--metadata` `--idempotency-key` | Replace an active fact with a new value, keeping the old one in history. |
+| `mnemocore-v3 get` | `<memory_id>` | Show one memory record by ID. |
+| `mnemocore-v3 forget` | `<memory_id>` `--reason` | Soft-forget an active memory: hidden from recall, kept in the history. |
 | `mnemocore-v3 recall` | `<query>` `--limit` `--kind` `--max-depth` | Search memories using hybrid lexical + HDV retrieval. |
 | `mnemocore-v3 history` | `<memory_id>` | Show audit/event history for a memory ID. |
 | `mnemocore-v3 stats` | - | Show memory counts by status and kind for the bound scope. |

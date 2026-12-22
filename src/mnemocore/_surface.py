@@ -17,7 +17,8 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from datetime import datetime
+from dataclasses import asdict
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from mnemocore.agent_memory import (
@@ -35,6 +36,7 @@ from mnemocore.agent_memory import (
     SyncAgentMemory,
     UtilityStats,
     compile_cache_stable_context,
+    utc_now,
 )
 from mnemocore.agent_memory.models import MAX_IDENTIFIER_LENGTH, SourceRevision
 from mnemocore.agent_memory.sqlite_observation import MAX_OBSERVATION_IDS
@@ -48,6 +50,7 @@ if TYPE_CHECKING:
 
 UNTRUSTED_CONTENT_TRUST_TAG = "untrusted-stored-content"
 DEFAULT_PAGE_SIZE = 1000
+MAX_REPORTED_VERIFY_IDS = 100
 
 MAX_PINNED_BYTES_LIMIT = 1_000_000
 MAX_PINNED_LINES_LIMIT = 10_000
@@ -397,6 +400,89 @@ async def fetch_source_revisions(
     return revisions
 
 
+async def _quarantine_histories(
+    memory: AgentMemory, records: Sequence[MemoryRecord]
+) -> Mapping[str, Sequence[MemoryHistoryEntry]]:
+    """Histories of the *records* that were quarantined and later restored.
+
+    The compiler only looks for quarantine entries, so the store returns those in
+    one query. A custom store without that query is read one record at a time.
+    """
+    read_bulk = getattr(
+        getattr(memory, "_store", None), "active_quarantine_histories", None
+    )
+    if callable(read_bulk):
+        histories: Mapping[str, Sequence[MemoryHistoryEntry]] = await read_bulk(
+            memory._scope
+        )
+        return histories
+    history_by_id: dict[str, Sequence[MemoryHistoryEntry]] = {}
+    for record in records:
+        try:
+            history_by_id[record.id] = await memory.history(record.id)
+        except MemoryNotFoundError:
+            continue
+    return history_by_id
+
+
+async def supersede_memory(
+    memory: AgentMemory,
+    memory_id: str,
+    content: str,
+    *,
+    effective_at: str | None = None,
+    reason: str | None = None,
+    metadata: Mapping[str, Any] | None = None,
+    confidence: float = 1.0,
+    idempotency_key: str | None = None,
+) -> MemoryRecord:
+    """Replace one active fact; *effective_at* defaults to now.
+
+    Two replacements within one clock tick would get the same boundary, so the
+    default steps just past a boundary that was set less than a second ago.
+    """
+    if effective_at is None:
+        boundary = utc_now()
+        current = await memory.get(memory_id)
+        if current.valid_from is not None and timedelta(
+            0
+        ) <= current.valid_from - boundary < timedelta(seconds=1):
+            boundary = current.valid_from + timedelta(microseconds=1)
+        effective_at = boundary.isoformat()
+    return await memory.supersede(
+        memory_id,
+        content,
+        effective_at=effective_at,
+        reason=reason,
+        metadata=metadata,
+        confidence=confidence,
+        idempotency_key=idempotency_key,
+    )
+
+
+async def verify_integrity(memory: AgentMemory) -> dict[str, Any]:
+    """Verify the journal chain and the stored content; ``valid`` needs both.
+
+    The chain alone proves nothing about the memory rows: content edited straight
+    in the database leaves it intact. Long id lists are cut, with their counts kept.
+    """
+    chain = await memory.verify_chain()
+    commitments = await memory.verify_commitments()
+    details: dict[str, Any] = {}
+    for key, value in asdict(commitments).items():
+        if isinstance(value, tuple):
+            details[f"{key}_count"] = len(value)
+            details[key] = list(value[:MAX_REPORTED_VERIFY_IDS])
+        else:
+            details[key] = value
+    return {
+        **asdict(chain),
+        "valid": chain.valid and commitments.valid,
+        "chain_valid": chain.valid,
+        "commitments": details,
+    }
+
+
 async def compile_context(
     memory: AgentMemory,
     scope: MemoryScope,
@@ -431,12 +517,7 @@ async def compile_context(
     hidden_ids = await memory.hidden_for(model_id) if model_id else None
     if hidden_ids:
         active_records = [r for r in active_records if r.id not in hidden_ids]
-    history_by_id: dict[str, Sequence[MemoryHistoryEntry]] = {}
-    for record in active_records:
-        try:
-            history_by_id[record.id] = await memory.history(record.id)
-        except MemoryNotFoundError:
-            continue
+    history_by_id = await _quarantine_histories(memory, active_records)
     dynamic_hits: Sequence[HybridRecallResult] = ()
     if query is not None:
         if runtime is not None:

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Corrections from every surface.** A changed fact could only be replaced from Python; over MCP, the CLI and REST an agent had to store a second, conflicting fact. New: MCP tool `memory_supersede`, CLI commands `supersede`, `get` and `forget`, and `POST /v3/memories/{id}/supersede`. The replaced fact stays in the history. `memory_remember` and `remember` also accept `valid_from` / `valid_to`.
+- **MCP tool annotations and server instructions.** Clients can tell read tools from write tools, and the server says once when to search, store and supersede. Protocol `2025-11-25` is supported.
+
+### Changed
+
+- An MCP client that asks for an unknown protocol version is offered the newest supported one, as the specification asks, instead of the oldest.
+
 ### Fixed
 
 - **Memories beyond the candidate budget are found again.** `HybridMemoryRuntime`, and with it CLI `recall` and MCP `memory_search`, kept only the newest `candidate_budget` records (default 5,000) in its warm pool. In a larger scope every older memory was silently unreachable: the answer was "No matching memories found", although core `AgentMemory.recall()` found it. When a scope holds more records than the pool, the whole scope is now also searched through the canonical FTS table and the recall keywords, and the matches are ranked together with the pool. Results within the budget are unchanged. `RetrievalObservability` gains `pool_truncated` and `overflow_count`; `candidate_count` still counts the warm pool only. The test `test_recall_candidate_budget_bounds_paged_scan` had pinned the old behaviour (it asserted that the best match was *not* returned) and was replaced by `test_candidate_budget_bounds_the_pool_without_hiding_older_matches`.
@@ -16,6 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Admission recognises common credential formats** it used to let through: `DB_PASSWORD=...`, `JWT_SECRET=...`, `dbPassword: ...`, `{"password": "..."}`, `secret: ...`, "the password is ..." and the Swedish, Norwegian and Danish words for password.
 - **Admission no longer mistakes ordinary text for secrets.** Class names, file paths, image tags, ISO timestamps, commit ids next to the word "API", long Nordic compounds and branch names such as `feature/task-queue-retry-with-backoff` were rejected, and one such memory made `export_bundle()` fail for the whole scope. On 140 bullet points from this repository's docs, 51 were blocked before and none now. Detection of random keys was measured before and after: unchanged at 100% for base62 and base64 keys, 98% (was 100%) for 24-character keys made only of letters.
 - **Experimental contradiction detection** no longer treats settings of different environments as a conflict, so `auto_supersede` cannot replace a staging fact with a production one.
+- **`memory_verify` over MCP and stored content.** It checked only the journal chain, so content edited directly in the database passed. It now also re-checks the content commitments; `valid` is true only when both hold, and `chain_valid` / `commitments` give the parts.
+- **CLI output on Windows.** Piped output used the ANSI code page: `remember` with an emoji or an arrow failed after the memory had been written, and exports were not the documented UTF-8. `import` and `onboard --answers` also accept a byte order mark.
+- **One ranking on every surface.** Only the MCP server applied kind-aware decay, so the CLI and REST could order the same hits differently. All three apply it now.
+- **MCP server crashes.** A lone surrogate in a request id or an argument name, or an integer above 4,300 digits, stopped the server.
+- **Mistyped paths and parameters.** `export`, `history`, `get`, `forget` and `supersede` no longer create a database at a mistyped `--db`; `recall`, `stats`, `compile-context` and `dream` say on stderr when they start an empty one. REST `GET` and `DELETE` refuse unknown query parameters instead of using a wider scope.
+- **Cache-stable context on large scopes.** Compiling read the history of every active record one at a time; it now reads the quarantine entries it needs in one query.
+- **Assisted-review templates.** The Claude Code and Codex examples ran as agent `memory-reviewer`, whose exact scope holds no notes. They now use the writing agent's ID.
+- **Strict admission names the duplicate.** A refused duplicate write now includes the ID of the memory it repeats.
 
 ## [7.4.0] - 2026-12-21
 

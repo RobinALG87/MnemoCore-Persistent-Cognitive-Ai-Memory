@@ -209,7 +209,7 @@ Key subcommand flags:
 | Flag | Default | Purpose |
 | --- | --- | --- |
 | `--db`, `--tenant`, `--user`, `--agent`, `--workspace` | `mnemocore_v3.db` / exact scope | Bind single exact `MemoryScope` for the stdio session. |
-| `--allow-write` | `False` | Unlock write tools (`memory_remember`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`). |
+| `--allow-write` | `False` | Unlock write tools (`memory_remember`, `memory_supersede`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`, `memory_relation_add`, `memory_relation_invalidate`, `memory_relation_supersede`). |
 | `--allow-export` | `False` | Unlock `memory_export` (bundle export). |
 | `--model` | `None` | Optional caller model ID for per-model utility hiding and outcomes. |
 | `--admission {off,content,strict}` | `off` | Pre-write admission filter mode. |

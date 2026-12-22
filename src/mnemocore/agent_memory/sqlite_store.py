@@ -81,6 +81,7 @@ from .sqlite_revision import (
     _validate_max_depth,
 )
 from .sqlite_writes import (
+    _active_quarantine_histories,
     _bind_connection,
     _canonical_json,
     _close_cached_connections,
@@ -542,6 +543,12 @@ class SQLiteMemoryStore:
         memory_id: str,
     ) -> builtins.list[MemoryHistoryEntry]:
         return await self._run(_history, scope, memory_id)
+
+    async def active_quarantine_histories(
+        self, scope: MemoryScope
+    ) -> dict[str, builtins.list[MemoryHistoryEntry]]:
+        """Return quarantine entries of active memories, keyed by memory id."""
+        return await self._run(_active_quarantine_histories, scope)
 
     async def forget(
         self,

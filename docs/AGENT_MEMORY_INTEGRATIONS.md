@@ -15,7 +15,7 @@ MnemoCore integrates cleanly with coding agents and web services through a **zer
 | `--db <path>` | `mnemocore_v3.db` | Local SQLite database file (rejects directories cleanly). |
 | `--tenant`, `--user`, `--agent` | `local`, `default`, `default` | Fixed server-side `MemoryScope` identity. |
 | `--workspace <id>` | `None` | Project/workspace scope ID (required for `--memory-review assisted`). |
-| `--allow-write` | off | Enables write tools (`memory_remember`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`). |
+| `--allow-write` | off | Enables write tools (`memory_remember`, `memory_supersede`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`, `memory_relation_add`, `memory_relation_invalidate`, `memory_relation_supersede`). |
 | `--allow-export` | off | Enables `memory_export` (portable bundle export). |
 | `--admission off\|content\|strict` | `off` | Pre-write `AdmissionFilter` secret/noise gate (`strict` also deduplicates). |
 | `--model <id>` | `None` | Pins caller model ID for per-model `hidden_for` filtering (falls back to MCP `clientInfo.name`). |

@@ -125,9 +125,10 @@ Bounded, proposals-only memory consolidation; full contract and agent procedure 
 | **Read-only** | `memory_trace_downstream` | Trace transitive `derived_from` blast radius for a memory ID. |
 | **Read-only** | `memory_observe_inputs` | Read-only snapshot observation of `memory_ids` (up to `1,000` distinct; optional `max_depth` in 1 to 256) in the exact bound scope. Returns the `mnemocore.memory-input-observation/1` payload plus `scope` and `trust`, separating `origin_matches_current`, native `revalidated`, strict `review_current`, allowlisted `prior_quarantine_reason` and `unreviewed_ancestor_ids` (`ANCESTOR_NOT_CURRENT`). Blocked in `--memory-review assisted` mode. |
 | **Read-only** | `memory_relation_timeline` | Query paginated bitemporal relations (`memory_id`, `relation_type`, `valid_at`, `limit`, `offset`) within the bound scope. |
-| **Read-only** | `memory_verify` | Verify per-scope `audit_journal` hash chain integrity. |
+| **Read-only** | `memory_verify` | Verify the scope's `audit_journal` hash chain and that stored contents still match their commitments. `valid` needs both; `chain_valid` and `commitments` give the parts. |
 | **Read-only** | `memory_manifest` | Return content-free self-hashing `StoreManifest` (`mnemocore-manifest-1`). |
 | **`--allow-write`** | `memory_remember` | Persist a new memory (screened when `--admission content\|strict`). Optional `keywords` (up to 8) are indexed for search only; see [Recall keywords](#recall-keywords). |
+| **`--allow-write`** | `memory_supersede` | Replace an active `fact` whose value changed: the old one leaves current recall but stays in the history. Optional `effective_at` (default: now), `reason`, `metadata`, `keywords`, `confidence`, `idempotency_key`; screened like `memory_remember`. |
 | **`--allow-write`** | `memory_forget` | Soft-forget an active memory record. |
 | **`--allow-write`** | `memory_quarantine` | Quarantine an active memory record (removes from search/list/export/review). |
 | **`--allow-write`** | `memory_restore` | Restore a quarantined memory back to active status. |
@@ -171,6 +172,7 @@ Built via `mnemocore.api.v3_app.create_v3_app(sqlite_path, scope_authorizer=...)
 | --- | --- | --- |
 | `POST` | `/v3/memories` | Persist one scoped memory (`201 Created`; bounded JSON metadata validated). |
 | `POST` | `/v3/memories/recall` | Run exact-scope hybrid recall (`query`, `limit` in `1..100`). |
+| `POST` | `/v3/memories/{memory_id}/supersede` | Replace one active fact (`content`, optional `effective_at`, `reason`, `confidence`, `metadata`); `201 Created` with `superseded_id` and the new `memory`. |
 | `GET` | `/v3/memories/{memory_id}` | Fetch one active scoped memory (`404` if missing or out-of-scope). |
 | `DELETE` | `/v3/memories/{memory_id}` | Soft-forget one scoped memory (`reason` optional). |
 

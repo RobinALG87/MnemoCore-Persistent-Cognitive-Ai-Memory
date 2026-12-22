@@ -51,7 +51,7 @@ Workflow:
 #   "--db", ".mnemocore/memory.db",
 #   "--tenant", "local",
 #   "--user", "developer",
-#   "--agent", "memory-reviewer",
+#   "--agent", "default",  # the agent ID that wrote the notes
 #   "--workspace", "sample-project",
 #   "--memory-review", "assisted",
 #   "--review-approved-file", ".mnemocore/review-approved-ids.txt",

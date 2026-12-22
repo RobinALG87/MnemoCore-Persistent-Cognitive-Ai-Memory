@@ -1633,3 +1633,37 @@ def _history(
             f"Failed to read memory history from {path}: {error}"
         ) from error
     return [_row_to_history(path, row) for row in rows]
+
+
+def _active_quarantine_histories(
+    path: Path, scope: MemoryScope
+) -> dict[str, list[MemoryHistoryEntry]]:
+    """Quarantine entries of every active (restored) memory in *scope*."""
+    try:
+        with _connection_scope(path) as connection:
+            connection.row_factory = sqlite3.Row
+            rows = connection.execute(
+                """
+                SELECT history.*
+                FROM memories AS memory
+                CROSS JOIN memory_history AS history
+                    ON history.memory_id = memory.id
+                WHERE memory.scope_key = ? AND memory.status = ?
+                  AND history.action = ?
+                ORDER BY history.created_at ASC, history.id ASC
+                """,
+                (
+                    scope.scope_key,
+                    MemoryStatus.ACTIVE.value,
+                    MemoryEventType.QUARANTINED.value,
+                ),
+            ).fetchall()
+    except sqlite3.Error as error:
+        raise StorageError(
+            f"Failed to read memory history from {path}: {error}"
+        ) from error
+    histories: dict[str, list[MemoryHistoryEntry]] = {}
+    for row in rows:
+        entry = _row_to_history(path, row)
+        histories.setdefault(entry.memory_id, []).append(entry)
+    return histories
