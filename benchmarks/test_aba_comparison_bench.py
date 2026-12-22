@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import io
+import json
 from contextlib import redirect_stdout
 
 from benchmarks import aba_comparison_bench
