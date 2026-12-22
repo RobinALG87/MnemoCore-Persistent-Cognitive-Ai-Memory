@@ -6,7 +6,7 @@ import math
 import sqlite3
 import statistics
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -25,7 +25,9 @@ from mnemocore.agent_memory import (
     MemoryWrite,
     SyncAgentMemory,
 )
+from mnemocore.agent_memory.sqlite_store import SQLiteMemoryStore
 from mnemocore.agent_memory.sqlite_writes import _connection_scope
+from mnemocore.agent_memory.store import MemoryStore
 from mnemocore.agent_memory.tx import write_tx
 
 from .associative import AssociativeHit, bitemporal_ppr
@@ -36,7 +38,7 @@ from .contracts import (
     RetrievalObservability,
     RetrievalRequest,
 )
-from .fts_index import ScopedFTSIndex
+from .fts_index import ScopedFTSIndex, is_nordic
 from .graph_builder import ScopedGraphIndex
 from .multi_query import fuse_ranked_lists, normalize_reformulations
 from .planner import (
@@ -241,6 +243,24 @@ def _require_client_scope(memory: AgentMemory, scope: MemoryScope) -> None:
         raise ExactScopeError("runtime scope does not match the AgentMemory scope")
 
 
+def _store_read(store: MemoryStore, name: str) -> Callable[..., Any] | None:
+    """Return the store's optional read method *name*, or ``None``.
+
+    :class:`SQLiteMemoryStore` reads its tables directly there. When ``list()`` is
+    overridden, to hide records for example, those reads would go around it.
+    """
+    method = getattr(store, name, None)
+    if not callable(method):
+        return None
+    native = getattr(method, "__func__", None) is getattr(SQLiteMemoryStore, name)
+    list_is_native = getattr(
+        store.list, "__func__", None
+    ) is SQLiteMemoryStore.list and getattr(store.list, "__self__", None) is getattr(
+        method, "__self__", None
+    )
+    return method if list_is_native or not native else None
+
+
 def _normalize_hidden_ids(
     hidden_memory_ids: AbstractSet[str] | None,
 ) -> frozenset[str]:
@@ -399,8 +419,10 @@ def _execute_planned_retrieval(
         can_reuse_fts = False
     else:
         pool = (*active_records, *overflow_records)
-        can_reuse_fts = (
-            kind_filter is None or len(active_records) <= retriever._prefilter_threshold
+        # A pool read again for one kind holds records that are not in the warm index.
+        can_reuse_fts = kind_filter is None or (
+            active_records is graph_active_records
+            and len(active_records) <= retriever._prefilter_threshold
         )
 
     visible_records: list[MemoryRecord] = []
@@ -576,7 +598,10 @@ def _execute_planned_retrieval(
                         else coverage_evidence(top.memory)
                     )
                     matched, total, coverage = informative_query_coverage(
-                        effective_query, combined_evidence
+                        effective_query,
+                        combined_evidence,
+                        stopwords=fts_index.stopwords,
+                        stem_nordic=is_nordic(fts_index.language),
                     )
                     if (
                         total >= 2
@@ -884,10 +909,10 @@ class HybridMemoryRuntime:
         Decodes and indexes only what changed, so a search right after a write
         does not pay for the whole scope again.
         """
-        read_changes = getattr(self._memory._store, "active_changes", None)
+        read_changes = _store_read(self._memory._store, "active_changes")
         # Without marks the next refresh starts over, also after a failure below.
         marks, self._row_marks = self._row_marks, {}
-        if not callable(read_changes):
+        if read_changes is None:
             records = await self._page_records(status=MemoryStatus.ACTIVE)
             self._fts_index.rebuild(records)
             self._cached_active_records = records
@@ -928,14 +953,12 @@ class HybridMemoryRuntime:
         are looked up through the store's own full-text index, so a memory never
         becomes unfindable because newer ones were written.
         """
-        search = getattr(self._memory._store, "lexical_candidates", None)
-        # The store's own index holds unstemmed words, so stems are looked up as
-        # word beginnings there.
-        prefixes = self._fts_index.lookup_prefixes(query)
-        terms = prefixes or self._fts_index.informative_terms(query)
-        if not callable(search) or not terms:
+        search = _store_read(self._memory._store, "lexical_candidates")
+        # The store's own index holds unstemmed words, so other forms of a word
+        # are looked up by the beginning they share.
+        terms, beginnings = self._fts_index.lookup_words(query)
+        if search is None or not terms:
             return ()
-        options: dict[str, Any] = {"prefixes": True} if prefixes else {}
         per_channel = max(
             limit * 4,
             _OVERFLOW_CANDIDATES_TEMPORAL if temporal else _OVERFLOW_CANDIDATES,
@@ -949,7 +972,7 @@ class HybridMemoryRuntime:
                 status=status,
                 kind=kind,
                 limit=per_channel,
-                **options,
+                prefixes=beginnings,
             ):
                 if record.id not in known:
                     found.setdefault(record.id, record)
@@ -1195,24 +1218,9 @@ class HybridMemoryRuntime:
         record = await self._memory.remember(
             content, kind=kind, metadata=metadata, confidence=confidence
         )
-        watermark_fn = getattr(self._memory._store, "scope_watermark", None)
-        if (
-            self._cached_watermark is not None
-            and len(self._cached_active_records) < self._candidate_budget
-            and callable(watermark_fn)
-        ):
-            post_wm = await watermark_fn(self._scope)
-            if (
-                post_wm[0] == self._cached_watermark[0] + 1
-                and post_wm[1] == self._cached_watermark[1] + 1
-            ):
-                self._cached_active_records = (record, *self._cached_active_records)
-                self._fts_index.upsert(record)
-                self._cached_watermark = post_wm
-            else:
-                self._invalidate_projections()
-        else:
-            self._invalidate_projections()
+        # The next recall reads what changed. Patching the pool here would hide
+        # writes that another client made in between.
+        self._invalidate_projections()
         return record
 
     async def get(self, memory_id: str) -> MemoryRecord:
@@ -1228,25 +1236,7 @@ class HybridMemoryRuntime:
         if self._embedding_cache is not None:
             self._embedding_cache.invalidate(memory_id)
         self._graph_index.invalidate(memory_id)
-        watermark_fn = getattr(self._memory._store, "scope_watermark", None)
-        if (
-            self._cached_watermark is not None
-            and len(self._cached_active_records) < self._candidate_budget
-            and callable(watermark_fn)
-        ):
-            post_wm = await watermark_fn(self._scope)
-            if post_wm[0] == self._cached_watermark[0] + 1 and post_wm[1] == max(
-                0, self._cached_watermark[1] - 1
-            ):
-                self._cached_active_records = tuple(
-                    r for r in self._cached_active_records if r.id != memory_id
-                )
-                self._fts_index.delete(memory_id)
-                self._cached_watermark = post_wm
-            else:
-                self._invalidate_projections()
-        else:
-            self._invalidate_projections()
+        self._invalidate_projections()
         return record
 
     async def apply(self, plan: CognitivePlan | ValidatedPlan) -> PlanApplyReceipt:

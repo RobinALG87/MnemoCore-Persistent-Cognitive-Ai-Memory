@@ -187,14 +187,19 @@ Notes:
 
 ## 8. Changes after `v7.4.0` (old and new code, same machine)
 
-Medians of 8 to 10 runs per version. The versions alternated so that background load hits both, on Windows 11 with CPython 3.12.10. The base is `34ecdf1`. Timings on this machine vary by about 10 % between identical runs, so smaller differences are left out.
+Medians of 8 runs per version. The versions alternated so that background load hits both, on Windows 11 with CPython 3.12.10. The base is `34ecdf1`. Timings on this machine vary a lot between identical runs, so the table only lists differences seen in at least 7 of 8 pairs.
 
 | Operation | Before | After |
 | --- | ---: | ---: |
-| Hybrid recall after a write by another client, 4,800 memories | 354 ms | 76 ms |
-| Core `recall()` with a full question, 2,000 memories | 18.5 ms | 9.9 ms |
-| `list(limit=100)`, 2,000 memories | 14.1 ms | 9.3 ms |
+| Hybrid recall after a write by another client, 4,800 memories | 237 ms | 61 ms |
+| First hybrid recall in a new runtime, 2,000 memories | 206 ms | 140 ms |
+| Core `recall()` with a full question, 2,000 memories | 10.9 ms | 7.7 ms |
+| `list(limit=100)`, 2,000 memories | 9.0 ms | 4.3 ms |
+| Hybrid recall after a write through the same runtime, 4,800 memories | 16 ms | 53 ms |
+| One write and one hybrid recall on the same runtime, 2,000 memories | 31 ms | 55 ms |
 
-What got slower: with 30,000 memories, six times the default candidate budget, a query made of very common words takes about 100 to 135 ms, up from 45 to 70 ms. The runtime now also ranks matches outside the newest 5,000, which it used to leave out without saying so. A query for an old memory found nothing before and finds it now, in about the same time (45 to 60 ms).
+The last two rows got slower on purpose. The runtime used to add its own write to its cache without reading the database, and could then keep returning text that another client had erased. It now checks every row in its pool after a write.
+
+With 30,000 memories, six times the default candidate budget, a query made of very common words also got slower: about 90 to 105 ms, up from 40 to 45 ms. The runtime now ranks matches outside the newest 5,000 too, which it used to leave out without saying so. A query for an old memory found nothing before and finds it now, in about the same time (30 to 55 ms).
 
 Retrieval quality on `retrieval_eval.py` and `consequence_eval.py` is unchanged.

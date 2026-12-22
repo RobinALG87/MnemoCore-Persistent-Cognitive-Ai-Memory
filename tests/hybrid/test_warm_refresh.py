@@ -16,6 +16,7 @@ from mnemocore.agent_memory import (
     MemoryStatus,
     MemoryWrite,
     SyncAgentMemory,
+    ValidationError,
     sqlite_recall,
     sqlite_writes,
 )
@@ -283,3 +284,87 @@ async def test_overlapping_refreshes_leave_no_stale_entries(
         active = {record.id for record in await runtime.active_records_snapshot()}
     assert late.id not in active
     assert indexed == active
+
+
+def test_erased_text_is_gone_although_the_numbers_add_up(tmp_path) -> None:
+    """One erase and one write elsewhere look like nothing to a counter."""
+    path = tmp_path / "m.db"
+    with (
+        SyncAgentMemory.open(path, scope=SCOPE) as other,
+        SyncHybridMemoryRuntime.open(path, scope=SCOPE) as runtime,
+    ):
+        _seed(other, random.Random(5), 20)
+        secret = other.remember("zanzibar heliotrope")
+        assert runtime.recall(SCOPE, "zanzibar", limit=1)
+        other.erase([secret.id])
+        found = other.remember("quokka xylophone")
+        runtime.remember("a write through the runtime itself")
+        for query in ("zanzibar", "zanzibar heliotrope"):
+            hits = runtime.recall(SCOPE, query)
+            assert secret.id not in {hit.memory.id for hit in hits}
+        hits = runtime.recall(SCOPE, "quokka", limit=1)
+        assert [hit.memory.id for hit in hits] == [found.id]
+
+
+@pytest.mark.asyncio
+async def test_parallel_writes_on_one_runtime_all_succeed(tmp_path) -> None:
+    async with await HybridMemoryRuntime.open(
+        tmp_path / "m.db", scope=SCOPE
+    ) as runtime:
+        await runtime.remember("first")
+        for batch in range(5):
+            await runtime.recall(SCOPE, "first")
+            written = await asyncio.gather(
+                *(runtime.remember(f"batch {batch} note {i}") for i in range(6))
+            )
+            await asyncio.gather(
+                runtime.forget(written[0].id),
+                runtime.remember(f"extra {batch}"),
+                runtime.recall(SCOPE, "note"),
+            )
+        pool = [record.id for record in await runtime.active_records_snapshot()]
+    assert len(pool) == len(set(pool)) == 1 + 5 * 6
+
+
+def test_a_store_that_hides_records_is_respected(tmp_path) -> None:
+    class Hiding(SQLiteMemoryStore):
+        async def list(self, *args, **kwargs):
+            records = await super().list(*args, **kwargs)
+            return [record for record in records if "hidden" not in record.content]
+
+    path = tmp_path / "m.db"
+    with SyncAgentMemory.open(path, scope=SCOPE) as other:
+        for index in range(30):
+            other.remember(f"server note {index}")
+        other.remember("hidden server note")
+        other.remember("hidden zanzibar")
+
+    async def search(budget: int) -> list[str]:
+        memory = AgentMemory(Hiding(path), SCOPE)
+        runtime = HybridMemoryRuntime(memory, scope=SCOPE, candidate_budget=budget)
+        hits = [
+            hit.memory.content
+            for query in ("server note", "zanzibar")
+            for hit in await runtime.recall(SCOPE, query, limit=50)
+        ]
+        await runtime.close()
+        await memory.close()
+        return hits
+
+    for budget in (5_000, 5):
+        hits = asyncio.run(search(budget))
+        assert hits
+        assert not [content for content in hits if "hidden" in content]
+
+
+@pytest.mark.parametrize("limit", [0, -1, True, "5"])
+def test_a_wrong_candidate_limit_is_refused(tmp_path, limit) -> None:
+    with pytest.raises(ValidationError, match="limit"):
+        sqlite_recall._lexical_candidates(
+            tmp_path / "m.db",
+            SCOPE,
+            ["server"],
+            status=MemoryStatus.ACTIVE,
+            kind=None,
+            limit=limit,
+        )

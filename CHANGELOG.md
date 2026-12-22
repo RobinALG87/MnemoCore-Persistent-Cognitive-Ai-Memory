@@ -53,8 +53,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **List items.** The first word of a bullet, quote or heading ("- Added ...") was taken for a name and linked unrelated memories.
 - **A semantic model that changes vector size** under the same name made recall raise `ValueError`; stored vectors of the old size are now computed again.
 - **Nordic word forms.** The stemmer missed many common forms (`möte` / `möten`, `nyckel` / `nycklar`) and merged some different words. On the word lists in `benchmarks/nordic_word_forms.py` it now links 94-100 % of the forms, up from 50-70 %, and merges 2 of 60 look-alike pairs.
-- **Search right after a write.** A write that did not go through the hybrid runtime itself, which includes every MCP write tool, made the next search read and index all active memories again (about 350 ms at 4,800 memories). Only the changed rows are read now (about 80 ms).
-- **The change check before each recall** read the newest `updated_at` out of every row in the scope. It uses the head of the audit journal instead, so `scope_watermark()` returns that hash as its third value.
+- **Search right after a write.** A write that did not go through the hybrid runtime itself, which includes every MCP write tool, made the next search read and index all active memories again (about 240 ms at 4,800 memories). Only the changed rows are read now (about 60 ms). A search after a write through the runtime itself takes the same path and got slower (from about 16 to 53 ms), because the shortcut it used could return erased text; see Fixed.
+- **The change check before each recall** read the newest `updated_at` out of every row in the scope. It uses the head of the audit journal instead, so `scope_watermark()` returns that hash as its third value and also changes on writes that touch no memory, such as block edits.
+- **Erased text could still be returned.** A Python process with an open hybrid runtime counted changes to decide whether it was up to date. When another client had erased one memory and written another, the next `remember()` on that runtime hid both changes, and recall kept returning the erased text and missed the new one until the next write. The runtime now reads what changed instead of counting.
+- **Parallel `remember()` calls on one hybrid runtime** raised `TypeError` for most of the calls although the memories were saved, so a retry stored duplicates. A recall at the same time could also list a new memory twice.
+- **Rare short words in large scopes.** Beyond the candidate budget, `port` could be crowded out by hundreds of memories with `portfolio`. The exact word now counts on its own.
+- **Search with a `kind` filter in large scopes** scored older memories of that kind without the full-text index.
+- **A store subclass that overrides `list()`**, to hide records for example, is respected again by the hybrid runtime's faster reads.
+- **Saved Nordic `ScopedFTSIndex` files** are indexed again when they were written with an older stemmer.
 
 ## [7.4.0] - 2026-12-21
 

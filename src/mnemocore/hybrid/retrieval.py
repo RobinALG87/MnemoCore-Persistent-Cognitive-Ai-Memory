@@ -23,7 +23,14 @@ from mnemocore.agent_memory.recall_keywords import recall_keywords_of
 
 from .contracts import ExactScopeError, HybridRecallResult, RetrievalRequest
 from .eligibility import dedupe_latest_revisions, is_retrievable
-from .fts_index import DEFAULT_STOPWORDS, SEARCH_LANGUAGES, ScopedFTSIndex, _tokenize
+from .fts_index import (
+    DEFAULT_STOPWORDS,
+    SEARCH_LANGUAGES,
+    ScopedFTSIndex,
+    _tokenize,
+    is_nordic,
+    language_stopwords,
+)
 from .semantic import (
     ScopedEmbeddingCache,
     SemanticEmbedder,
@@ -189,20 +196,22 @@ def informative_query_coverage(
     content: str,
     *,
     stopwords: frozenset[str] = DEFAULT_STOPWORDS,
+    stem_nordic: bool = False,
 ) -> tuple[int, int, float]:
     """Measure how many informative (non-stopword) query terms are covered.
 
     Counts a query term as covered when it appears verbatim in *content* or
     shares a 4+ character prefix with a content token (capturing common
     inflections such as ``compressing``/``compressed`` or ``snapshot``/``snapshots``
-    without conflating unrelated attribute words).
+    without conflating unrelated attribute words). With *stem_nordic* both sides
+    are reduced to Nordic stems first.
 
     Returns ``(matched_count, total_query_terms, coverage_ratio)``.
     """
-    q_terms = tuple(dict.fromkeys(_tokenize(query, stopwords)))
+    q_terms = tuple(dict.fromkeys(_tokenize(query, stopwords, stem_nordic=stem_nordic)))
     if not q_terms:
         return (0, 0, 0.0)
-    c_terms = frozenset(_tokenize(content, stopwords))
+    c_terms = frozenset(_tokenize(content, stopwords, stem_nordic=stem_nordic))
     if not c_terms:
         return (0, len(q_terms), 0.0)
 
@@ -445,6 +454,7 @@ def evaluate_abstention(
     query: str | None = None,
     semantic_scores: Mapping[str, float] | None = None,
     stopwords: frozenset[str] = DEFAULT_STOPWORDS,
+    stem_nordic: bool = False,
 ) -> AbstentionDecision:
     """Decide whether a ranked retrieval list should abstain (unanswerable/noise).
 
@@ -551,7 +561,10 @@ def evaluate_abstention(
 
     if query is not None and not strong_semantic:
         matched, total, coverage = informative_query_coverage(
-            query, coverage_evidence(top.memory), stopwords=stopwords
+            query,
+            coverage_evidence(top.memory),
+            stopwords=stopwords,
+            stem_nordic=stem_nordic,
         )
         if total >= 2 and cfg.require_multi_term_match and matched < 2:
             return AbstentionDecision(
@@ -1443,7 +1456,12 @@ class HybridRetriever:
         )
         active_sem_map = semantic_scores if semantic_active else None
         active_stopwords = (
-            fts_index.stopwords if fts_index is not None else DEFAULT_STOPWORDS
+            fts_index.stopwords
+            if fts_index is not None
+            else language_stopwords(self._language)
+        )
+        nordic = is_nordic(
+            fts_index.language if fts_index is not None else self._language
         )
         decision = evaluate_abstention(
             raw_evidence_ranked,
@@ -1452,6 +1470,7 @@ class HybridRetriever:
             query=request.query,
             semantic_scores=active_sem_map,
             stopwords=active_stopwords,
+            stem_nordic=nordic,
         )
         if decision.abstained:
             return HybridRetrievalResponse(
@@ -1476,6 +1495,7 @@ class HybridRetriever:
                     query=request.query,
                     semantic_scores=active_sem_map,
                     stopwords=active_stopwords,
+                    stem_nordic=nordic,
                 )
                 if not cand_decision.abstained:
                     sufficient_pairs.append((candidate, raw_cand))

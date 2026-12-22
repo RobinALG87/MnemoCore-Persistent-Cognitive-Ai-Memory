@@ -505,6 +505,10 @@ async def compile_context(
     legacy facade or store without ``source_revisions`` yields a result with
     ``source_revisions_checked=False`` instead of failing.
     """
+    from mnemocore.hybrid.fts_index import SEARCH_LANGUAGES
+
+    if language not in SEARCH_LANGUAGES:
+        raise ValueError(f"language must be one of {sorted(SEARCH_LANGUAGES)}")
     depth = validate_max_lineage_depth(max_depth, "max_depth")
     if runtime is not None:
         cached_active = await runtime.active_records_snapshot()

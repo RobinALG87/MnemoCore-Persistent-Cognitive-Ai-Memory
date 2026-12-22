@@ -46,6 +46,7 @@ with SyncHybridMemoryRuntime.open("memory.db", scope=scope, language="nordic") a
 - The same option exists as `--language` on `mnemocore-v3 recall`, `mnemocore-v3 compile-context` and `mnemocore-mcp`, and as `create_v3_app(..., language=...)`.
 - The profile strips noun, adjective and verb endings by rule, keeps `å`, `ä`, `ö`, `æ` and `ø` apart from `a` and `o`, and ignores Nordic function words except negations.
 - It only changes how a query is matched. Nothing in the database changes, so you can switch at any time.
+- Abstention, when on, judges a match by the same word forms.
 - It also applies to English text in the same store, where some words lose an ending. Keep the default for stores that are mostly English.
 - It does not cover vowel changes (`hand` / `händer`), compounds (`serverrum` / `server`) or irregular verbs, and core `AgentMemory.recall()` does not use it.
 
@@ -167,7 +168,7 @@ Experimental: no shipped surface calls this. Import it from `mnemocore.experimen
 - The chosen intent is surfaced as `RetrievalObservability.intent` (alongside `ppr_used` and `fts_backend`) on `runtime.last_retrieval_observability`, and the full plan is on `PlannedRetrievalResponse.plan`. Disable planning with `HybridMemoryRuntime(..., enable_planning=False)`.
 
 ### Warm FTS5 / PPR Runtime Cache
-`HybridMemoryRuntime` keeps the scope's active records, the `ScopedFTSIndex`, the `ScopedHDVCache`, and the `ScopedGraphIndex` warm between calls. They are refreshed only when the exact-scope watermark (`scope_watermark`) changes, and then only for the rows that differ: a write from another client or process does not make the next recall read and index the whole scope again. `remember()` patches the cache in place when the watermark advances by exactly one write. Reads go through a pooled SQLite connection.
+`HybridMemoryRuntime` keeps the scope's active records, the `ScopedFTSIndex`, the `ScopedHDVCache`, and the `ScopedGraphIndex` warm between calls. They are refreshed only when the exact-scope watermark (`scope_watermark`) changes, and then only for the rows that differ: a write does not make the next recall read and index the whole scope again. Rows edited outside the API, and a `rebuild()` that repairs them, do not move the watermark; open a new runtime afterwards. Reads go through a pooled SQLite connection.
 
 ### Hybrid Sidecar & 1-Bit Quantization
 With `persist_projections=True` (or an explicit `ScopedProjectionStore`), the runtime persists derived state to the co-located `<db>.hybrid.db` instead of the authoritative `memory.db`: `quantized_embeddings` (1-bit sign-quantized vectors plus unit-norm `float32` vectors, used for the optional semantic lane), `graph_nodes`, `graph_edges`, and `projection_meta` (monotonic watermark). When an embedder is configured over a larger corpus, retrieval first screens candidates by Hamming similarity on the binary vectors, then reranks the survivors with exact cosine similarity. `mnemocore-mcp` opens the sidecar automatically (read-only unless `--allow-write`). The sidecar is rebuildable and is scrubbed by `erase()`; see [DEPLOYMENT.md](DEPLOYMENT.md).

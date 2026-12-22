@@ -39,6 +39,7 @@ _MAX_KEYWORD_SCAN_TERMS = 16
 _MIN_PREFIX_TERM_LENGTH = 4
 _ID_CHUNK_SIZE = 500
 _MATCH_WINDOW_FACTOR = 4
+_MAX_CANDIDATES = 1_000_000
 
 
 def _fts_match_query(query: str) -> str:
@@ -54,22 +55,21 @@ def _fts_match_query(query: str) -> str:
     return " OR ".join(f'"{token}"' for token in unique_tokens)
 
 
-def _candidate_match_query(terms: Sequence[str], *, prefixes: bool = False) -> str:
-    """Build a recall-oriented FTS5 expression: longer terms match as prefixes.
+def _candidate_match_query(terms: Sequence[str], prefixes: Sequence[str] = ()) -> str:
+    """Build a recall-oriented FTS5 expression: exact words plus word beginnings.
 
-    ``invoices`` becomes ``"invoice"*`` so candidates include close word forms.
-    Ranking is left to the caller. With *prefixes* the terms already are word
-    beginnings and are used as given, whatever their length.
+    ``invoices`` becomes ``"invoices" OR "invoice"*`` so candidates include close
+    word forms. The exact word stays its own term, so BM25 weighs it by its own
+    rarity: ``port`` is not crowded out by hundreds of ``portfolio``. *prefixes*
+    replaces the beginnings derived here. Ranking is left to the caller.
     """
-    if prefixes:
-        return " OR ".join(f'"{term}"*' for term in dict.fromkeys(terms))
-    parts: list[str] = []
-    for term in terms:
-        if len(term) < _MIN_PREFIX_TERM_LENGTH:
-            parts.append(f'"{term}"')
-            continue
-        plural = term.endswith("s") and not term.endswith("ss")
-        parts.append(f'"{term[:-1] if plural else term}"*')
+    if not prefixes:
+        prefixes = [
+            term[:-1] if term.endswith("s") and not term.endswith("ss") else term
+            for term in terms
+            if len(term) >= _MIN_PREFIX_TERM_LENGTH
+        ]
+    parts = [f'"{term}"' for term in terms] + [f'"{prefix}"*' for prefix in prefixes]
     return " OR ".join(dict.fromkeys(parts))
 
 
@@ -132,7 +132,7 @@ def _lexical_candidates(
     status: MemoryStatus,
     kind: Optional[MemoryKind],
     limit: int,
-    prefixes: bool = False,
+    prefixes: Sequence[str] = (),
 ) -> list[MemoryRecord]:
     """Return up to *limit* records per channel matching *terms*, scope-wide.
 
@@ -140,11 +140,17 @@ def _lexical_candidates(
     write-time recall keywords, which that table does not index. Used to find
     records that a bounded in-memory candidate pool left out.
     """
-    unique_terms = [
-        term
-        for term in dict.fromkeys(terms)
-        if isinstance(term, str) and re.fullmatch(r"\w+", term)
-    ][:_MAX_FTS_TOKENS]
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise ValidationError("limit must be a positive integer")
+    limit = min(limit, _MAX_CANDIDATES)
+    unique_terms, beginnings = (
+        [
+            word
+            for word in dict.fromkeys(words)
+            if isinstance(word, str) and re.fullmatch(r"\w+", word)
+        ][:_MAX_FTS_TOKENS]
+        for words in (terms, prefixes)
+    )
     if not unique_terms:
         return []
     # The unary plus keeps the planner on the primary key when ids are given. With
@@ -159,14 +165,14 @@ def _lexical_candidates(
         if status is MemoryStatus.SUPERSEDED
         else "SELECT m.* FROM memories AS m"
     )
-    keyword_terms = unique_terms[:_MAX_KEYWORD_SCAN_TERMS]
+    keyword_terms = (beginnings or unique_terms)[:_MAX_KEYWORD_SCAN_TERMS]
     keyword_hits = " + ".join("(instr(m.metadata_json, ?) > 0)" for _ in keyword_terms)
     try:
         with _connection_scope(path) as connection:
             connection.row_factory = sqlite3.Row
             content_ids = _ranked_content_ids(
                 connection,
-                _candidate_match_query(unique_terms, prefixes=prefixes),
+                _candidate_match_query(unique_terms, beginnings),
                 filters,
                 filter_values,
                 limit,

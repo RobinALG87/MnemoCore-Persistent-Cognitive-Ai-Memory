@@ -60,6 +60,9 @@ _CREATE_FTS_MEMORIES_NO_DIACRITIC_FOLD = """
 #: ``en`` and ``default``.
 SEARCH_LANGUAGES = ("default", "en", "nordic", "no", "sv")
 _NORDIC_LANGUAGES = frozenset({"nordic", "sv", "no"})
+#: Raise when :func:`stem_nordic_token` gives other stems, so saved indexes are
+#: built again. Indexes from before this number existed count as 0.
+_NORDIC_STEMMER_VERSION = 2
 
 
 # Words whose final -er belongs to the word itself. Without this list "filter" and
@@ -182,6 +185,18 @@ def stem_nordic_token(token: str) -> str:
 
 
 _FTS5_AVAILABLE: bool | None = None
+
+
+def is_nordic(language: str) -> bool:
+    """Whether *language* names the Swedish and Norwegian search profile."""
+    return language in _NORDIC_LANGUAGES
+
+
+def language_stopwords(language: str) -> frozenset[str]:
+    """Return the words that *language* leaves out of a query."""
+    if is_nordic(language):
+        return DEFAULT_STOPWORDS | NORDIC_STOPWORDS
+    return DEFAULT_STOPWORDS
 
 
 def fts5_available() -> bool:
@@ -314,13 +329,10 @@ class ScopedFTSIndex:
             )
         self._scope = scope
         self._language = language
-        self._nordic = language in _NORDIC_LANGUAGES
-        if stopwords is not None:
-            self._stopwords = stopwords
-        elif self._nordic:
-            self._stopwords = DEFAULT_STOPWORDS | NORDIC_STOPWORDS
-        else:
-            self._stopwords = DEFAULT_STOPWORDS
+        self._nordic = is_nordic(language)
+        self._stopwords = (
+            language_stopwords(language) if stopwords is None else stopwords
+        )
         want_fts5 = (
             fts5_available() if use_fts5 is None else (use_fts5 and fts5_available())
         )
@@ -413,10 +425,13 @@ class ScopedFTSIndex:
                 else _CREATE_FTS_MEMORIES
             )
             existing_sql = str(existing[0]) if existing is not None else ""
+            # A saved index holds stems, so other rules make it unsearchable.
+            stored_stemmer = int(conn.execute("PRAGMA user_version").fetchone()[0])
             needs_rebuild = existing is not None and (
                 "keywords" not in existing_sql
                 or (self._nordic and "remove_diacritics 0" not in existing_sql)
                 or (not self._nordic and "remove_diacritics 0" in existing_sql)
+                or (self._nordic and stored_stemmer != _NORDIC_STEMMER_VERSION)
             )
             if needs_rebuild:
                 self._migrate_keyword_column(
@@ -424,6 +439,8 @@ class ScopedFTSIndex:
                 )
             else:
                 conn.execute(create_sql)
+            if self._nordic:
+                conn.execute(f"PRAGMA user_version = {_NORDIC_STEMMER_VERSION}")
             count_row = conn.execute("SELECT COUNT(*) FROM fts_docs").fetchone()
             self._doc_count = int(count_row[0]) if count_row is not None else 0
 
@@ -650,24 +667,29 @@ class ScopedFTSIndex:
         )
         return tuple(dict.fromkeys(terms))[:_MAX_QUERY_TERMS]
 
-    def lookup_prefixes(self, query: str) -> tuple[str, ...]:
-        """Word beginnings shared by every form of the *query* terms.
+    def lookup_words(self, query: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """Return ``(words, beginnings)`` for searching text that is not stemmed.
 
-        For searching text that was not stemmed. ``nycklar`` gives ``nyck``, which
-        also begins ``nyckel``. Empty unless this is a Nordic index.
+        *words* are the informative query words as written. *beginnings* are what
+        every form of a word shares: ``nycklar`` gives ``nyck``, which also begins
+        ``nyckel``. They are empty unless this is a Nordic index, and never made
+        from a word with a digit, where ``7`` would match every ``7000``.
         """
-        if not self._nordic:
-            return ()
-        prefixes: dict[str, None] = {}
-        for token in _TOKEN_RE.findall(query.casefold()):
-            if token in self._stopwords:
+        words = [
+            token
+            for token in dict.fromkeys(_TOKEN_RE.findall(query.casefold()))
+            if token not in self._stopwords
+        ][:_MAX_QUERY_TERMS]
+        beginnings: dict[str, None] = {}
+        for token in words if self._nordic else ():
+            if not token.isalpha():
                 continue
             stem = stem_nordic_token(token)
             shared = os.path.commonprefix((token, stem))
             if len(stem) >= 4 and stem[-1] in "lr" and stem[-2] not in _NORDIC_VOWELS:
                 shared = shared[: len(stem) - 1]
-            prefixes[shared if len(shared) >= 2 else token] = None
-        return tuple(prefixes)[:_MAX_QUERY_TERMS]
+            beginnings[shared if len(shared) >= 2 else token] = None
+        return tuple(words), tuple(beginnings)
 
     @contextmanager
     def overlay(self, records: Iterable[MemoryRecord]) -> Iterator[None]:

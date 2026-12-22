@@ -546,13 +546,14 @@ class SQLiteMemoryStore:
         status: MemoryStatus = MemoryStatus.ACTIVE,
         kind: Optional[MemoryKind] = None,
         limit: int = 200,
-        prefixes: bool = False,
+        prefixes: Sequence[str] = (),
     ) -> builtins.list[MemoryRecord]:
         """Search the whole exact scope for records matching any of *terms*.
 
         Candidate generation for the hybrid runtime, not a ranking: up to
-        *limit* content matches plus up to *limit* recall-keyword matches. With
-        *prefixes* every term matches the words that begin with it.
+        *limit* content matches plus up to *limit* recall-keyword matches.
+        Words that begin with one of *prefixes* match too; without any, longer
+        terms are used as beginnings themselves.
         """
         return await self._run(
             _lexical_candidates,
@@ -748,10 +749,12 @@ class SQLiteMemoryStore:
         """Return a content-free change marker for *scope*.
 
         The marker combines the newest ``memory_events`` rowid, the active
-        memory count, and the head hash of the audit journal. It changes
-        whenever the scope's events or active set change; it is not guaranteed
-        to increase monotonically, because ``physically_erase()`` rewrites the
-        database file and rowids are not preserved.
+        memory count, and the head hash of the audit journal. It changes with
+        every journaled write in the scope, block writes included. It does not
+        change when rows are edited outside this API or when ``rebuild()``
+        repairs such an edit, because neither is journaled. It is not
+        monotonic: ``physically_erase()`` rewrites the database file and rowids
+        are not preserved.
         """
         return await self._run(_with_conn, lambda conn: _scope_watermark(conn, scope))
 
