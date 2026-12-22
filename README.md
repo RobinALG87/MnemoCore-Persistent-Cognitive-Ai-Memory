@@ -76,6 +76,17 @@ with SyncAgentMemory.open("demo.db", scope=MemoryScope(user_id="dev", agent_id="
     print(hits[0].memory.content)
 ```
 
+`SyncAgentMemory.recall()` is plain full-text search. The CLI, the MCP server and the benchmark results above use the hybrid runtime, which adds vector similarity, time phrases and graph links on the same file:
+
+```python
+from mnemocore import MemoryScope, SyncHybridMemoryRuntime
+
+scope = MemoryScope(user_id="dev", agent_id="demo")
+with SyncHybridMemoryRuntime.open("demo.db", scope=scope) as rt:
+    for hit in rt.recall(scope, "which ports does the database use?", limit=3):
+        print(round(hit.score, 2), hit.memory.content)
+```
+
 ### MCP Client (Claude Code, Codex, Cursor, Windsurf)
 
 Read-only by default — pass `--allow-write --admission strict` only when you want the agent to persist new memories:

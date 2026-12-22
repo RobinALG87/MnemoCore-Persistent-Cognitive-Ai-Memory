@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import random
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -9,6 +10,7 @@ from datetime import datetime, timezone
 import pytest
 
 from mnemocore.agent_memory import (
+    AgentMemory,
     MemoryKind,
     MemoryScope,
     MemoryStatus,
@@ -18,7 +20,7 @@ from mnemocore.agent_memory import (
     sqlite_writes,
 )
 from mnemocore.agent_memory.sqlite_store import SQLiteMemoryStore
-from mnemocore.hybrid import SyncHybridMemoryRuntime
+from mnemocore.hybrid import HybridMemoryRuntime, SyncHybridMemoryRuntime
 
 SCOPE = MemoryScope(tenant_id="local", user_id="default", agent_id="default")
 WORDS = "server cache queue token index deploy invoice billing report backup".split()
@@ -238,3 +240,46 @@ def test_id_lookups_never_scan_the_scope(tmp_path, monkeypatch) -> None:
     assert len(plans) == 2  # which matches pass the filters, then the full rows
     for sql, plan in plans:
         assert "(id=?)" in plan, (sql, plan)
+
+
+@pytest.mark.asyncio
+async def test_overlapping_refreshes_leave_no_stale_entries(
+    tmp_path, monkeypatch
+) -> None:
+    """An older read that finishes last must not build on the newer one."""
+    path = tmp_path / "m.db"
+    async with (
+        await AgentMemory.open(path, scope=SCOPE) as other,
+        await HybridMemoryRuntime.open(path, scope=SCOPE) as runtime,
+    ):
+        for index in range(40):
+            await other.remember(f"server note {index}")
+        await runtime.recall(SCOPE, "server")
+        store = runtime._memory._store
+        original = store.active_changes
+        has_read, may_finish = asyncio.Event(), asyncio.Event()
+
+        async def slow_first_read(*args, **kwargs):
+            monkeypatch.setattr(store, "active_changes", original)
+            rows = await original(*args, **kwargs)
+            has_read.set()
+            await may_finish.wait()
+            return rows
+
+        monkeypatch.setattr(store, "active_changes", slow_first_read)
+        await other.remember("zanzibar one")
+        slow = asyncio.create_task(runtime.recall(SCOPE, "server"))
+        await has_read.wait()
+        late = await other.remember("zanzibar two")
+        await runtime.recall(SCOPE, "server")
+        may_finish.set()
+        await slow
+        await other.forget(late.id)
+        await runtime.recall(SCOPE, "server")
+        rows = runtime.fts_index._require_open_conn().execute(
+            "SELECT memory_id FROM fts_memories"
+        )
+        indexed = {str(row[0]) for row in rows}
+        active = {record.id for record in await runtime.active_records_snapshot()}
+    assert late.id not in active
+    assert indexed == active

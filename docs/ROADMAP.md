@@ -145,11 +145,17 @@ v7.0.0 (2026-12-15) was the consolidation and evidence release; v7.0.1–v7.0.2 
 
 - **Experimental features have no shipped caller.** Each group in `mnemocore.experimental` is either wired into a shipped surface with benchmark evidence or removed; see [FEATURES.md](FEATURES.md).
 - **One-machine baseline.** All latency numbers come from a single Windows machine.
+- **The LongMemEval-S and zero-overlap replays have not been repeated since `v7.1.0`.** Recall changed after that, so repeat them before quoting the numbers for a newer version.
+- **REST builds its search index for every recall request.** The CLI does too, but it is a new process each time. Only the MCP server and long-lived Python runtimes stay warm.
 
 ## After v7 (parking list)
 
 Parked, not scheduled. All future additions preserve the **zero-dependency stdlib core** (`dependencies = []`); heavier accelerators or neural components remain strictly opt-in extras.
 
+- **Semantic search from the CLI and MCP server**: the `[semantic]` extra works from Python only. Validate it with a real embedding model before offering a flag.
+- **Low-confidence hint in search results**: abstention is off by default, so a search with no good match still returns the nearest memories. Add a field that says so, without hiding results.
+- **Warm runtime for REST**: keep one runtime per scope between requests, bounded in number and closed on erase.
+- **`erase()` outside Python**: a CLI command with explicit confirmation. Not over MCP, where a prompt injection could call it.
 - **Dreamer wiring**: connect the `gate=` hook to the deterministic `run_sleep_cycle()` judge in a shipped entry point and expose dream tools over MCP (see [`specs/2026-12-14-bounded-dreamer.md`](specs/2026-12-14-bounded-dreamer.md) §5). Today the CLI `dream` command is plan-only.
 - **Adapter ecosystem**: additional lightweight framework adapters built strictly on top of `AgentMemory` and `HybridMemoryRuntime`; LangGraph and CrewAI adapters already exist in `src/mnemocore/integrations/`, remaining are PydanticAI and coding-agent ecosystems.
 - **Multi-agent conformal calibration**: online calibration-drift diagnostics and benchmark suites across larger multilingual corpora.

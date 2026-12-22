@@ -893,13 +893,16 @@ class HybridMemoryRuntime:
             self._cached_active_records = records
             return records
 
-        cached = {record.id: record for record in self._cached_active_records}
+        pool = self._cached_active_records
+        cached = {record.id: record for record in pool}
         known = {key: mark for key, mark in marks.items() if key in cached}
         rows = await read_changes(self._scope, known, limit=self._candidate_budget)
         changed = [record for _, _, record in rows if record is not None]
         records = tuple(record or cached[key] for key, _, record in rows)
         removed = cached.keys() - {key for key, _, _ in rows}
-        if not known or len(changed) + len(removed) > len(records) // 4:
+        # A concurrent call may have replaced the pool and index while this one read.
+        replaced = self._cached_active_records is not pool
+        if replaced or not known or len(changed) + len(removed) > len(records) // 4:
             self._fts_index.rebuild(records)
         else:
             for memory_id in removed:

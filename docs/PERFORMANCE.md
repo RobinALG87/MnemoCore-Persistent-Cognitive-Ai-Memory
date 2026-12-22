@@ -182,3 +182,19 @@ Notes:
 ## 7. End-to-End QA Benchmarks (pending)
 
 `benchmarks/longmemeval_eval.py` and `benchmarks/locomo_eval.py` are end-to-end LLM-judged QA harnesses. Their offline pipeline check (`--dry-run`) and their unit tests (`benchmarks/test_public_eval_harness.py`, 38 tests) pass, but **no end-to-end QA (LLM-judged) run exists yet**. Before any QA accuracy number is published, the answer and judge prompts in both harnesses must be verified against the official evaluation repositories, followed by a small budget-guarded pilot and full run reporting answer model, judge model, prompt hashes, dataset, n, cost, and confidence intervals separately from retrieval tables. See [ROADMAP.md](ROADMAP.md).
+
+---
+
+## 8. Changes after `v7.4.0` (old and new code, same machine)
+
+Medians of 8 to 10 runs per version. The versions alternated so that background load hits both, on Windows 11 with CPython 3.12.10. The base is `34ecdf1`. Timings on this machine vary by about 10 % between identical runs, so smaller differences are left out.
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| Hybrid recall after a write by another client, 4,800 memories | 354 ms | 76 ms |
+| Core `recall()` with a full question, 2,000 memories | 18.5 ms | 9.9 ms |
+| `list(limit=100)`, 2,000 memories | 14.1 ms | 9.3 ms |
+
+What got slower: with 30,000 memories, six times the default candidate budget, a query made of very common words takes about 100 to 135 ms, up from 45 to 70 ms. The runtime now also ranks matches outside the newest 5,000, which it used to leave out without saying so. A query for an old memory found nothing before and finds it now, in about the same time (45 to 60 ms).
+
+Retrieval quality on `retrieval_eval.py` and `consequence_eval.py` is unchanged.
