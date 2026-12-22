@@ -19,8 +19,10 @@ All benchmarks run directly from a source checkout (`PYTHONPATH=src`) or an edit
 | `benchmarks/long_horizon_eval.py` | Long-horizon, four-competency memory benchmark (default 1,000 memories plus distractors): accurate retrieval incl. zero-overlap paraphrases (FTS5+HDV vs two-stage 1-bit quantized semantic retrieval and sidecar cold-start reload), multi-hop associative reasoning (`ScopedGraphIndex` + `bitemporal_ppr` vs flat retrieval), conflict resolution and bitemporal tracking (write-time contradiction detection, current-state and historical `valid_at` recall), and selective forgetting and abstention (zero leakage after `forget()`, `quarantine()`, and `erase()` across `memory.db` and `memory.db.hybrid.db`). | `PYTHONPATH=src python benchmarks/long_horizon_eval.py --scale 1000` |
 | `benchmarks/production_bench.py` | Production-scale stdlib benchmark: real SQLite and FTS5/BinaryHDV hybrid retrieval at several corpus sizes, multi-threaded `SyncAgentMemory` write contention, physical GDPR `erase()` with hash-chain verification, portable bundle round-trip, and adversarial DoS latency guards. | `PYTHONPATH=src python benchmarks/production_bench.py --scales 100 1000` |
 | `benchmarks/longmemeval_eval.py` | End-to-end QA accuracy on LongMemEval (your local copy of the official dataset): per question type, abstention, context tokens, p50/p95 latency, LLM calls and estimated cost, laid out like the Mem0 paper tables. Needs an OpenAI-compatible API key unless `--dry-run`. | `PYTHONPATH=src python benchmarks/longmemeval_eval.py --dry-run` |
-| `benchmarks/locomo_eval.py` | The same for LoCoMo (single-hop, multi-hop, open-domain, temporal; adversarial reported separately). | `PYTHONPATH=src python benchmarks/locomo_eval.py --dry-run` |
+| `benchmarks/longmemeval_retrieval.py` | Whether the evidence is among the first hits on LongMemEval (your local copy of the official dataset), per question type. No LLM, no API key, no network. Compares two versions question by question with `--compare`. Retrieval-only, not QA accuracy. | `PYTHONPATH=src python benchmarks/longmemeval_retrieval.py --dry-run` |
+| `benchmarks/locomo_eval.py` | The same as `longmemeval_eval.py` for LoCoMo (single-hop, multi-hop, open-domain, temporal; adversarial reported separately). | `PYTHONPATH=src python benchmarks/locomo_eval.py --dry-run` |
 | `benchmarks/test_public_eval_harness.py` | Offline pytest suite for both harnesses (dry run, schema, budget guard, retry client, loaders). | `PYTHONPATH=src python -m pytest benchmarks/test_public_eval_harness.py -q` |
+| `benchmarks/test_longmemeval_retrieval.py` | Offline pytest suite for `longmemeval_retrieval.py`: scoring by hand-counted values, kept databases, comparison, options, worker processes. | `PYTHONPATH=src python -m pytest benchmarks/test_longmemeval_retrieval.py -q` |
 | `benchmarks/test_source_revision_eval.py` | Pytest contract tests for `source_revision_eval.py`: fixed case list, baseline-defeating property per case, determinism, dataset rows, exit codes. | `PYTHONPATH=src python -m pytest benchmarks/test_source_revision_eval.py -q` |
 | `benchmarks/test_asi06_security_eval.py` | Pytest contract test for `asi06_security_eval.py`: verifies 40/40 attacks defended and 0/15 benign over-blocks. | `PYTHONPATH=src python -m pytest benchmarks/test_asi06_security_eval.py -q` |
 | `benchmarks/test_agent_memory_baseline.py` | Pytest contract tests verifying `agent_memory_baseline.py` schema, manifest pinning, and network denial. | `PYTHONPATH=src python -m pytest benchmarks/test_agent_memory_baseline.py -q` |
@@ -110,7 +112,7 @@ PYTHONPATH=src python benchmarks/production_bench.py --scales 100 1000 5000 --th
 
 Reproducible harnesses so that MnemoCore numbers can be put next to Mem0-style reports. Everything is stdlib only (the LLM client is a small `urllib` OpenAI-compatible client in `benchmarks/_llm_eval.py`), nothing is downloaded, and no vendor prices are hard-coded.
 
-> **No numbers are published from these harnesses until a real run exists.** `--dry-run` uses a tiny synthetic fixture and a deterministic `MockLLM`; its output is a pipeline check, not a result. The judge and answer prompts in `longmemeval_eval.py` and `locomo_eval.py` are marked `verify against the official repo prompt before publishing numbers` and must be compared with the official evaluation code before anything is quoted.
+> **No QA numbers are published from these harnesses until a real run exists.** `--dry-run` uses a tiny synthetic fixture and a deterministic `MockLLM`; its output is a pipeline check, not a result. The judge and answer prompts in `longmemeval_eval.py` and `locomo_eval.py` are marked `verify against the official repo prompt before publishing numbers` and must be compared with the official evaluation code before anything is quoted.
 
 ### Get the data (you must do this yourself)
 
@@ -169,6 +171,30 @@ One JSON per run under `--out`: config (mode, token budget, granularity, models,
 
 Headline conventions: LongMemEval reports all questions (abstention `_abs` questions are counted inside their type and also reported on their own); LoCoMo's headline excludes the adversarial category, which is reported separately.
 
+### Retrieval only (`longmemeval_retrieval.py`)
+
+This replay needs the dataset file but no LLM. It produced the `hybrid_fts5` and `recall()` rows for LongMemEval-S in [docs/PERFORMANCE.md](../docs/PERFORMANCE.md) section 6, and gives the figures published for `v7.1.0` when run on that version. It is not part of the QA protocol above: it shows whether the evidence was found, not whether an answer would be right.
+
+```bash
+# All 500 questions at turn granularity (about a minute with 8 processes)
+PYTHONPATH=src python benchmarks/longmemeval_retrieval.py \
+  --data /path/to/longmemeval_s_cleaned.json --granularity turn --workers 8
+
+# Compare with an older version: both search the same databases
+git worktree add ../mnemocore-old v7.4.0
+PYTHONPATH=../mnemocore-old/src python benchmarks/longmemeval_retrieval.py \
+  --data /path/to/longmemeval_s_cleaned.json --workers 8 --db-dir /tmp/lme --out old
+PYTHONPATH=src python benchmarks/longmemeval_retrieval.py \
+  --data /path/to/longmemeval_s_cleaned.json --workers 8 --db-dir /tmp/lme --out new \
+  --compare old/longmemeval-retrieval-hybrid_fts5-session.json
+```
+
+- `--mode lexical` measures `SyncAgentMemory.recall`. `--enable-planning` reads time phrases relative to the question date.
+- Response times are only reported with `--workers 1`, because parallel processes disturb each other.
+- With `--enable-planning`, figures can move by about 0.2 points when the databases are written again. Use `--db-dir` when you compare versions.
+- The p-values are sign tests on the questions that changed. They are not corrected for the number of metrics.
+- The result JSON holds session ids, ranks and scores, but no text from the dataset. The dataset stays outside this repository.
+
 ## Directory Layout
 
 ```text
@@ -182,9 +208,11 @@ benchmarks/
 ├── production_bench.py
 ├── locomo_eval.py
 ├── longmemeval_eval.py
+├── longmemeval_retrieval.py
 ├── retrieval_eval.py
 ├── source_revision_eval.py
 ├── test_agent_memory_baseline.py
+├── test_longmemeval_retrieval.py
 ├── test_public_eval_harness.py
 ├── test_source_revision_eval.py
 └── README.md

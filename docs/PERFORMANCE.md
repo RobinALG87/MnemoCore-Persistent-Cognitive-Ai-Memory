@@ -166,25 +166,25 @@ Notes:
 
 #### Repeated on the code after `v7.4.0`
 
-Same dataset file (SHA-256 checked), all 500 questions, no embedder, `candidate_budget=10000`. "Before" is `34ecdf1` (the documentation commits after the `v7.4.0` tag), "after" is `d1eab94`. Both searched the same databases, so only the search differs. The method was checked first on `v7.1.0`: it gave every `hybrid_fts5` quality figure in the table above.
+Same dataset file (SHA-256 checked), all 500 questions, no embedder, `candidate_budget=10000`. "Before" is `34ecdf1` (the documentation commits after the `v7.4.0` tag), "after" is `d1eab94`. Both searched the same databases, so only the search differs. The script is [`benchmarks/longmemeval_retrieval.py`](../benchmarks/README.md#retrieval-only-longmemeval_retrievalpy). Run on `v7.1.0` it gives every `hybrid_fts5` quality figure in the table above. That table came from an earlier script that is not in this repository, and its response times were not measured again.
 
 | Search | Granularity | Code | `any@1` | `any@5` | `any@10` | `all@5` | `all@10` | nDCG@10 | `turn@5` | `turn@10` |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `hybrid_fts5`, planning off | `session` | before and after | 88.6% | 97.6% | 98.8% | 83.6% | 90.2% | 90.4 | 93.0% | 94.2% |
 | `hybrid_fts5`, planning off | `turn` | before and after | 86.4% | 94.8% | 98.0% | 80.8% | 88.4% | 88.7 | 75.8% | 83.2% |
-| `hybrid_fts5`, planning on | `session` | before | 88.4% | 96.8% | 98.6% | 83.0% | 89.8% | 90.1 | 92.0% | 94.2% |
-| `hybrid_fts5`, planning on | `session` | after | 88.2% | 97.0% | 98.6% | 83.0% | 89.6% | 90.1 | 92.2% | 94.4% |
-| `hybrid_fts5`, planning on | `turn` | before | 85.6% | 94.8% | 97.6% | 81.2% | 90.2% | 88.7 | 75.2% | 83.0% |
-| `hybrid_fts5`, planning on | `turn` | after | 85.8% | 95.0% | 97.8% | 81.2% | 90.2% | 88.9 | 74.8% | 83.0% |
+| `hybrid_fts5`, planning on | `session` | before | 88.2% | 96.8% | 98.6% | 83.0% | 90.0% | 90.0 | 92.0% | 94.2% |
+| `hybrid_fts5`, planning on | `session` | after | 88.2% | 97.0% | 98.6% | 82.8% | 89.8% | 90.1 | 92.2% | 94.4% |
+| `hybrid_fts5`, planning on | `turn` | before | 85.6% | 94.8% | 97.6% | 81.2% | 90.0% | 88.6 | 75.2% | 83.0% |
+| `hybrid_fts5`, planning on | `turn` | after | 85.8% | 95.0% | 97.8% | 81.2% | 90.2% | 88.9 | 75.0% | 83.0% |
 | Core `recall()` | `session` | before | 87.2% | 97.2% | 99.0% | 82.8% | 89.8% | 90.0 | 92.6% | 94.2% |
 | Core `recall()` | `session` | after | 88.8% | 97.2% | 99.0% | 82.4% | 90.0% | 90.5 | 92.6% | 94.4% |
 | Core `recall()` | `turn` | before | 85.8% | 95.2% | 97.6% | 79.0% | 88.0% | 88.0 | 75.8% | 82.4% |
 | Core `recall()` | `turn` | after | 86.2% | 95.6% | 98.2% | 81.6% | 88.8% | 88.6 | 75.6% | 83.0% |
 
 - **Planning off:** all 500 questions gave the same ten hits with the same scores before and after.
-- **Planning on** (the default): results moved both ways, and no difference can be told from chance (sign test on the questions that changed, lowest p = 0.12).
+- **Planning on** (the default): results moved both ways, and no difference can be told from chance (sign test on the questions that changed, lowest p = 0.14). These rows can move by about 0.2 points when the databases are written again, because the graph breaks ties on random memory ids; the other rows do not move.
 - **Core `recall()`** no longer matches on stopwords. The clearest gains are `all@5` at `turn` (17 questions better, 4 worse, p = 0.007) and `any@1` at `session` (9 better, 1 worse, p = 0.02). These p-values are not corrected for the number of metrics compared.
-- **Not repeated:** the `bm25` control, `+MQ` and the zero-overlap set below, whose inputs are not in this repository. Neither is the replay script, for `v7.1.0` or for this run.
+- **Not repeated:** the `bm25` control, `+MQ` and the zero-overlap set below, whose inputs are not in this repository.
 
 ### Zero-Overlap Paraphrase Replay (`n = 48` pairs, retrieval-only, not QA accuracy)
 

@@ -145,7 +145,8 @@ v7.0.0 (2026-12-15) was the consolidation and evidence release; v7.0.1–v7.0.2 
 
 - **Experimental features have no shipped caller.** Each group in `mnemocore.experimental` is either wired into a shipped surface with benchmark evidence or removed; see [FEATURES.md](FEATURES.md).
 - **One-machine baseline.** All latency numbers come from a single Windows machine.
-- **The zero-overlap, `+MQ` and `bm25` replays have not been repeated since `v7.1.0`.** The plain LongMemEval-S replay has, with the same `hybrid_fts5` figures; see [PERFORMANCE.md](PERFORMANCE.md) section 6. No replay script is in the repository yet, so nobody else can repeat the published numbers.
+- **The zero-overlap, `+MQ` and `bm25` replays have not been repeated since `v7.1.0`.** The plain LongMemEval-S replay has, with the same `hybrid_fts5` figures, and anyone with the dataset can repeat it with `benchmarks/longmemeval_retrieval.py`; see [PERFORMANCE.md](PERFORMANCE.md) section 6. The inputs and scripts of the other three are not in the repository.
+- **Associative ranking depends on random ids.** The graph keeps at most eight links per memory and breaks ties on the memory id. One database always ranks the same way, but two databases with the same content may not. On LongMemEval-S at `session` granularity the order of the first ten hits differed for about half of the questions, while the quality figures moved by at most 0.2 points.
 - **"Last week" counts seven days back to the minute.** A question asked at 21:24 misses a memory from 18:03 on the first day. One LongMemEval-S question loses the only evidence from that week this way. Starting the window at midnight would keep it.
 - **REST builds its search index for every recall request.** The CLI does too, but it is a new process each time. Only the MCP server and long-lived Python runtimes stay warm.
 
