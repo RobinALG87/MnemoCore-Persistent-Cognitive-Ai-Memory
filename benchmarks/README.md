@@ -191,7 +191,7 @@ PYTHONPATH=src python benchmarks/longmemeval_retrieval.py \
 
 - `--mode lexical` measures `SyncAgentMemory.recall`. `--enable-planning` reads time phrases relative to the question date.
 - Response times are only reported with `--workers 1`, because parallel processes disturb each other.
-- With `--enable-planning`, figures can move by about 0.2 points when the databases are written again. Use `--db-dir` when you compare versions.
+- Use `--db-dir` when you compare versions. Exact ties in `--mode lexical` are ordered by random memory id, and versions up to `v7.4.0` with `--enable-planning` can move by about 0.2 points when the databases are written again.
 - The p-values are sign tests on the questions that changed. They are not corrected for the number of metrics.
 - The result JSON holds session ids, ranks and scores, but no text from the dataset. The dataset stays outside this repository.
 

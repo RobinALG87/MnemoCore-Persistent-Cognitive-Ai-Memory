@@ -44,11 +44,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Relations.** Superseding a relation that had an end date no longer makes the replacement open-ended, and the `reason` given when invalidating a relation is stored in its event.
 - **Lone surrogates** in ids and text raise `ValidationError` instead of `UnicodeEncodeError`.
 - **Time phrases.** "before March 2026", "since yesterday", "until Q1 2026" and similar were read as the period itself; "before March 2026" returned March. The word in front now decides which side is meant.
+- **"Last week" includes its whole first day.** "last week", "past month", "last 7 days" and similar counted back from the minute of the question, so a question asked in the evening missed what was observed earlier on the first day. These periods now start at midnight UTC.
 - **Dates that are not times.** `anthropic-version 2023-06-01` or a dated file name hid every memory from other days. A date now filters only after a word such as "on", "since", "before" or "between"; otherwise it is a search term.
 - **"between 2026-03-15 08:00 and 2026-03-15"** covered the hours before 08:00 instead of the hours after.
 - **The recall part of a compiled context keeps its budget.** Only the memory text was counted, not the id, score and trust shown with it, so a 1,000-token budget gave up to 2,200 tokens. The best hit is now always included when it fits; `pack_context(keep_top_hit=True)` offers the same.
 - **Time-bounded multi-hop recall is faster.** The graph over superseded memories was rebuilt for every query; it is now built once per change.
 - **The same ranking in every process.** For entities shared by many memories, the graph depended on Python's per-process string hashing.
+- **Random ids no longer decide the ranking.** The graph keeps at most eight links per memory, and between equally strong links the random memory id chose. Two databases with the same memories could therefore rank them differently. The oldest link is now kept, and among hits with the same score the newest memory comes first. Links already saved in a hybrid sidecar stay until something stronger replaces them.
 - **A failed write to the hybrid sidecar** (a locked file, for example) was recorded as saved, and the gap survived restarts. The next write now sends the whole graph.
 - **List items.** The first word of a bullet, quote or heading ("- Added ...") was taken for a name and linked unrelated memories.
 - **A semantic model that changes vector size** under the same name made recall raise `ValueError`; stored vectors of the old size are now computed again.

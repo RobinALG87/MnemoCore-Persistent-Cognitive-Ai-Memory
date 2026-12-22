@@ -122,17 +122,18 @@ Discover multi-hop supporting facts with zero LLM calls:
 1. **`extract_entities(text)`** (`mnemocore.hybrid.graph_builder`): Extracts Unicode identifiers (`CamelCase`, `snake_case`, `kebab-case`), file paths, backticked symbols, issue/PR/CVE tokens, and proper-noun spans.
 2. **`infer_associative_edges(records, *, hdv_cache=None, synonymy_threshold=0.78, duplicate_ceiling=0.95, max_edges_per_node=8, min_shared_entities=1, max_entity_df=50, max_entity_df_ratio=0.5, max_hdv_candidates=256)`**:
    - Builds IDF-weighted `co_entity` edges (skipping hub entities exceeding `max(max_entity_df, ceil(n_docs * max_entity_df_ratio))`; there is no fixed upper cap), same-session chronological `follows` edges, and `BinaryHDV` `similar_to` synonymy edges.
-   - Bounds pairwise HDV comparisons via `max_hdv_candidates` and caps outgoing edges per node at `max_edges_per_node`.
+   - Bounds pairwise HDV comparisons via `max_hdv_candidates` and keeps at most `max_edges_per_node` links per memory, the strongest first and among equals the oldest.
 3. **`bitemporal_ppr(scope, records, relations, seed_ids, *, valid_at=None, known_at=None, ...)`** (`mnemocore.hybrid.associative`):
    - Filters nodes and edges by exact scope, half-open valid-time `[valid_from, valid_to)`, and knowledge-time `created_at <= known_at` (using `superseded_at` / `previous_valid_to` for retroactive supersession time-travel) **before** propagation.
    - Excludes invalidation edges (`supersedes`, `contradicts`), conserves total probability mass (`sum(p) == 1.0`), and returns minimum-hop evidence paths (`AssociativeHit`).
+   - Puts the newest memory first among equal scores, as every ranking in the hybrid runtime does. Memory ids are random and only decide between exact copies.
 
 ---
 
 ## 4. Temporal Query Parsing, Tags, and Safe Metadata Filters (`query_parser`)
 
 - **`parse_temporal_query(query, *, reference_time=None) -> ParsedTemporalQuery`**:
-  - Parses natural-language time expressions (`today`, `yesterday`, `last week`, `last N days/weeks/months/years`, `in March 2026`, `since 2026-01-01`, `before 2026-06-01`, `on 2026-03-15`, `between A and B`) and ISO datetimes with time components (`YYYY-MM-DDTHH:MM:SSZ`, `YYYY-MM-DD HH:MM:SS`). `since`, `after`, `before` and `until` also bound periods (`since yesterday`, `before March 2026`). A date without such a word, or inside a name or path, stays a search term.
+  - Parses natural-language time expressions (`today`, `yesterday`, `last week`, `last N days/weeks/months/years`, `in March 2026`, `since 2026-01-01`, `before 2026-06-01`, `on 2026-03-15`, `between A and B`) and ISO datetimes with time components (`YYYY-MM-DDTHH:MM:SSZ`, `YYYY-MM-DD HH:MM:SS`). `last week` and `last N ...` run from midnight UTC on their first day until now. `since`, `after`, `before` and `until` also bound periods (`since yesterday`, `before March 2026`). A date without such a word, or inside a name or path, stays a search term.
   - Clamps huge relative periods safely to UTC year 1 (`0001-01-01T00:00:00Z`) without raising `ValueError`, swaps reversed `between B and A` bounds automatically, and strips matched temporal clauses cleanly into `cleaned_query`.
 - **`matches_tags(record_tags, required_tags, mode="any")`**: Supports all 5 tag visibility modes (`"any"`, `"all"`, `"any_strict"`, `"all_strict"`, `"exact"`).
 - **`compile_metadata_filter(filter_spec)` & `matches_metadata(metadata, filter_spec)`**: Compiles `$eq`, `$ne`, `$in`, `$gt`, `$gte`, `$lt`, `$lte`, `$exists`, `$and`, `$or` into parameterized SQLite `json_extract(metadata_json, '$.path')` with strict identifier regex validation (`^[A-Za-z_][A-Za-z0-9_.]*$`) and matching pure-Python evaluation.
