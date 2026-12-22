@@ -62,14 +62,14 @@ SEARCH_LANGUAGES = ("default", "en", "nordic", "no", "sv")
 _NORDIC_LANGUAGES = frozenset({"nordic", "sv", "no"})
 #: Raise when :func:`stem_nordic_token` gives other stems, so saved indexes are
 #: built again. Indexes from before this number existed count as 0.
-_NORDIC_STEMMER_VERSION = 2
+_NORDIC_STEMMER_VERSION = 3
 
 
 # Words whose final -er belongs to the word itself. Without this list "filter" and
 # "filt" (blanket) or "bruker" (user) and "bruk" (use) would share a stem.
 _ER_WORDS = (
     "adapter bruker center charter cluster container december docker fönster "
-    "filter folder header kalender kammer kluster kolleger lager leder master "
+    "filter folder header kalender kammer kluster lager leder master "
     "mönster mønster november nummer oktober offer order papper parameter parser "
     "register router semester senter september server siffer teater vinter worker"
 )
@@ -172,14 +172,19 @@ def stem_nordic_token(token: str) -> str:
         stem = stem[:-2] + "l"
     stem = _DOUBLED_BEFORE_LR_RE.sub(r"\1", stem)
     if stem != word and len(stem) >= 4:
-        if stem[-1] == "r" and stem[-2] not in _NORDIC_VOWELS and stem[-2] != "r":
-            # adapter/adaptrar for words outside the list above
+        if (
+            stem[-1] == "r"
+            and stem[-2] not in _NORDIC_VOWELS
+            and stem[-2] != "r"
+            and stem[:-1] not in NORDIC_STOPWORDS
+        ):
+            # adapter/adaptrar for words outside the list above (never somrar/somre -> "som")
             stem = stem[:-1]
         elif stem[-1] == "n" and stem[-2] in "ktp":
             # vatten/vattnet, tecken/tecknet
             stem = stem[:-1]
-    if stem.endswith("mm"):
-        # program/programmet, rum/rummet
+    if stem.endswith("mm") and stem[:-1] not in NORDIC_STOPWORDS:
+        # program/programmet, rum/rummet (never sommar/sommer -> stopword "som")
         stem = stem[:-1]
     return stem
 

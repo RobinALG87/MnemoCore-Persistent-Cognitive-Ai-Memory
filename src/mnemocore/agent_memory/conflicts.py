@@ -267,8 +267,8 @@ _NON_SUBJECT_LEADING_WORDS: frozenset[str] = (
 )
 
 _TRANSITION_FROM_TO_RE = re.compile(
-    r"\b(?:migrated|moved|switched|changed|upgraded|downgraded|transitioned|updated)\s+"
-    r"from\s+(?P<old>[A-Za-z0-9_.:/-]{1,80})\s+to\s+(?P<new>[A-Za-z0-9_.:/-]{1,80})\b",
+    r"\b(?:migrated|moved|promoted|switched|changed|upgraded|downgraded|transitioned|updated)\s+"
+    r"from\s+(?:the\s+)?(?P<old>[A-Za-z0-9_.:/-]{1,80})\s+to\s+(?:the\s+)?(?P<new>[A-Za-z0-9_.:/-]{1,80})\b",
     re.IGNORECASE,
 )
 _TRANSITION_REPLACED_RE = re.compile(
@@ -514,8 +514,7 @@ def _score_pair(
 
     # 1. Explicit transition / replacement phrasing
     for pat in (_TRANSITION_FROM_TO_RE, _TRANSITION_REPLACED_RE):
-        m = pat.search(new_content)
-        if m is not None:
+        for m in pat.finditer(new_content):
             old_val = m.group("old").strip(".,;:!?").casefold()
             new_val = m.group("new").strip(".,;:!?").casefold()
             if (
@@ -526,12 +525,13 @@ def _score_pair(
             ):
                 # "moved from staging to production" names the new environment too.
                 # What it replaces is about the environments that were there before.
+                new_val_tokens = frozenset(_tokens(new_val))
                 if (
                     not same_environments
-                    and _environments(new_tokens - {new_val}) != cand_environments
+                    and _environments(new_tokens - new_val_tokens) != cand_environments
                 ):
                     continue
-                trans_excluded = {old_val, new_val}
+                trans_excluded = {old_val, new_val} | new_val_tokens
                 trans_new_entities = new_entities - trans_excluded
                 trans_cand_entities = cand_entities - trans_excluded
                 trans_shared_entities = tuple(

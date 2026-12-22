@@ -129,8 +129,9 @@ def _overwrite_database(temporary: Path, path: Path) -> None:
         if checkpoint is not None and int(checkpoint[0]) != 0:
             raise StorageError(
                 f"The memories were erased from {path}, but another program is "
-                "reading the file, so their old bytes remain on disk until that "
-                "program closes and the next write completes"
+                "reading the file, so their old bytes remain on disk until all "
+                "readers close and a truncating checkpoint "
+                "(PRAGMA wal_checkpoint(TRUNCATE)) or another erase completes"
             )
     with path.open("r+b") as file_handle:
         os.fsync(file_handle.fileno())
@@ -377,16 +378,22 @@ def _acquire_windows_lock(handle: BinaryIO) -> None:
     sequential lock acquisitions (observed roughly once per ~1500 ops). The
     acquisition is therefore retried with exponential backoff starting at
     50 ms, capped at 2 s, plus uniform jitter of up to 50% of the backoff,
-    for a bounded number of attempts before the error is re-raised. The
-    POSIX path (fcntl.flock) is unaffected.
+    bounded by both attempt count and total wall time so a persistent lock
+    fails promptly instead of stacking ten full polling windows. The POSIX
+    path (fcntl.flock) is unaffected.
     """
+    deadline = time.monotonic() + _LOCK_POLL_SECONDS
     for attempt in range(_LOCK_MAX_RETRIES):
         handle.seek(0)
         try:
             _msvcrt_lock_byte(handle.fileno())
             return
         except OSError as error:
-            if error.errno != errno.EDEADLK or attempt + 1 >= _LOCK_MAX_RETRIES:
+            if (
+                error.errno != errno.EDEADLK
+                or attempt + 1 >= _LOCK_MAX_RETRIES
+                or time.monotonic() >= deadline
+            ):
                 raise
             backoff = min(
                 _LOCK_MAX_BACKOFF_SECONDS,

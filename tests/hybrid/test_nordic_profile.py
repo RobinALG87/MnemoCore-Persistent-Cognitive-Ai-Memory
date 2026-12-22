@@ -57,6 +57,27 @@ def test_identifiers_and_short_words_are_left_alone(word: str) -> None:
     assert stem_nordic_token(word) == word
 
 
+def test_summer_does_not_collide_with_stopword_and_kolleger_links_to_kollega() -> None:
+    for word in (
+        "sommar",
+        "sommaren",
+        "somrar",
+        "somrarna",
+        "sommer",
+        "sommeren",
+        "somre",
+        "somrene",
+    ):
+        assert stem_nordic_token(word) != "som", word
+    assert stem_nordic_token("sommar") == stem_nordic_token("sommaren")
+    assert stem_nordic_token("sommer") == stem_nordic_token("sommeren")
+    stems = {
+        stem_nordic_token(form)
+        for form in ("kollega", "kollegan", "kollegor", "kolleger", "kollegerna")
+    }
+    assert len(stems) == 1
+
+
 def test_every_lookup_prefix_begins_the_word_forms_it_stands_for() -> None:
     index = ScopedFTSIndex(SCOPE, language="nordic")
     groups = [*SAME_WORD["sv"], *SAME_WORD["no"], *FRESH_WORDS["no"]]

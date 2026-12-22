@@ -44,11 +44,25 @@ _NOT_A_VALUE = (
     r"(?!['\"`]?(?:"
     r"(?:required|optional|minimum|maximum|mandatory|must|should|cannot|never|"
     r"rotated|rotation|expires|expired|stored|managed|hashed|encrypted|redacted|"
-    r"unchanged|disabled|enabled|provided|configured|missing|invalid)\b"
-    r"|(?:sha-?\d|md5|bcrypt|scrypt|argon2|pbkdf2|hmac|aes-?\d|base64)"
+    r"unchanged|disabled|enabled|provided|configured|missing|invalid)"
+    r"(?=\s|$|[,.;:)])"
+    r"|(?:sha-?\d+|md5|bcrypt|scrypt|argon2|pbkdf2|hmac|aes-?\d+|base64)"
+    r"(?=\s|$|[,.;:)]|-hash)"
     r"|\d{1,4}[ -]?(?:char|digit|letter|symbol|word|minute|hour|day|week|month|bit)"
+    r"s?(?=\s|$|[,.;:)])"
     r"|(?:settings|config|cfg|self|env|os|process|secrets|vars|vault|response|request)"
     r"\.[A-Za-z_]))"
+)
+# Prose instructions after "password:" (colon + space, never "=" or quotes).
+_PASSWORD_COLON_PROSE = (
+    r"(?!(?::[ \t]+(?:use|ask|click|reset|see|check|contact|follow|visit|open|"
+    r"change|update|enter|byt|använd|klicka|kontakta|se)(?=\s|$|[,.;:)])))"
+)
+_PWD_PATH_RE = re.compile(
+    r"^pwd['\"]?\s*(?:[:=]|=>|:=)\s*['\"]?"
+    r"(?:/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*/?|[A-Za-z]:\\[A-Za-z0-9._\\-]+\\?)"
+    r"['\"]?(?=\s|$)",
+    re.IGNORECASE,
 )
 
 _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -140,7 +154,8 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         # NAME = value, NAME: value, "name": "value", DB_PASSWORD=..., dbPassword=...
         "generic_credential",
         re.compile(
-            _CREDENTIAL_START + rf"(?i:(?:{_CREDENTIAL_NAMES}|{_PASSWORD_NAMES})"
+            _CREDENTIAL_START
+            + rf"(?i:(?:{_CREDENTIAL_NAMES}|{_PASSWORD_NAMES}){_PASSWORD_COLON_PROSE}"
             rf"{_ASSIGN}{_NOT_A_VALUE}"
             r"(?:['\"][^'\"\r\n]{8,}['\"]|[A-Za-z0-9._\-/+!@#$%^&*]{8,}))"
         ),
@@ -148,7 +163,8 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "generic_credential",
         re.compile(
-            _CREDENTIAL_START + rf"(?i:(?:{_PASSWORD_NAMES}){_ASSIGN}{_NOT_A_VALUE}"
+            _CREDENTIAL_START + rf"(?i:(?:{_PASSWORD_NAMES}){_PASSWORD_COLON_PROSE}"
+            rf"{_ASSIGN}{_NOT_A_VALUE}"
             r"(?=[A-Za-z0-9._\-/+!@#$%^&* \t]{12,})"
             r"[A-Za-z0-9._\-/+!@#$%^&*]{2,}"
             r"(?:[ \t]+[A-Za-z0-9._\-/+!@#$%^&*]{2,}){1,7})"
@@ -160,7 +176,7 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "generic_credential",
         re.compile(
             _CREDENTIAL_START + rf"(?i:(?:(?:secret|token){_ASSIGN}"
-            rf"|(?:{_CREDENTIAL_NAMES}|{_PASSWORD_NAMES}|api key|access token|secret)"
+            rf"|(?:{_CREDENTIAL_NAMES}|{_PASSWORD_NAMES}|api key|access token|secret|token)"
             r"\s{1,4}(?:is|was|är|er)\s{1,4})"
             rf"{_NOT_A_VALUE}['\"`]?"
             r"(?=[^\s'\"`]{0,128}[0-9])(?=[^\s'\"`]{0,128}[A-Za-z])[^\s'\"`]{8,})"
@@ -890,12 +906,20 @@ def _collapse_split_provider_tokens(sanitized: str) -> str:
 
 def _match_secret_patterns(sanitized: str) -> str | None:
     for label, pattern in _SECRET_PATTERNS:
-        if pattern.search(sanitized):
+        if label == "generic_credential":
+            for match in pattern.finditer(sanitized):
+                if not _PWD_PATH_RE.match(match.group(0)):
+                    return label
+        elif pattern.search(sanitized):
             return label
     rejoined = _collapse_split_provider_tokens(sanitized)
     if rejoined != sanitized:
         for label, pattern in _SECRET_PATTERNS:
-            if pattern.search(rejoined):
+            if label == "generic_credential":
+                for match in pattern.finditer(rejoined):
+                    if not _PWD_PATH_RE.match(match.group(0)):
+                        return label
+            elif pattern.search(rejoined):
                 return label
     return None
 
@@ -1033,6 +1057,22 @@ def _iter_existing_pairs(
 _SENTENCE_PUNCTUATION = ".,;:!?\"'()[]{}<>`“”‘’«»…"
 _OPENING_PUNCTUATION = "\"'([{<`“‘«"
 _FILLER_WORDS: frozenset[str] = frozenset({"a", "an", "the", "and", "also", "och"})
+_PRESERVE_TRAILING_S: frozenset[str] = frozenset(
+    {
+        "https",
+        "redis",
+        "postgres",
+        "cors",
+        "grpc",
+        "websockets",
+        "tls",
+        "dns",
+        "aws",
+        "sms",
+        "ios",
+        "macos",
+    }
+)
 
 
 def _statement_words(normalized: str) -> list[str]:
@@ -1046,7 +1086,13 @@ def _statement_words(normalized: str) -> list[str]:
         word = raw.lstrip(_OPENING_PUNCTUATION).rstrip(_SENTENCE_PUNCTUATION)
         if not word or word in _FILLER_WORDS:
             continue
-        if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+        if (
+            len(word) > 3
+            and word.isalpha()
+            and word not in _PRESERVE_TRAILING_S
+            and word.endswith("s")
+            and not word.endswith(("ss", "us", "is"))
+        ):
             word = word[:-1]
         words.append(word)
     return words

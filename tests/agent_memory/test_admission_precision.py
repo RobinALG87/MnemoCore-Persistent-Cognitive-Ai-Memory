@@ -47,6 +47,14 @@ SHA = "34ecdf1f0c9b7a6d5e4f3a2b1c0d9e8f7a6b5c4d"
         "The password is rotated every 90 days.",
         "Set access_token = settings.token_provider in the client setup.",
         "The secret: keep functions small and names long.",
+        "PWD=/home/alice/projects/mnemocore",
+        "PWD=/home/alice/projects/mnemocore/",
+        "PWD=/home/alice/projects/mnemocore is the repo root",
+        "pwd: /srv/mnemocore/data",
+        "pwd: /srv/mnemocore/data is mounted read-only",
+        "Password: use the SSO button on login.",
+        "Lösenord: byt var 90e dag via portalen.",
+        "Lösenord: kontakta IT-supporten vid problem.",
     ],
 )
 def test_ordinary_engineering_notes_are_admitted(note: str) -> None:
@@ -69,6 +77,11 @@ def test_ordinary_engineering_notes_are_admitted(note: str) -> None:
         "lösenord: Fake-Pass-7731",
         "Lösenordet är Fake-Pass-7731",
         "passord: Fake-Pass-7731",
+        "The token is x9k2m8p4q1z7",
+        "password=never-gonna-give-you-up",
+        "password=required-prod-pass",
+        "password=1234hoursSecretPass!",
+        "pwd=Fake-Pass-7731!",
     ],
 )
 def test_common_credential_formats_are_rejected(note: str) -> None:
@@ -105,6 +118,8 @@ def test_random_keys_are_still_caught() -> None:
         ("The clock offset is -5 seconds here", "The clock offset is 5 seconds here"),
         ("Redis replaced Memcached in the cache tier", "Memcached replaced Redis in the cache tier"),
         ("Kunden vill ha leverans vecka 12", "Kunden vill ha leverans vecka 14"),
+        ("The payment gateway endpoint uses http for all internal traffic", "The payment gateway endpoint uses https for all internal traffic"),
+        ("The upstream request timeout is 100ms in the gateway", "The upstream request timeout is 100m in the gateway"),
     ],
 )  # fmt: skip
 def test_a_correction_is_not_a_duplicate(old: str, new: str) -> None:
@@ -163,6 +178,22 @@ def test_settings_of_different_environments_do_not_contradict(tmp_path: Path) ->
         (
             "The Atlas server is on Hetzner",
             "The Atlas server moved from Hetzner to staging",
+        ),
+        (
+            "BillingService runs in staging",
+            "BillingService moved from staging to prod-eu-1",
+        ),
+        (
+            "BillingService runs in staging",
+            "BillingService moved from staging to the production cluster",
+        ),
+        (
+            "BillingService runs in staging",
+            "BillingService upgraded from v1 to v2 and moved from staging to production",
+        ),
+        (
+            "BillingService runs in staging",
+            "BillingService promoted from staging to production",
         ),
     ],
 )

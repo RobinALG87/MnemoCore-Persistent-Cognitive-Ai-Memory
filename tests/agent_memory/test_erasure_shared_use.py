@@ -189,3 +189,50 @@ def test_windows_lock_polls_often_and_reports_a_lock_that_stays_taken(
         erasure._msvcrt_lock_byte(3)
     assert caught.value.errno == errno.EDEADLK
     assert os.strerror(errno.EDEADLK) in str(caught.value)
+
+
+def test_windows_lock_retry_stops_at_wall_time_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = {"now": 0.0}
+    attempts = {"count": 0}
+
+    def _poll(_fd: int) -> None:
+        attempts["count"] += 1
+        clock["now"] += erasure._LOCK_POLL_SECONDS
+        raise OSError(errno.EDEADLK, os.strerror(errno.EDEADLK))
+
+    class _Handle:
+        def seek(self, _offset: int) -> None:
+            pass
+
+        def fileno(self) -> int:
+            return 3
+
+    monkeypatch.setattr(erasure, "_msvcrt_lock_byte", _poll)
+    monkeypatch.setattr(
+        erasure,
+        "time",
+        types.SimpleNamespace(sleep=lambda _s: None, monotonic=lambda: clock["now"]),
+    )
+    with pytest.raises(OSError) as caught:
+        erasure._acquire_windows_lock(_Handle())  # type: ignore[arg-type]
+    assert caught.value.errno == errno.EDEADLK
+    assert attempts["count"] == 1
+
+
+def test_overwrite_reports_truncating_checkpoint_on_busy_reader(tmp_path: Path) -> None:
+    old, new = tmp_path / "old.db", tmp_path / "new.db"
+    for path, rows in ((old, 10), (new, 1)):
+        with closing(sqlite3.connect(path)) as connection, connection:
+            if path == old:
+                connection.execute("PRAGMA journal_mode=WAL")
+            connection.execute("CREATE TABLE notes(content TEXT)")
+            connection.executemany(
+                "INSERT INTO notes VALUES (?)", [(f"row {i}",) for i in range(rows)]
+            )
+    with closing(sqlite3.connect(old, isolation_level=None)) as reader:
+        reader.execute("BEGIN")
+        reader.execute("SELECT count(*) FROM notes").fetchone()
+        with pytest.raises(StorageError, match="wal_checkpoint\\(TRUNCATE\\)"):
+            erasure._overwrite_database(new, old)
