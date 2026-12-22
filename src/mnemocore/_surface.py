@@ -9,6 +9,7 @@ event loop of a :class:`SyncAgentMemory`.
 
 from __future__ import annotations
 
+import json
 import unicodedata
 from collections.abc import (
     AsyncIterator,
@@ -18,7 +19,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import asdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from mnemocore.agent_memory import (
@@ -39,6 +40,7 @@ from mnemocore.agent_memory import (
     utc_now,
 )
 from mnemocore.agent_memory.models import MAX_IDENTIFIER_LENGTH, SourceRevision
+from mnemocore.agent_memory.recall_keywords import RECALL_KEYWORDS_KEY
 from mnemocore.agent_memory.sqlite_observation import MAX_OBSERVATION_IDS
 from mnemocore.agent_memory.sqlite_revision import (
     DEFAULT_MAX_LINEAGE_DEPTH,
@@ -168,6 +170,87 @@ def serialize_recall_hit(
         "created_at": hit.memory.created_at.isoformat(),
     }
     return _with_source_revision(payload, hit.memory.id, source_revision)
+
+
+#: Values that say nothing. A compact hit leaves them out; anything else stays,
+#: also keys added later, so a new warning can never be hidden by accident.
+_SILENT_HIT_VALUES: Mapping[str, Any] = {
+    "confidence": 1.0,
+    "status": MemoryStatus.ACTIVE.value,
+    "metadata": {},
+    "valid_from": None,
+    "valid_to": None,
+    "source_revised_since_derivation": False,
+    "stale_source_ids": [],
+    "revalidated": False,
+    "unavailable_source_ids": [],
+    "eligibility_changed_since_review": False,
+}
+_COMPACT_METADATA_CHARS = 500
+
+
+def _short_times(payloads: Sequence[dict[str, Any]], key: str) -> None:
+    """Write whole seconds in UTC, unless that would make two times look equal."""
+    times = {p[key]: datetime.fromisoformat(p[key]) for p in payloads if p.get(key)}
+    short = {
+        text: moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for text, moment in times.items()
+    }
+    if len(set(short.values())) == len(set(times.values())):
+        for payload in payloads:
+            if payload.get(key):
+                payload[key] = short[payload[key]]
+
+
+def _compact_metadata(metadata: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Drop search-only keywords and bound the rest; provenance is never cut."""
+    kept: dict[str, Any] = {}
+    room = _COMPACT_METADATA_CHARS
+    cut = False
+    for key, value in metadata.items():
+        if key == RECALL_KEYWORDS_KEY:
+            continue
+        size = len(key) + len(json.dumps(value, ensure_ascii=False, default=str))
+        if key != "provenance":
+            if size > room:
+                cut = True
+                continue
+            room -= size
+        kept[key] = value
+    return kept, cut
+
+
+def compact_recall_hits(payloads: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Shorten :func:`serialize_recall_hit` payloads without hiding a deviation.
+
+    Left out: the per-hit trust tag (the response carries it once), component
+    scores, and every value that is at its default. An absent revision key thus
+    means "checked, nothing to report"; a hit that was not checked says so with
+    ``source_revision_checked: false``.
+    """
+    hits = [dict(payload) for payload in payloads]
+    for hit in hits:
+        for key in ("trust", "lexical_score", "hdv_score"):
+            hit.pop(key, None)
+        # Significant digits, not decimals: fused scores differ from 0.01 down.
+        hit["score"] = float(f"{hit['score']:.3g}")
+        if "source_revised_since_derivation" not in hit:
+            hit["source_revision_checked"] = False
+        elif not (hit["revalidated"] or hit["eligibility_changed_since_review"]):
+            # Never reviewed: there is no review that could be out of date.
+            hit.pop("review_current", None)
+        hit["metadata"], cut = _compact_metadata(hit["metadata"])
+        if cut:
+            hit["metadata_truncated"] = True
+        for key, silent in _SILENT_HIT_VALUES.items():
+            if key in hit and hit[key] == silent:
+                del hit[key]
+    for key in ("observed_at", "created_at"):
+        _short_times(hits, key)
+    for hit in hits:
+        if hit["created_at"][:19] == hit["observed_at"][:19]:
+            del hit["created_at"]
+    return hits
 
 
 def serialize_history_entry(entry: MemoryHistoryEntry) -> dict[str, Any]:

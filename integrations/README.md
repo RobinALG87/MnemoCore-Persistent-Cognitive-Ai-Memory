@@ -96,7 +96,7 @@ mnemocore-v3 --db ./memory.db --tenant local --user default --agent default stat
 | `mnemocore-v3 recall` | `<query>` `--language` `--limit` `--kind` `--max-depth` | Search memories using hybrid lexical + HDV retrieval. |
 | `mnemocore-v3 history` | `<memory_id>` | Show audit/event history for a memory ID. |
 | `mnemocore-v3 stats` | - | Show memory counts by status and kind for the bound scope. |
-| `mnemocore-v3 mcp` | `--allow-write` `--allow-export` `--model` `--admission` `--memory-review` `--review-approved-ids` `--review-approved-file` `--review-max-notes` `--review-max-input-tokens` `--review-max-output-tokens` `--review-max-per-session` `--candidate-budget` `--language` `--max-payload-bytes` | Run the zero-daemon v3 stdio MCP server. |
+| `mnemocore-v3 mcp` | `--allow-write` `--allow-export` `--model` `--admission` `--memory-review` `--review-approved-ids` `--review-approved-file` `--review-max-notes` `--review-max-input-tokens` `--review-max-output-tokens` `--review-max-per-session` `--candidate-budget` `--language` `--response-format` `--max-total-chars` `--max-payload-bytes` | Run the zero-daemon v3 stdio MCP server. |
 | `mnemocore-v3 verify` | - | Verify the SHA-256 hash-chained audit journal for the scope. |
 | `mnemocore-v3 manifest` | - | Emit the content-free self-hashing store manifest. |
 | `mnemocore-v3 dream` | `--similarity` `--batch-size` `--max-clusters` `--max-usd` `--model` `--include-superseded` | Plan a bounded, offline memory-dreaming pass (no model calls). |

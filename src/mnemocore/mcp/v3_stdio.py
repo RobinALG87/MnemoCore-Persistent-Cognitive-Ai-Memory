@@ -24,6 +24,7 @@ from mnemocore._surface import (
     UNTRUSTED_CONTENT_TRUST_TAG,
     build_context_config,
     collect_stats,
+    compact_recall_hits,
     compile_context,
     fetch_source_revisions,
     serialize_block,
@@ -82,6 +83,7 @@ from mnemocore.hybrid.multi_query import (
     RRF_SCORE_KIND,
     normalize_reformulations,
 )
+from mnemocore.hybrid.snippets import excerpt_terms, query_terms, share_budget
 from mnemocore.mcp._framing import (
     _CONTENT_LENGTH_RE as _CONTENT_LENGTH_RE,
 )
@@ -285,18 +287,74 @@ def _review_tool_definitions() -> list[dict[str, Any]]:
 
 MIN_RESULT_CHARS = 80
 MAX_RESULT_CHARS = 4_000
-_ELLIPSIS = "\u2026"
+RESPONSE_FORMATS = ("full", "compact")
+DEFAULT_RESPONSE_FORMAT = "full"
+#: Content characters of one search response, shared by its results. 0: no limit.
+DEFAULT_MAX_TOTAL_CHARS = 12_000
+MIN_TOTAL_CHARS = 1_000
+MAX_TOTAL_CHARS = 1_000_000
+_MIN_SHARE_CHARS = 200
 
 
-def _truncate_hit(payload: dict[str, Any], max_chars: int | None) -> dict[str, Any]:
-    """Cap a serialized hit's content; the trust tag and metadata are unchanged."""
-    if max_chars is None:
-        return payload
-    content = payload.get("content")
-    if isinstance(content, str) and len(content) > max_chars:
-        payload["content"] = content[: max_chars - 1] + _ELLIPSIS
-        payload["content_truncated"] = True
-    return payload
+def _validate_max_total_chars(value: Any, label: str = "'max_total_chars'") -> int:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or (value != 0 and not MIN_TOTAL_CHARS <= value <= MAX_TOTAL_CHARS)
+    ):
+        raise ValueError(
+            f"{label} must be 0 (no limit) or an integer between "
+            f"{MIN_TOTAL_CHARS} and {MAX_TOTAL_CHARS}"
+        )
+    return value
+
+
+def _validate_response_format(value: Any, label: str = "'response_format'") -> str:
+    if value not in RESPONSE_FORMATS:
+        raise ValueError(f"{label} must be one of {', '.join(RESPONSE_FORMATS)}")
+    return str(value)
+
+
+def _shorten_hits(
+    hits: list[dict[str, Any]],
+    queries: Sequence[str],
+    *,
+    max_chars: int | None,
+    max_total_chars: int,
+    language: str,
+) -> None:
+    """Cut long contents down to the passages that match, and say so."""
+    lengths = [len(hit["content"]) for hit in hits]
+    caps = [
+        length if max_chars is None else min(length, max_chars) for length in lengths
+    ]
+    if max_total_chars and sum(caps) > max_total_chars:
+        floor = min(
+            _MIN_SHARE_CHARS, max(MIN_RESULT_CHARS, max_total_chars // len(hits))
+        )
+        caps = share_budget(caps, max_total_chars, floor=floor)
+    if caps == lengths:
+        return
+    terms = query_terms(queries, language=language)
+    for hit, length, cap in zip(hits, lengths, caps):
+        if length > cap:
+            hit["content"] = excerpt_terms(
+                hit["content"], terms, cap, language=language
+            )
+            hit["content_truncated"] = True
+            hit["content_length"] = length
+
+
+def _search_warnings(observability: Mapping[str, Any]) -> dict[str, Any]:
+    """What a compact response still says about how it was searched."""
+    warnings: dict[str, Any] = {}
+    if observability["abstained"]:
+        warnings["abstained"] = True
+        warnings["abstention_reason"] = observability["abstention_reason"]
+    if observability["pool_truncated"]:
+        warnings["pool_truncated"] = True
+        warnings["overflow_count"] = observability["overflow_count"]
+    return warnings
 
 
 def _with_annotations(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -370,7 +428,9 @@ def _tool_definitions(
                 "better recall also pass 'queries': 2-5 short reformulations, e.g. "
                 "how the user would originally have said it (first person), the key "
                 "entities plus synonyms, and a broader topic. Results of all queries "
-                "are fused (reciprocal rank fusion). Each result carries "
+                "are fused (reciprocal rank fusion). content_truncated marks an "
+                "excerpt of content_length characters; memory_get returns the whole "
+                "text. Each result carries "
                 "source_revised_since_derivation, stale_source_ids, "
                 "unavailable_source_ids (quarantined or removed sources), "
                 "revalidated, eligibility_changed_since_review, and "
@@ -400,8 +460,25 @@ def _tool_definitions(
                         "minimum": MIN_RESULT_CHARS,
                         "maximum": MAX_RESULT_CHARS,
                         "description": (
-                            "Optional cap on returned content length per result "
-                            "(truncated with an ellipsis) to save context."
+                            "Optional cap on returned content length per result. "
+                            "A longer text is cut to the passages that match."
+                        ),
+                    },
+                    "max_total_chars": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": MAX_TOTAL_CHARS,
+                        "description": (
+                            "Content characters for all results together, best "
+                            "matches first; 0 returns every text whole."
+                        ),
+                    },
+                    "response_format": {
+                        "type": "string",
+                        "enum": list(RESPONSE_FORMATS),
+                        "description": (
+                            "'compact' leaves out values at their default: a "
+                            "missing revision key then means nothing to report."
                         ),
                     },
                     "limit": {
@@ -1198,6 +1275,8 @@ class V3StdioMCPServer:
         memory_review_mode: str = "off",
         review_policy: ReviewPolicy | None = None,
         max_payload_bytes: int = MAX_PAYLOAD_BYTES,
+        response_format: str = DEFAULT_RESPONSE_FORMAT,
+        max_total_chars: int = DEFAULT_MAX_TOTAL_CHARS,
     ) -> None:
         if admission_mode not in ADMISSION_MODES:
             raise ValueError(
@@ -1251,6 +1330,12 @@ class V3StdioMCPServer:
             admission_filter=self._admission_filter,
         )
         self._max_payload_bytes = max_payload_bytes
+        self._response_format = _validate_response_format(
+            response_format, "response_format"
+        )
+        self._max_total_chars = _validate_max_total_chars(
+            max_total_chars, "max_total_chars"
+        )
 
     @classmethod
     async def open(
@@ -1267,6 +1352,8 @@ class V3StdioMCPServer:
         candidate_budget: int = 5000,
         max_payload_bytes: int = MAX_PAYLOAD_BYTES,
         language: str = "default",
+        response_format: str = DEFAULT_RESPONSE_FORMAT,
+        max_total_chars: int = DEFAULT_MAX_TOTAL_CHARS,
     ) -> V3StdioMCPServer:
         if admission_mode not in ADMISSION_MODES:
             raise ValueError(
@@ -1278,6 +1365,8 @@ class V3StdioMCPServer:
                 f"expected one of {sorted(MEMORY_REVIEW_MODES)}"
             )
         _validate_max_payload_bytes(max_payload_bytes)
+        _validate_response_format(response_format, "response_format")
+        _validate_max_total_chars(max_total_chars, "max_total_chars")
         if model_id is not None:
             if not isinstance(model_id, str):
                 raise ValueError("'model_id' must be a string")
@@ -1327,6 +1416,8 @@ class V3StdioMCPServer:
                 memory_review_mode=memory_review_mode,
                 review_policy=review_policy,
                 max_payload_bytes=max_payload_bytes,
+                response_format=response_format,
+                max_total_chars=max_total_chars,
             )
         except BaseException:
             await runtime.close()
@@ -1432,6 +1523,12 @@ class V3StdioMCPServer:
                     f"'max_chars' must be an integer between {MIN_RESULT_CHARS} "
                     f"and {MAX_RESULT_CHARS}"
                 )
+            max_total_chars = _validate_max_total_chars(
+                arguments.get("max_total_chars", self._max_total_chars)
+            )
+            response_format = _validate_response_format(
+                arguments.get("response_format", self._response_format)
+            )
             max_depth = validate_max_lineage_depth(
                 arguments.get("max_depth", DEFAULT_MAX_LINEAGE_DEPTH),
                 "'max_depth'",
@@ -1451,22 +1548,34 @@ class V3StdioMCPServer:
                 [hit.memory.id for hit in hits],
                 max_depth=max_depth,
             )
+            payloads = [
+                serialize_recall_hit(hit, source_revision=revisions.get(hit.memory.id))
+                for hit in hits
+            ]
+            _shorten_hits(
+                payloads,
+                (query, *reformulations),
+                max_chars=max_chars,
+                max_total_chars=max_total_chars,
+                language=self._runtime.fts_index.language,
+            )
+            observability = asdict(self._runtime.last_retrieval_observability)
+            if response_format == "compact":
+                return {
+                    "trust": UNTRUSTED_CONTENT_TRUST_TAG,
+                    "count": len(hits),
+                    **({"score_kind": RRF_SCORE_KIND} if reformulations else {}),
+                    "results": compact_recall_hits(payloads),
+                    **_search_warnings(observability),
+                }
             return {
                 "scope": serialize_scope(self._scope),
                 "trust": UNTRUSTED_CONTENT_TRUST_TAG,
                 "count": len(hits),
                 "query_count": 1 + len(reformulations),
                 "score_kind": RRF_SCORE_KIND if reformulations else "hybrid",
-                "results": [
-                    _truncate_hit(
-                        serialize_recall_hit(
-                            hit, source_revision=revisions.get(hit.memory.id)
-                        ),
-                        max_chars,
-                    )
-                    for hit in hits
-                ],
-                "observability": asdict(self._runtime.last_retrieval_observability),
+                "results": payloads,
+                "observability": observability,
             }
 
         if name == "memory_get":
@@ -2086,7 +2195,7 @@ class V3StdioMCPServer:
                             "text": json.dumps(
                                 result_payload,
                                 ensure_ascii=False,
-                                indent=2,
+                                separators=(",", ":"),
                                 allow_nan=False,
                             ),
                         }
@@ -2281,6 +2390,24 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--response-format",
+        choices=RESPONSE_FORMATS,
+        default=DEFAULT_RESPONSE_FORMAT,
+        help=(
+            "Default memory_search payload; 'compact' leaves out values at their "
+            f"default (default: {DEFAULT_RESPONSE_FORMAT})."
+        ),
+    )
+    parser.add_argument(
+        "--max-total-chars",
+        type=int,
+        default=DEFAULT_MAX_TOTAL_CHARS,
+        help=(
+            "Content characters of one memory_search response, shared by its "
+            f"results; 0 returns every text whole (default: {DEFAULT_MAX_TOTAL_CHARS})."
+        ),
+    )
+    parser.add_argument(
         "--max-payload-bytes",
         type=int,
         default=MAX_PAYLOAD_BYTES,
@@ -2394,6 +2521,8 @@ async def _run_server(
         candidate_budget=args.candidate_budget,
         max_payload_bytes=args.max_payload_bytes,
         language=args.language,
+        response_format=args.response_format,
+        max_total_chars=args.max_total_chars,
     )
     try:
         await server.serve(reader, writer)
