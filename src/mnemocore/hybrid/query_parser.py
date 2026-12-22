@@ -174,6 +174,10 @@ def _parse_iso_timestamp(raw: str) -> tuple[datetime, bool] | None:
         return None
 
 
+def _midnight(moment: datetime) -> datetime:
+    return moment.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
 def _subtract_months(ref: datetime, months: int) -> datetime:
     total = ref.year * 12 + (ref.month - 1) - months
     if total < 12:
@@ -310,7 +314,7 @@ def parse_temporal_query(
             confidence=0.0,
         )
 
-    day_start = ref.replace(hour=0, minute=0, second=0, microsecond=0)
+    day_start = _midnight(ref)
 
     # Candidate match: (signal_priority, confidence, span, phrase, valid_at, start, end)
     candidates: list[_Candidate] = []
@@ -463,12 +467,11 @@ def parse_temporal_query(
             start_dt = _subtract_months(ref, count)
         else:
             start_dt = _subtract_months(ref, count * 12)
+        # The first day counts from its start, or a question asked in the evening
+        # would miss that day's afternoon. "last 0 days" is then today so far.
+        start_dt = _midnight(start_dt)
         if start_dt >= ref:
-            # "last 0 days" means the reference day so far (like "0 days ago"),
-            # and the phrase is still stripped from the lexical query.
-            start_dt = ref.replace(hour=0, minute=0, second=0, microsecond=0)
-            if start_dt >= ref:
-                start_dt = _safe_subtract_timedelta(ref, timedelta(microseconds=1))
+            start_dt = _safe_subtract_timedelta(ref, timedelta(microseconds=1))
         candidates.append((80, 0.90, m.span(), m.group(0), ref, start_dt, ref))
 
     # 8. Relative offset ago: "3 days ago" / "3650 years ago"
@@ -487,7 +490,7 @@ def parse_temporal_query(
             anchor = _subtract_months(ref, count)
         else:
             anchor = _subtract_months(ref, count * 12)
-        anchor_day = anchor.replace(hour=0, minute=0, second=0, microsecond=0)
+        anchor_day = _midnight(anchor)
         candidates.append(
             (
                 75,
@@ -511,7 +514,9 @@ def parse_temporal_query(
             start_dt = _subtract_months(ref, 1)
         else:
             start_dt = _subtract_months(ref, 12)
-        candidates.append((70, 0.85, m.span(), m.group(0), ref, start_dt, ref))
+        candidates.append(
+            (70, 0.85, m.span(), m.group(0), ref, _midnight(start_dt), ref)
+        )
 
     # 10. Current period: "this week" / "this month" / "this year"
     for idx_m, m in enumerate(_THIS_PERIOD_RE.finditer(query)):

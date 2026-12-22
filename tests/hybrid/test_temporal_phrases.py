@@ -26,9 +26,9 @@ def _utc(*parts: int) -> datetime:
         ("Outages after Q1 2026", _utc(2026, 4, 1), None, "Outages"),
         ("Outages since yesterday", _utc(2026, 6, 14), None, "Outages"),
         ("Alerts since 3 days ago", _utc(2026, 6, 12), None, "Alerts"),
-        ("Alerts before last week", None, _utc(2026, 6, 8, 12), "Alerts"),
+        ("Alerts before last week", None, _utc(2026, 6, 8), "Alerts"),
         # The period runs up to now, so nothing could be later than it.
-        ("Notes after last week", _utc(2026, 6, 8, 12), None, "Notes"),
+        ("Notes after last week", _utc(2026, 6, 8), None, "Notes"),
         ("Notes before today", None, _utc(2026, 6, 15), "Notes"),
     ],
 )
@@ -39,6 +39,27 @@ def test_a_preposition_bounds_the_period_that_follows(
     assert (parsed.window_start, parsed.window_end) == (start, end)
     assert parsed.cleaned_query == cleaned
     assert parsed.valid_at is not None
+
+
+@pytest.mark.parametrize(
+    ("phrase", "first_day"),
+    [
+        ("last week", _utc(2026, 6, 8)),
+        ("past month", _utc(2026, 5, 15)),
+        ("last year", _utc(2025, 6, 15)),
+        ("last 1 day", _utc(2026, 6, 14)),
+        ("last 7 days", _utc(2026, 6, 8)),
+        ("past 2 weeks", _utc(2026, 6, 1)),
+        ("last 3 months", _utc(2026, 3, 15)),
+        ("last 2 years", _utc(2024, 6, 15)),
+    ],
+)
+def test_a_period_back_in_time_includes_its_whole_first_day(
+    phrase: str, first_day: datetime
+) -> None:
+    for asked_at in (_REF.replace(hour=0), _REF, _REF.replace(hour=23, minute=59)):
+        parsed = parse_temporal_query(f"Alerts {phrase}", reference_time=asked_at)
+        assert (parsed.window_start, parsed.window_end) == (first_day, asked_at)
 
 
 @pytest.mark.parametrize(
@@ -77,3 +98,24 @@ async def test_recall_finds_memories_named_after_a_date(tmp_path) -> None:
         runtime = HybridMemoryRuntime(memory, scope=scope)
         hits = await runtime.recall(scope, "anthropic-version 2023-06-01 header")
     assert [hit.memory.id for hit in hits] == [wanted.id]
+
+
+@pytest.mark.asyncio
+async def test_last_week_finds_what_happened_earlier_that_day(tmp_path) -> None:
+    scope = MemoryScope(tenant_id="t", user_id="u", agent_id="a")
+    asked_at = _utc(2026, 6, 15, 21, 24)
+    async with await AgentMemory.open(tmp_path / "m.db", scope=scope) as memory:
+        for text, day in (("first day", 8), ("day before", 7)):
+            await memory.remember(
+                f"Swimming practice notes, {text}",
+                kind=MemoryKind.OBSERVATION,
+                observed_at=f"2026-06-{day:02}T18:03:00+00:00",
+                valid_from=f"2026-06-{day:02}T18:03:00+00:00",
+            )
+        runtime = HybridMemoryRuntime(memory, scope=scope)
+        found = await runtime.recall(
+            scope, "swimming practice last week", reference_time=asked_at
+        )
+    assert [hit.memory.content for hit in found] == [
+        "Swimming practice notes, first day"
+    ]

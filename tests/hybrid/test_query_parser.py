@@ -39,23 +39,23 @@ class TestParseTemporalQuery:
         q_lw = parse_temporal_query(
             "Database schema changes last week", reference_time=_REF
         )
-        assert q_lw.window_start == datetime(2026, 6, 8, 14, 30, tzinfo=timezone.utc)
+        assert q_lw.window_start == datetime(2026, 6, 8, 0, 0, tzinfo=timezone.utc)
         assert q_lw.window_end == _REF
         assert q_lw.cleaned_query == "Database schema changes"
 
         q_days = parse_temporal_query("Alerts in the last 3 days", reference_time=_REF)
-        assert q_days.window_start == datetime(2026, 6, 12, 14, 30, tzinfo=timezone.utc)
+        assert q_days.window_start == datetime(2026, 6, 12, 0, 0, tzinfo=timezone.utc)
         assert q_days.window_end == _REF
         assert q_days.cleaned_query == "Alerts"
 
         q_weeks = parse_temporal_query("PRs merged last 2 weeks", reference_time=_REF)
-        assert q_weeks.window_start == datetime(2026, 6, 1, 14, 30, tzinfo=timezone.utc)
+        assert q_weeks.window_start == datetime(2026, 6, 1, 0, 0, tzinfo=timezone.utc)
         assert q_weeks.cleaned_query == "PRs merged"
 
         # Month clamping edge case: March 31 minus 1 month -> Feb 28 (non-leap 2026).
         ref_mar31 = datetime(2026, 3, 31, 10, 0, tzinfo=timezone.utc)
         q_mo = parse_temporal_query("Errors last 1 month", reference_time=ref_mar31)
-        assert q_mo.window_start == datetime(2026, 2, 28, 10, 0, tzinfo=timezone.utc)
+        assert q_mo.window_start == datetime(2026, 2, 28, 0, 0, tzinfo=timezone.utc)
         assert q_mo.cleaned_query == "Errors"
 
     def test_in_month_year_and_quarter(self) -> None:
@@ -227,7 +227,7 @@ class TestParseTemporalQuery:
         q_rel = parse_temporal_query(
             "Alerts last 7 days before 2026-06-10", reference_time=_REF
         )
-        assert q_rel.window_start == datetime(2026, 6, 8, 14, 30, tzinfo=timezone.utc)
+        assert q_rel.window_start == datetime(2026, 6, 8, 0, 0, tzinfo=timezone.utc)
         assert q_rel.window_end == datetime(2026, 6, 10, 0, 0, tzinfo=timezone.utc)
         assert q_rel.window_start < q_rel.window_end
         assert q_rel.window_start <= q_rel.valid_at < q_rel.window_end
