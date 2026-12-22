@@ -81,6 +81,11 @@ from benchmarks.longmemeval_eval import fixture, load_longmemeval  # noqa: E402
 from mnemocore.agent_memory import MemoryKind, MemoryWrite  # noqa: E402
 from mnemocore.hybrid import fts5_available  # noqa: E402
 
+_PACKAGE = str(Path(mnemocore.__file__).resolve().parent)
+# Worker processes start from a copy of sys.path. The harness import may have put
+# this checkout's src first there, and they would then measure that instead.
+sys.path.insert(0, str(Path(_PACKAGE).parent))
+
 BENCHMARK = "longmemeval_retrieval"
 SCHEMA_VERSION = 1
 MODES = ("lexical", "hybrid_fts5")
@@ -114,6 +119,7 @@ class Setup:
     candidate_budget: int
     db_dir: str | None
     timed: bool
+    package: str
 
 
 # ---------------------------------------------------------------------------
@@ -195,6 +201,8 @@ def _distinct_sessions(hits: Sequence[Candidate]) -> list[str]:
 def run_question(task: tuple[Setup, Instance]) -> dict[str, Any]:
     """Store one haystack (unless it is there already), search it and score the hits."""
     setup, instance = task
+    if setup.package != _PACKAGE:
+        raise RuntimeError(f"measured {_PACKAGE} instead of {setup.package}")
     question = instance.questions[0]
     with tempfile.TemporaryDirectory(prefix="mnemocore_lme_") as temporary:
         name = hashlib.sha256(instance.instance_id.encode("utf-8")).hexdigest()[:20]
@@ -464,6 +472,7 @@ def main(argv: list[str] | None = None) -> int:
         candidate_budget=args.candidate_budget,
         db_dir=str(db_dir) if db_dir else None,
         timed=args.workers == 1,
+        package=_PACKAGE,
     )
     records = []
     for record in run_all(setup, instances, args.workers):
@@ -471,8 +480,7 @@ def main(argv: list[str] | None = None) -> int:
         if len(records) % 50 == 0:
             print(f"{len(records)}/{len(instances)} questions", file=sys.stderr)
 
-    package = Path(mnemocore.__file__).resolve()
-    own_source = package.is_relative_to(_REPO_ROOT / "src")
+    own_source = Path(_PACKAGE).is_relative_to(_REPO_ROOT / "src")
     report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "benchmark": BENCHMARK,

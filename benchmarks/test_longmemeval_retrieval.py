@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -154,3 +156,36 @@ def test_the_script_reads_a_file_in_parallel_and_keeps_paths_out(tmp_path) -> No
     assert report["dataset"]["sha256"] == replay.sha256_file(data)
     assert report["summary"]["warm_latency_ms"] is None
     assert json.dumps(str(tmp_path))[1:-1] not in text
+
+
+def test_worker_processes_measure_the_version_on_pythonpath(tmp_path) -> None:
+    """Also when this checkout is not installed, so nothing else points at a src."""
+    ignore = shutil.ignore_patterns("__pycache__")
+    for name in ("checkout", "other"):
+        shutil.copytree(_REPO_ROOT / "src", tmp_path / name / "src", ignore=ignore)
+    (tmp_path / "checkout" / "benchmarks").mkdir()
+    for source in (_REPO_ROOT / "benchmarks").glob("*.py"):
+        shutil.copy(source, tmp_path / "checkout" / "benchmarks")
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(tmp_path / "checkout" / "benchmarks" / "longmemeval_retrieval.py"),
+            *("--dry-run", "--workers", "2", "--out", str(tmp_path / "out")),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(tmp_path / "other" / "src")},
+    )
+    assert done.returncode == 0, done.stderr
+    (path,) = (tmp_path / "out").glob("*.json")
+    # Only the checkout's own code is labelled with its commit.
+    assert json.loads(path.read_text(encoding="utf-8"))["git"] is None
+
+
+def test_a_worker_with_another_version_stops_the_run(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(replay, "_PACKAGE", str(tmp_path / "other"))
+    setup = replay.Setup("lexical", "session", False, 100, None, False, "expected")
+    with pytest.raises(RuntimeError, match="expected"):
+        replay.run_question((setup, replay.fixture()[0]))
