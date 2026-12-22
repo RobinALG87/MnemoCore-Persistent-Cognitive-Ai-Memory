@@ -750,6 +750,7 @@ class HybridMemoryRuntime:
             )
             self._cached_watermark: tuple[int, int, str] | None = None
             self._cached_active_records: tuple[MemoryRecord, ...] = ()
+            self._row_marks: dict[str, int] = {}
             self._cached_superseded_records: tuple[MemoryRecord, ...] = ()
             self._superseded_loaded: bool = False
             self._pool_truncated: bool = False
@@ -863,11 +864,9 @@ class HybridMemoryRuntime:
         ):
             return
 
-        active_records = await self._page_records(status=MemoryStatus.ACTIVE)
-        self._cached_active_records = active_records
+        active_records = await self._refresh_active_records()
         self._cached_superseded_records = ()
         self._superseded_loaded = False
-        self._fts_index.rebuild(active_records)
         self._vector_cache.sync_with(active_records)
         if self._embedding_cache is not None:
             self._embedding_cache.sync_with(active_records)
@@ -878,6 +877,38 @@ class HybridMemoryRuntime:
             else current_watermark[1] > len(active_records)
         )
         self._cached_watermark = current_watermark
+
+    async def _refresh_active_records(self) -> tuple[MemoryRecord, ...]:
+        """Bring the active pool and its search index up to date.
+
+        Decodes and indexes only what changed, so a search right after a write
+        does not pay for the whole scope again.
+        """
+        read_changes = getattr(self._memory._store, "active_changes", None)
+        # Without marks the next refresh starts over, also after a failure below.
+        marks, self._row_marks = self._row_marks, {}
+        if not callable(read_changes):
+            records = await self._page_records(status=MemoryStatus.ACTIVE)
+            self._fts_index.rebuild(records)
+            self._cached_active_records = records
+            return records
+
+        cached = {record.id: record for record in self._cached_active_records}
+        known = {key: mark for key, mark in marks.items() if key in cached}
+        rows = await read_changes(self._scope, known, limit=self._candidate_budget)
+        changed = [record for _, _, record in rows if record is not None]
+        records = tuple(record or cached[key] for key, _, record in rows)
+        removed = cached.keys() - {key for key, _, _ in rows}
+        if not known or len(changed) + len(removed) > len(records) // 4:
+            self._fts_index.rebuild(records)
+        else:
+            for memory_id in removed:
+                self._fts_index.delete(memory_id)
+            for record in changed:
+                self._fts_index.upsert(record)
+        self._cached_active_records = records
+        self._row_marks = {key: mark for key, mark, _ in rows}
+        return records
 
     async def _overflow_records(
         self,

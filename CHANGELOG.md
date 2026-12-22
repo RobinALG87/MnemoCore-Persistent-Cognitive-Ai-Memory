@@ -53,6 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **List items.** The first word of a bullet, quote or heading ("- Added ...") was taken for a name and linked unrelated memories.
 - **A semantic model that changes vector size** under the same name made recall raise `ValueError`; stored vectors of the old size are now computed again.
 - **Nordic word forms.** The stemmer missed many common forms (`möte` / `möten`, `nyckel` / `nycklar`) and merged some different words. On the word lists in `benchmarks/nordic_word_forms.py` it now links 94-100 % of the forms, up from 50-70 %, and merges 2 of 60 look-alike pairs.
+- **Search right after a write.** A write that did not go through the hybrid runtime itself, which includes every MCP write tool, made the next search read and index all active memories again (about 350 ms at 4,800 memories). Only the changed rows are read now (about 80 ms).
+- **The change check before each recall** read the newest `updated_at` out of every row in the scope. It uses the head of the audit journal instead, so `scope_watermark()` returns that hash as its third value.
 
 ## [7.4.0] - 2026-12-21
 

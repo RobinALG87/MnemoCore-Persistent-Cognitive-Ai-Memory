@@ -1629,6 +1629,39 @@ def _list(
     return [_row_to_record(path, row) for row in rows]
 
 
+def _active_changes(
+    path: Path, scope: MemoryScope, known: Mapping[str, int], *, limit: int
+) -> list[tuple[str, int, Optional[MemoryRecord]]]:
+    """Read the newest *limit* active rows, decoding only those not in *known*.
+
+    Returns ``(id, mark, record)`` in :func:`_list` order. A mark covers every
+    column of the row, so it changes with any edit and does not depend on
+    timestamps or event numbers. *record* is ``None`` when the mark is the known
+    one. Marks are only comparable within one process.
+    """
+    sql = """
+        SELECT m.* FROM memories AS m WHERE m.id IN (
+            SELECT id FROM memories WHERE scope_key = ? AND status = ?
+            ORDER BY created_at DESC, id DESC LIMIT ?
+        ) ORDER BY m.created_at DESC, m.id DESC
+    """
+    changes: list[tuple[str, int, Optional[MemoryRecord]]] = []
+    try:
+        with _connection_scope(path) as connection:
+            connection.row_factory = sqlite3.Row
+            for row in connection.execute(
+                sql, (scope.scope_key, MemoryStatus.ACTIVE.value, limit)
+            ):
+                memory_id, mark = row["id"], hash(tuple(row))
+                record = (
+                    None if known.get(memory_id) == mark else _row_to_record(path, row)
+                )
+                changes.append((memory_id, mark, record))
+    except sqlite3.Error as error:
+        raise StorageError(f"Failed to list memories in {path}: {error}") from error
+    return changes
+
+
 def _history(
     path: Path,
     scope: MemoryScope,

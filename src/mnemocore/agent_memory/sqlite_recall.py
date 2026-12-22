@@ -38,6 +38,7 @@ _MAX_FTS_TOKENS = 64
 _MAX_KEYWORD_SCAN_TERMS = 16
 _MIN_PREFIX_TERM_LENGTH = 4
 _ID_CHUNK_SIZE = 500
+_MATCH_WINDOW_FACTOR = 4
 
 
 def _fts_match_query(query: str) -> str:
@@ -72,6 +73,57 @@ def _candidate_match_query(terms: Sequence[str], *, prefixes: bool = False) -> s
     return " OR ".join(dict.fromkeys(parts))
 
 
+def _ranked_content_ids(
+    connection: sqlite3.Connection,
+    match: str,
+    filters: str,
+    filter_values: Sequence[Any],
+    limit: int,
+) -> list[str]:
+    """Return the *limit* best matches that pass *filters*, best first."""
+    # Rank inside the FTS table and look up only the best matches there: common
+    # words match thousands of rows, and each lookup reads a full row.
+    window = limit * _MATCH_WINDOW_FACTOR
+    ranked = [
+        row["memory_id"]
+        for row in connection.execute(
+            """
+            SELECT memory_id FROM memory_fts WHERE memory_fts MATCH ?
+            ORDER BY bm25(memory_fts) ASC, memory_id ASC LIMIT ?
+            """,
+            (match, window),
+        )
+    ]
+    passing: set[str] = set()
+    for start in range(0, len(ranked), _ID_CHUNK_SIZE):
+        chunk = ranked[start : start + _ID_CHUNK_SIZE]
+        placeholders = ", ".join("?" for _ in chunk)
+        passing.update(
+            row["id"]
+            for row in connection.execute(
+                f"SELECT m.id FROM memories AS m "
+                f"WHERE {filters} AND m.id IN ({placeholders})",
+                (*filter_values, *chunk),
+            )
+        )
+    if len(passing) >= limit or len(ranked) < window:
+        return [memory_id for memory_id in ranked if memory_id in passing][:limit]
+    # Other scopes, statuses or kinds filled the window, so look up every match.
+    # CROSS JOIN pins the join order: the FTS match drives, never a scan.
+    return [
+        row["id"]
+        for row in connection.execute(
+            f"""
+            SELECT m.id FROM memory_fts CROSS JOIN memories AS m
+                ON m.id = memory_fts.memory_id
+            WHERE memory_fts MATCH ? AND {filters}
+            ORDER BY bm25(memory_fts) ASC, m.id ASC LIMIT ?
+            """,
+            (match, *filter_values, limit),
+        )
+    ]
+
+
 def _lexical_candidates(
     path: Path,
     scope: MemoryScope,
@@ -95,10 +147,12 @@ def _lexical_candidates(
     ][:_MAX_FTS_TOKENS]
     if not unique_terms:
         return []
-    filters = "m.scope_key = ? AND m.status = ?"
+    # The unary plus keeps the planner on the primary key when ids are given. With
+    # the (scope_key, status) index it reads every row of the scope instead.
+    filters = "+m.scope_key = ? AND +m.status = ?"
     filter_values: list[Any] = [scope.scope_key, status.value]
     if kind is not None:
-        filters += " AND m.kind = ?"
+        filters += " AND +m.kind = ?"
         filter_values.append(kind.value)
     select = (
         _SELECT_WITH_PRIOR_INTERVAL
@@ -110,27 +164,20 @@ def _lexical_candidates(
     try:
         with _connection_scope(path) as connection:
             connection.row_factory = sqlite3.Row
-            # CROSS JOIN pins the join order: the FTS match drives, never a scan.
-            content_rows = connection.execute(
-                f"""
-                SELECT m.id FROM memory_fts CROSS JOIN memories AS m
-                    ON m.id = memory_fts.memory_id
-                WHERE memory_fts MATCH ? AND {filters}
-                ORDER BY bm25(memory_fts) ASC, m.id ASC LIMIT ?
-                """,
-                (
-                    _candidate_match_query(unique_terms, prefixes=prefixes),
-                    *filter_values,
-                    limit,
-                ),
-            ).fetchall()
+            content_ids = _ranked_content_ids(
+                connection,
+                _candidate_match_query(unique_terms, prefixes=prefixes),
+                filters,
+                filter_values,
+                limit,
+            )
             keyword_rows = connection.execute(
                 f"""
                 SELECT id FROM (
                     SELECT m.id AS id, m.created_at AS created_at,
                            {keyword_hits} AS hits
                     FROM memories AS m
-                    WHERE {filters}
+                    WHERE {filters.replace("+m.", "m.")}
                       AND instr(m.metadata_json, ?) > 0
                 )
                 WHERE hits > 0
@@ -139,7 +186,7 @@ def _lexical_candidates(
                 (*keyword_terms, *filter_values, f'"{RECALL_KEYWORDS_KEY}"', limit),
             ).fetchall()
             ids = list(
-                dict.fromkeys(row["id"] for row in (*content_rows, *keyword_rows))
+                dict.fromkeys((*content_ids, *(row["id"] for row in keyword_rows)))
             )
             rows: list[sqlite3.Row] = []
             for start in range(0, len(ids), _ID_CHUNK_SIZE):

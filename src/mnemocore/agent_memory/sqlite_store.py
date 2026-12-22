@@ -81,6 +81,7 @@ from .sqlite_revision import (
     _validate_max_depth,
 )
 from .sqlite_writes import (
+    _active_changes,
     _active_quarantine_histories,
     _bind_connection,
     _canonical_json,
@@ -128,7 +129,10 @@ def _scope_watermark(
         SELECT
             COALESCE((SELECT MAX(rowid) FROM memory_events WHERE scope_key = ?), 0),
             (SELECT COUNT(*) FROM memories WHERE scope_key = ? AND status = ?),
-            COALESCE((SELECT MAX(updated_at) FROM memories WHERE scope_key = ?), '')
+            COALESCE((
+                SELECT entry_hash FROM audit_journal
+                WHERE scope_key = ? ORDER BY seq DESC LIMIT 1
+            ), '')
         """,
         (
             scope.scope_key,
@@ -524,6 +528,16 @@ class SQLiteMemoryStore:
             offset=offset,
         )
 
+    async def active_changes(
+        self, scope: MemoryScope, known: Mapping[str, int], *, limit: int
+    ) -> builtins.list[tuple[str, int, Optional[MemoryRecord]]]:
+        """Return the newest *limit* active rows as ``(id, mark, record)``.
+
+        For keeping an in-memory copy current: *record* is ``None`` for each row
+        whose mark equals the one in *known*, so only changed rows are decoded.
+        """
+        return await self._run(_active_changes, scope, known, limit=limit)
+
     async def lexical_candidates(
         self,
         scope: MemoryScope,
@@ -734,7 +748,7 @@ class SQLiteMemoryStore:
         """Return a content-free change marker for *scope*.
 
         The marker combines the newest ``memory_events`` rowid, the active
-        memory count, and the newest ``memories.updated_at``. It changes
+        memory count, and the head hash of the audit journal. It changes
         whenever the scope's events or active set change; it is not guaranteed
         to increase monotonically, because ``physically_erase()`` rewrites the
         database file and rowids are not preserved.
