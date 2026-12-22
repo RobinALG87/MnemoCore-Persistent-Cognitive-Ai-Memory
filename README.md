@@ -38,6 +38,12 @@ Offline retrieval-only replays (`v7.1.0`, `mode=hybrid_fts5`, `embedder=None` â€
 
 The full inventory, split into stable and experimental features, is in [docs/FEATURES.md](docs/FEATURES.md).
 
+<p align="center">
+  <img src="docs/assets/aba_demo.gif" alt="MnemoCore v7.5.0 ABA Bug Demo" width="820" />
+</p>
+
+Offline comparison subtest (`python -m benchmarks.aba_comparison_bench`, zero API keys): MnemoCore **6/6** (`6.11 ms` median local read) vs. naive `text_match` **1/6** and `latest_row_only` **1/6** across ABA (`8080 -> 9090 -> 8080`), unreviewed identical siblings, quarantined upstream sources, and `Review -> quarantine -> restore`.
+
 ## Who it is for
 
 Developers building coding agents, assistants and agent frameworks who want memory that is local, inspectable and deletable, and who work with one process family and one machine at a time (Claude Code, Cursor and Codex through MCP, or your own agent through Python).
