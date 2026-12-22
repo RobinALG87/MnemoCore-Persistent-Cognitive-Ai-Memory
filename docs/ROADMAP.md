@@ -2,7 +2,7 @@
 
 **Local-first, zero-dependency, bitemporal SQLite memory engine for AI agents**
 
-Version: 7.4.0 · License: MIT · **This file is the single canonical roadmap.**
+Version: 7.5.0 · License: MIT · **This file is the single canonical roadmap.**
 
 ---
 
@@ -15,7 +15,7 @@ retrieval, abstention, and graph reasoning.
 
 ---
 
-## Current Status (`v7.4.0`)
+## Current Status (`v7.5.0`)
 
 Evidence: on release commit `2b63d0ee6a04d77d8ee24b7e85f3bf57ae103d2c` (`v7.1.0`),
 the CI `test-v3` selection (`tests/agent_memory`, `tests/hybrid`,
@@ -30,16 +30,16 @@ retrieval-only replays are freshly reproduced in [PERFORMANCE.md](PERFORMANCE.md
 and the packaging smoke (wheel + sdist, clean venv, entry points, `py.typed`)
 is green.
 
-### Release channel status (verified 2026-12-21)
+### Release channel status (verified 2026-12-22)
 
 | Channel | Published version | Notes |
 | --- | --- | --- |
-| GitHub `main` | `7.4.0` | Merged via PR #83 (`3a2aa7a`) |
-| GitHub Release | `v7.4.0` | Published (`release-publish.yml` run `50797856474`) |
-| PyPI (`mnemocore`) | `7.4.0` | Published; `Development Status :: 5 - Production/Stable` |
-| Hugging Face Model (`Granis87/MnemoCore`) | `7.4.0` | Synced via `hf-sync.yml` run `50798355408` |
-| Hugging Face Space (`Granis87/MnemoCore-Demo`) | `7.4.0` | Synced (`sdk: static`) |
-| Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`) | `7.4.0` | Active (`isLatest=true`), published via GitHub OIDC (`mcp-registry-publish.yml` run `50804622191`) |
+| GitHub `main` | `7.5.0` | Release PR #87 |
+| GitHub Release | `v7.5.0` | Pending publish after merge (`release-publish.yml`) |
+| PyPI (`mnemocore`) | `7.5.0` | Pending publish after release; `Development Status :: 5 - Production/Stable` |
+| Hugging Face Model (`Granis87/MnemoCore`) | `7.5.0` | Pending sync via `release-publish.yml` / `hf-sync.yml` |
+| Hugging Face Space (`Granis87/MnemoCore-Demo`) | `7.5.0` | Pending sync (`sdk: static`) |
+| Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`) | `7.5.0` | Pending publish via GitHub OIDC (`release-publish.yml`) |
 
 See [`CHANGELOG.md`](../CHANGELOG.md) for the per-release record,
 [`PERFORMANCE.md`](PERFORMANCE.md) for the single source of benchmark and latency
