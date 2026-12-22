@@ -202,6 +202,26 @@ _SLOT_BOILERPLATE_TOKENS: frozenset[str] = frozenset(
         "works",
     }
 )
+# The same setting may differ per environment without any contradiction.
+_ENVIRONMENT_TOKENS: dict[str, str] = {
+    "prod": "production",
+    "production": "production",
+    "produktion": "production",
+    "live": "production",
+    "stage": "staging",
+    "staging": "staging",
+    "dev": "development",
+    "development": "development",
+    "local": "local",
+    "localhost": "local",
+    "test": "test",
+    "testing": "test",
+    "qa": "test",
+    "uat": "uat",
+    "sandbox": "sandbox",
+    "preview": "preview",
+    "canary": "canary",
+}
 _NON_SUBJECT_LEADING_WORDS: frozenset[str] = (
     _STOPWORDS
     | _POLARITY_STRIP
@@ -396,6 +416,12 @@ def _tokens(text: str) -> tuple[str, ...]:
     )
 
 
+def _environments(tokens: frozenset[str]) -> frozenset[str]:
+    return frozenset(
+        _ENVIRONMENT_TOKENS[token] for token in tokens if token in _ENVIRONMENT_TOKENS
+    )
+
+
 def _extract_subject_entities(text: str) -> frozenset[str]:
     found: set[str] = set()
     for m in _ENTITY_LIKE_RE.finditer(text):
@@ -478,6 +504,9 @@ def _score_pair(
     shared_non_entity = (
         (new_tokens & cand_tokens) - _POLARITY_STRIP - _SLOT_BOILERPLATE_TOKENS
     )
+
+    if _environments(new_tokens) != _environments(cand_tokens):
+        return None
 
     has_subject_overlap = bool(shared_entities) or len(shared_non_entity) >= 2
     if not has_subject_overlap:

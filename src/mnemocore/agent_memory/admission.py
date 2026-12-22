@@ -28,6 +28,29 @@ _WHITESPACE_RE = re.compile(r"\s+")
 _TRAILING_PUNCT_RE = re.compile(r"^[\s.,!?;:\-–—'\"()\[\]]+|[\s.,!?;:\-–—'\"()\[\]]+$")
 
 # Generic secret/credential patterns. Reason tags never include matched text.
+# A credential name starts at a word edge, after "_" (DB_PASSWORD) or at a
+# camelCase hump (dbPassword).
+_CREDENTIAL_START = r"(?:(?<![A-Za-z0-9])|(?<=[a-z0-9])(?=[A-Z]))"
+_CREDENTIAL_NAMES = (
+    r"api[_-]?key|secret[_-]?key|secret[_-]?access[_-]?key|access[_-]?token|"
+    r"auth[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key"
+)
+_PASSWORD_NAMES = (
+    r"password|passwd|passphrase|pwd|lösenord(?:et)?|passord(?:et)?|adgangskode(?:n)?"
+)
+_ASSIGN = r"['\"]?\s*(?:[:=]|=>|:=)\s*"
+# What follows the name describes a rule, an algorithm or a code reference.
+_NOT_A_VALUE = (
+    r"(?!['\"`]?(?:"
+    r"(?:required|optional|minimum|maximum|mandatory|must|should|cannot|never|"
+    r"rotated|rotation|expires|expired|stored|managed|hashed|encrypted|redacted|"
+    r"unchanged|disabled|enabled|provided|configured|missing|invalid)\b"
+    r"|(?:sha-?\d|md5|bcrypt|scrypt|argon2|pbkdf2|hmac|aes-?\d|base64)"
+    r"|\d{1,4}[ -]?(?:char|digit|letter|symbol|word|minute|hour|day|week|month|bit)"
+    r"|(?:settings|config|cfg|self|env|os|process|secrets|vars|vault|response|request)"
+    r"\.[A-Za-z_]))"
+)
+
 _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "private_key",
@@ -54,23 +77,31 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "anthropic_api_key",
-        re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}"),
+        re.compile(r"(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{20,}"),
     ),
     (
         "stripe_api_key",
-        re.compile(r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}"),
+        re.compile(r"(?<![A-Za-z0-9])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}"),
     ),
     (
         "openai_api_key",
-        re.compile(r"sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}"),
+        # Left boundary: "task-queue-..." and "risk-..." are not keys. A bare
+        # "sk-" also needs a digit or capital, so "sk-learn-..." is not one.
+        re.compile(
+            r"(?<![A-Za-z0-9])sk-(?:(?:proj|live|test)-|(?=[a-z_-]{0,256}[0-9A-Z]))"
+            r"[A-Za-z0-9_-]{20,}"
+        ),
     ),
     (
         "github_token",
-        re.compile(r"(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"),
+        re.compile(
+            r"(?<![A-Za-z0-9])"
+            r"(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"
+        ),
     ),
     (
         "slack_token",
-        re.compile(r"xox[a-zA-Z]-[A-Za-z0-9-]{10,}"),
+        re.compile(r"(?<![A-Za-z0-9])xox[a-zA-Z]-[A-Za-z0-9-]{10,}"),
     ),
     (
         "google_api_key",
@@ -78,15 +109,17 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "huggingface_token",
-        re.compile(r"hf_[A-Za-z0-9]{16,}"),
+        re.compile(r"(?<![A-Za-z0-9])hf_[A-Za-z0-9]{16,}"),
     ),
     (
         "pypi_token",
-        re.compile(r"pypi-[A-Za-z0-9_-]{16,}"),
+        re.compile(
+            r"(?<![A-Za-z0-9])pypi-(?=[a-z_-]{0,256}[0-9A-Z])[A-Za-z0-9_-]{16,}"
+        ),
     ),
     (
         "npm_token",
-        re.compile(r"npm_[A-Za-z0-9]{16,}"),
+        re.compile(r"(?<![A-Za-z0-9])npm_[A-Za-z0-9]{16,}"),
     ),
     (
         "bearer_token",
@@ -104,20 +137,33 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(r"eyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]*)?"),
     ),
     (
+        # NAME = value, NAME: value, "name": "value", DB_PASSWORD=..., dbPassword=...
         "generic_credential",
         re.compile(
-            r"(?i)\b(?:api[_-]?key|secret[_-]?key|secret[_-]?access[_-]?key|"
-            r"access[_-]?token|auth[_-]?token|"
-            r"refresh[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|passphrase)"
-            r"\s*[:=]\s*(?:['\"][^'\"\r\n]{8,}['\"]|[A-Za-z0-9._\-/+!@#$%^&*]{8,})"
+            _CREDENTIAL_START + rf"(?i:(?:{_CREDENTIAL_NAMES}|{_PASSWORD_NAMES})"
+            rf"{_ASSIGN}{_NOT_A_VALUE}"
+            r"(?:['\"][^'\"\r\n]{8,}['\"]|[A-Za-z0-9._\-/+!@#$%^&*]{8,}))"
         ),
     ),
     (
         "generic_credential",
         re.compile(
-            r"(?i)\b(?:password|passwd|passphrase)\s*[:=]\s*"
+            _CREDENTIAL_START + rf"(?i:(?:{_PASSWORD_NAMES}){_ASSIGN}{_NOT_A_VALUE}"
             r"(?=[A-Za-z0-9._\-/+!@#$%^&* \t]{12,})"
-            r"[A-Za-z0-9._\-/+!@#$%^&*]{2,}(?:[ \t]+[A-Za-z0-9._\-/+!@#$%^&*]{2,}){1,7}"
+            r"[A-Za-z0-9._\-/+!@#$%^&*]{2,}"
+            r"(?:[ \t]+[A-Za-z0-9._\-/+!@#$%^&*]{2,}){1,7})"
+        ),
+    ),
+    (
+        # "secret" and "token" are also ordinary words, and so is "password is ...":
+        # these need a value that mixes letters and digits.
+        "generic_credential",
+        re.compile(
+            _CREDENTIAL_START + rf"(?i:(?:(?:secret|token){_ASSIGN}"
+            rf"|(?:{_CREDENTIAL_NAMES}|{_PASSWORD_NAMES}|api key|access token|secret)"
+            r"\s{1,4}(?:is|was|är|er)\s{1,4})"
+            rf"{_NOT_A_VALUE}['\"`]?"
+            r"(?=[^\s'\"`]{0,128}[0-9])(?=[^\s'\"`]{0,128}[A-Za-z])[^\s'\"`]{8,})"
         ),
     ),
 )
@@ -137,6 +183,12 @@ _REL_FILE_PATH_RE = re.compile(
     r"^(?:\.{0,2}/)?(?:[A-Za-z0-9_.-]{1,32}/){1,12}[A-Za-z0-9_.-]{1,64}\.[A-Za-z0-9]{1,8}$"
 )
 _SNAKE_KEBAB_IDENT_RE = re.compile(r"^[a-z0-9_-]+$")
+_ISO_TIMESTAMP_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:[.,]\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?$"
+)
+_LETTER_HUMP_RE = re.compile(r"[A-ZÀ-ÖØ-Þ]+(?![a-zß-öø-ÿ])|[A-ZÀ-ÖØ-Þ]?[a-zß-öø-ÿ]+")
+_VERSIONED_WORD_RE = re.compile(r"^[A-Za-z]{0,12}\d{1,8}[a-z]{0,3}$")
+_VOWELS = frozenset("aeiouyåäöæøéèêëáàâíìîïóòôúùûü")
 _UUID_TOKEN_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
@@ -144,6 +196,7 @@ _HEX_CONTEXT_WORDS: frozenset[str] = frozenset(
     {
         "commit",
         "commits",
+        "deployed",
         "sha",
         "sha1",
         "sha256",
@@ -194,6 +247,8 @@ _SECRET_CONTEXT_WORDS: frozenset[str] = frozenset(
         "api",
     }
 )
+# "Commit <sha> fixes the API timeout" names a commit; these words still veto it.
+_STRONG_SECRET_CONTEXT_WORDS = _SECRET_CONTEXT_WORDS - {"api", "auth", "key"}
 _HIGH_ENTROPY_THRESHOLD = 3.5
 _HIGH_ENTROPY_SINGLE_CLASS_THRESHOLD = 4.0
 _HIGH_ENTROPY_MIN_LENGTH = 20
@@ -428,15 +483,60 @@ def _shannon_entropy(token: str) -> float:
     )
 
 
+def _is_wordlike(letters: str) -> bool:
+    """True for letters that read as words: ``ScopedFTSIndex``, ``säkerhetskopia``.
+
+    Random letters change case every two or three characters and have long
+    consonant runs; identifiers and compounds do neither.
+    """
+    if len(letters) <= 3:
+        return True
+    humps = _LETTER_HUMP_RE.findall(letters)
+    if not humps or len(letters) / len(humps) < 4:
+        return False
+    for hump in humps:
+        if len(hump) < 7:
+            continue
+        lowered = hump.lower()
+        run = longest = vowels = 0
+        for ch in lowered:
+            if ch in _VOWELS:
+                vowels += 1
+                run = 0
+            else:
+                run += 1
+                longest = max(longest, run)
+        if longest > 5 or vowels / len(lowered) < 0.2:
+            return False
+    return True
+
+
+def _is_compound_of_words(token: str) -> bool:
+    """True for class names, paths, image tags and versions built from words."""
+    segments = [segment for segment in re.split(r"[\W_]+", token) if segment]
+    word_letters = 0
+    for segment in segments:
+        if segment.isalpha():
+            if len(segment) >= 4 and _is_wordlike(segment):
+                word_letters += len(segment)
+            elif len(segment) > 7:
+                return False
+        elif not _VERSIONED_WORD_RE.match(segment):
+            return False
+    return word_letters * 2 >= sum(len(segment) for segment in segments)
+
+
 def _is_high_entropy_candidate(token: str) -> bool:
     if len(token) < _HIGH_ENTROPY_MIN_LENGTH:
         return False
     if (
         _URL_TOKEN_RE.match(token)
+        or _ISO_TIMESTAMP_RE.match(token)
         or _UUID_TOKEN_RE.match(token)
         or _DATA_URI_RE.match(token)
         or _DIGEST_TOKEN_RE.match(token)
         or _REL_FILE_PATH_RE.match(token)
+        or _is_compound_of_words(token)
     ):
         return False
     has_lower = any("a" <= ch <= "z" for ch in token)
@@ -483,6 +583,7 @@ def _is_commit_or_digest_hex(
     context_words: list[str],
     *,
     secret_context_words: list[str] | None = None,
+    preceding_word: str | None = None,
 ) -> bool:
     if not _HEX_TOKEN_RE.fullmatch(token):
         return False
@@ -491,7 +592,12 @@ def _is_commit_or_digest_hex(
         if secret_context_words is not None
         else _normalize_context_words(context_words)
     )
-    if secret_scope & _SECRET_CONTEXT_WORDS:
+    if secret_scope & _SECRET_CONTEXT_WORDS and not (
+        preceding_word is not None
+        and len(token) == 40
+        and _normalize_context_words([preceding_word]) & _HEX_CONTEXT_WORDS
+        and not secret_scope & _STRONG_SECRET_CONTEXT_WORDS
+    ):
         return False
     hex_scope = _normalize_context_words(context_words)
     return bool(hex_scope & _HEX_CONTEXT_WORDS)
@@ -630,7 +736,10 @@ def _has_high_entropy_token(text: str, *, _scan_data_uris: bool = True) -> bool:
                     return True
                 continue
         if not _is_commit_or_digest_hex(
-            candidate, hex_context, secret_context_words=secret_context
+            candidate,
+            hex_context,
+            secret_context_words=secret_context,
+            preceding_word=words[idx - 1].strip(strip_chars) if idx else None,
         ) and _is_high_entropy_candidate(candidate):
             return True
     return False
@@ -921,17 +1030,49 @@ def _iter_existing_pairs(
             )
 
 
+_SENTENCE_PUNCTUATION = ".,;:!?\"'()[]{}<>`“”‘’«»…"
+_OPENING_PUNCTUATION = "\"'([{<`“‘«"
+_FILLER_WORDS: frozenset[str] = frozenset({"a", "an", "the", "and", "also", "och"})
+
+
+def _statement_words(normalized: str) -> list[str]:
+    """The words that carry a statement, in order, with plural ``s`` removed.
+
+    Only articles and connectives are dropped. Numbers, negations, names, signs
+    (``-5``, ``C++``) and tense all stay, because each can be the new fact.
+    """
+    words: list[str] = []
+    for raw in normalized.split():
+        word = raw.lstrip(_OPENING_PUNCTUATION).rstrip(_SENTENCE_PUNCTUATION)
+        if not word or word in _FILLER_WORDS:
+            continue
+        if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+            word = word[:-1]
+        words.append(word)
+    return words
+
+
 def _find_near_duplicate(
     text: str,
     existing_memories: Iterable[MemoryRecord | tuple[str, str]],
     *,
     threshold: float,
     candidate_limit: int | None = None,
+    same_statement: bool = True,
 ) -> tuple[str, float] | None:
+    """Find an existing memory that already states *text*.
+
+    Vector similarity alone cannot tell a duplicate from a correction: "kept for
+    30 days" and "kept for 90 days" are 0.91 similar. A duplicate must therefore
+    also use the same words in the same order (see :func:`_statement_words`).
+    ``same_statement=False`` drops that rule and returns the most similar memory,
+    which is the first place to look for a contradiction.
+    """
     from mnemocore.hybrid.retrieval import BinaryHDV
 
     normalized_candidate = _normalize_text(text)
-    candidate_vec = BinaryHDV.encode(normalized_candidate)
+    candidate_words = _statement_words(normalized_candidate)
+    candidate_vec: int | None = None
     bits = BinaryHDV.bits
 
     best_id: str | None = None
@@ -945,7 +1086,11 @@ def _find_near_duplicate(
         normalized_existing = _normalize_text(existing_content)
         if normalized_existing == normalized_candidate:
             return record_id, 1.0
+        if same_statement and _statement_words(normalized_existing) != candidate_words:
+            continue
 
+        if candidate_vec is None:
+            candidate_vec = BinaryHDV.encode(normalized_candidate)
         existing_vec = BinaryHDV.encode(normalized_existing)
         similarity = 1.0 - (candidate_vec ^ existing_vec).bit_count() / bits
         if similarity >= threshold:
@@ -1176,33 +1321,30 @@ async def admit_or_skip(
         active_filter.config.detect_contradictions
         or active_filter.config.auto_supersede
     )
-    dup_contradictions: list[Any] = []
     if not decision.admitted:
-        override_dup_as_conflict = False
-        if (
-            check_conflicts
-            and decision.reason == "near_duplicate"
-            and decision.duplicate_of is not None
-            and existing_records is not None
-        ):
-            dup_rec = next(
-                (r for r in existing_records if r.id == decision.duplicate_of), None
-            )
-            if dup_rec is not None:
-                found_on_dup = find_contradictions(
+        return AdmissionResult(decision=decision, record=None)
+
+    dup_contradictions: list[Any] = []
+    if check_conflicts and existing_records:
+        # Same wording with another value or polarity: check it even when the
+        # lexical candidate search below would not reach that memory.
+        similar = _find_near_duplicate(
+            content,
+            existing_records,
+            threshold=active_filter.config.dedup_threshold,
+            same_statement=False,
+        )
+        if similar is not None:
+            dup_contradictions.extend(
+                find_contradictions(
                     content,
-                    [dup_rec],
+                    [record for record in existing_records if record.id == similar[0]],
                     kind=kind,
                     config=ContradictionConfig(
                         min_confidence=active_filter.config.contradiction_min_confidence
                     ),
                 )
-                if found_on_dup:
-                    override_dup_as_conflict = True
-                    dup_contradictions.extend(found_on_dup)
-                    decision = AdmissionDecision(admitted=True, reason="admitted")
-        if not override_dup_as_conflict:
-            return AdmissionResult(decision=decision, record=None)
+            )
 
     contradiction_ids: tuple[str, ...] = ()
     superseded_ids: tuple[str, ...] = ()
