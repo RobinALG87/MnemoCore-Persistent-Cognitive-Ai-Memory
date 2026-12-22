@@ -113,7 +113,7 @@ Discover multi-hop supporting facts with zero LLM calls:
 ## 4. Temporal Query Parsing, Tags, and Safe Metadata Filters (`query_parser`)
 
 - **`parse_temporal_query(query, *, reference_time=None) -> ParsedTemporalQuery`**:
-  - Parses natural-language time expressions (`today`, `yesterday`, `last week`, `last N days/weeks/months/years`, `in March 2026`, `since 2026-01-01`, `before 2026-06-01`, `between A and B`) and ISO datetimes with time components (`YYYY-MM-DDTHH:MM:SSZ`, `YYYY-MM-DD HH:MM:SS`).
+  - Parses natural-language time expressions (`today`, `yesterday`, `last week`, `last N days/weeks/months/years`, `in March 2026`, `since 2026-01-01`, `before 2026-06-01`, `on 2026-03-15`, `between A and B`) and ISO datetimes with time components (`YYYY-MM-DDTHH:MM:SSZ`, `YYYY-MM-DD HH:MM:SS`). `since`, `after`, `before` and `until` also bound periods (`since yesterday`, `before March 2026`). A date without such a word, or inside a name or path, stays a search term.
   - Clamps huge relative periods safely to UTC year 1 (`0001-01-01T00:00:00Z`) without raising `ValueError`, swaps reversed `between B and A` bounds automatically, and strips matched temporal clauses cleanly into `cleaned_query`.
 - **`matches_tags(record_tags, required_tags, mode="any")`**: Supports all 5 tag visibility modes (`"any"`, `"all"`, `"any_strict"`, `"all_strict"`, `"exact"`).
 - **`compile_metadata_filter(filter_spec)` & `matches_metadata(metadata, filter_spec)`**: Compiles `$eq`, `$ne`, `$in`, `$gt`, `$gte`, `$lt`, `$lte`, `$exists`, `$and`, `$or` into parameterized SQLite `json_extract(metadata_json, '$.path')` with strict identifier regex validation (`^[A-Za-z_][A-Za-z0-9_.]*$`) and matching pure-Python evaluation.

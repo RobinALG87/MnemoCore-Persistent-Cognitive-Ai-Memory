@@ -719,7 +719,7 @@ def test_tail_truncation_is_marked_with_counts():
     res = compile_cache_stable_context(
         (),
         dynamic_hits=hits,
-        config=CacheStableContextConfig(tail_token_budget=30),
+        config=CacheStableContextConfig(tail_token_budget=75),
     )
     assert res.tail_truncated is True
     assert res.tail_items_supplied == 5

@@ -1148,7 +1148,7 @@ class HybridRetriever:
                     if embedding_cache is not None:
                         _rec_unit, rec_bin, rec_dim, rec_zero = (
                             embedding_cache.get_or_embed_quantized(
-                                memory, active_embedder
+                                memory, active_embedder, dim=query_dim
                             )
                         )
                     else:
@@ -1233,7 +1233,9 @@ class HybridRetriever:
                     rec_unit, rec_zero = quantized_stage2_units[memory.id]
                 elif embedding_cache is not None:
                     rec_unit, _rec_bin, _rec_dim, rec_zero = (
-                        embedding_cache.get_or_embed_quantized(memory, active_embedder)
+                        embedding_cache.get_or_embed_quantized(
+                            memory, active_embedder, dim=query_dim
+                        )
                     )
                 else:
                     raw_rec = _validate_vector(

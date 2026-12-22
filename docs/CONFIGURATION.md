@@ -96,7 +96,7 @@ decay = DecayConfig.kind_aware(
 | `max_pinned_bytes` | `int` | `25600` | UTF-8 byte cap for pinned `memory_blocks` prefix (`DEFAULT_MAX_PINNED_BYTES`). |
 | `max_pinned_lines` | `int` | `200` | Line cap for pinned `memory_blocks` prefix (`DEFAULT_MAX_PINNED_LINES`). |
 | `observation_token_budget` | `int` | `4000` | Token budget allocated to the append-only `ACTIVE` observation log. |
-| `tail_token_budget` | `int` | `1000` | Token budget for dynamic per-turn recall items after `CACHE_BREAKPOINT_MARKER`. |
+| `tail_token_budget` | `int` | `1000` | Token budget for dynamic per-turn recall items after `CACHE_BREAKPOINT_MARKER`, counted on the rendered lines (id, score, trust and text). The best hit that fits is always included. |
 | `include_triple_timestamps` | `bool` | `True` | Include `created_at`, `observed_at`, and `valid_from` on observation entries. |
 | `compact_before` | `datetime \| None` | `None` | Explicit compaction cutoff watermark; keeping it fixed preserves byte-for-byte prefix stability. |
 | `deduplicate_tail` | `bool` | `True` | Skip dynamic tail hits already present in the append-only observation log. |

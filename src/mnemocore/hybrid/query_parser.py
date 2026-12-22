@@ -4,7 +4,8 @@ Pure-stdlib query analysis utilities for MnemoCore:
 - :func:`parse_temporal_query`: extracts UTC temporal windows and point-in-time
   anchors from natural-language queries (``today``, ``yesterday``,
   ``last week``, ``last N days/weeks/months``, ``in March 2026``,
-  ``since YYYY-MM-DD``, ``before YYYY-MM-DD``,
+  ``since YYYY-MM-DD``, ``before YYYY-MM-DD``, ``since yesterday``,
+  ``before March 2026``, ``on YYYY-MM-DD``,
   ``between YYYY-MM-DD and YYYY-MM-DD``) while avoiding false positives on
   ordinary words and stripping matched phrases cleanly into ``cleaned_query``.
 - :func:`matches_tags`: 5-mode tag visibility matcher (``any``, ``all``,
@@ -54,23 +55,25 @@ _ISO_DATE = (
     r"(?P<{name}>\d{{4}}-\d{{2}}-\d{{2}}"
     r"(?:[T ]\d{{2}}:\d{{2}}(?::\d{{2}}(?:\.\d{{1,6}})?)?"
     r"(?:[Zz]|[+-]\d{{2}}:\d{{2}})?)?)"
+    # A date that is part of a file name, path or version is not a time phrase.
+    r"(?![\w/\-]|\.\w)"
 )
 
 _BETWEEN_RE = re.compile(
     rf"\b(?:between|from)\s+{_ISO_DATE.format(name='start')}\s+"
-    rf"(?:and|to|through)\s+{_ISO_DATE.format(name='end')}(?!\w)",
+    rf"(?:and|to|through)\s+{_ISO_DATE.format(name='end')}",
     re.IGNORECASE,
 )
 _SINCE_RE = re.compile(
-    rf"\b(?P<prep>since|after)\s+{_ISO_DATE.format(name='date')}(?!\w)",
+    rf"\b(?P<prep>since|after)\s+{_ISO_DATE.format(name='date')}",
     re.IGNORECASE,
 )
 _BEFORE_RE = re.compile(
-    rf"\b(?P<prep>before|until)\s+{_ISO_DATE.format(name='date')}(?!\w)",
+    rf"\b(?P<prep>before|until)\s+{_ISO_DATE.format(name='date')}",
     re.IGNORECASE,
 )
 _ON_DATE_RE = re.compile(
-    rf"\b(?:(?:on|as\s+of)\s+)?{_ISO_DATE.format(name='date')}(?!\w)",
+    rf"\b(?:on|at|as\s+of)\s+{_ISO_DATE.format(name='date')}",
     re.IGNORECASE,
 )
 _IN_MONTH_YEAR_RE = re.compile(
@@ -101,6 +104,11 @@ _THIS_PERIOD_RE = re.compile(
 _TODAY_YESTERDAY_RE = re.compile(
     r"\b(?P<word>today|yesterday)\b",
     re.IGNORECASE,
+)
+# "since yesterday", "before March 2026": the word in front of a period decides
+# which side of it is meant.
+_PERIOD_PREPOSITION_RE = re.compile(
+    r"\b(?P<prep>since|after|before|until)\s+(?:the\s+)?$", re.IGNORECASE
 )
 _GAP_CONNECTOR_RE = re.compile(r"^\s*(?:,|;|and|or|to)\s*$", re.IGNORECASE)
 _MIN_UTC = datetime(1, 1, 1, tzinfo=timezone.utc)
@@ -230,6 +238,37 @@ def _strip_spans(query: str, spans: Sequence[tuple[int, int]]) -> str:
     return cleaned if cleaned else query.strip()
 
 
+_Candidate = tuple[
+    int,
+    float,
+    tuple[int, int],
+    str,
+    "datetime | None",
+    "datetime | None",
+    "datetime | None",
+]
+
+
+def _bound_by_preposition(
+    query: str, candidate: _Candidate, ref: datetime
+) -> _Candidate:
+    """Turn a period into an open window when "since", "before" etc. precedes it."""
+    priority, confidence, (start, end), _phrase, _valid_at, first, last = candidate
+    match = _PERIOD_PREPOSITION_RE.search(query, max(0, start - 32), start)
+    if match is None or first is None or last is None:
+        return candidate
+    span = (match.start(), end)
+    phrase = query[span[0] : end]
+    prep = match.group("prep").casefold()
+    if prep in ("since", "after"):
+        # "after last week" reaches back from now, so the whole period counts.
+        lower = last if prep == "after" and last < ref else first
+        return (priority, confidence, span, phrase, ref, lower, None)
+    upper = first if prep == "before" else last
+    valid_at = _safe_subtract_timedelta(upper, timedelta(seconds=1))
+    return (priority, confidence, span, phrase, valid_at, None, upper)
+
+
 def _spans_overlap(left: tuple[int, int], right: tuple[int, int]) -> bool:
     return left[0] < right[1] and right[0] < left[1]
 
@@ -274,17 +313,7 @@ def parse_temporal_query(
     day_start = ref.replace(hour=0, minute=0, second=0, microsecond=0)
 
     # Candidate match: (signal_priority, confidence, span, phrase, valid_at, start, end)
-    candidates: list[
-        tuple[
-            int,
-            float,
-            tuple[int, int],
-            str,
-            datetime | None,
-            datetime | None,
-            datetime | None,
-        ]
-    ] = []
+    candidates: list[_Candidate] = []
 
     # 1. Explicit date/datetime range: "between YYYY-MM-DD[...] and YYYY-MM-DD[...]"
     for idx_m, m in enumerate(_BETWEEN_RE.finditer(query)):
@@ -295,7 +324,9 @@ def parse_temporal_query(
         if parsed_start is not None and parsed_end is not None:
             start_dt, start_has_time = parsed_start
             end_dt, end_has_time = parsed_end
-            if start_dt > end_dt:
+            # A start with a time on the end day itself is in order: the end day
+            # counts as a whole.
+            if start_dt > end_dt if end_has_time else start_dt.date() > end_dt.date():
                 start_dt, end_dt = end_dt, start_dt
                 start_has_time, end_has_time = end_has_time, start_has_time
             if end_has_time:
@@ -346,6 +377,9 @@ def parse_temporal_query(
                 )
                 valid_at = _safe_subtract_timedelta(end_dt, timedelta(seconds=1))
             candidates.append((95, 0.95, m.span(), m.group(0), valid_at, None, end_dt))
+
+    # Everything below names a period or a day, so a preposition may bound it.
+    explicit = len(candidates)
 
     # 4. Explicit month + year: "in March 2026"
     for idx_m, m in enumerate(_IN_MONTH_YEAR_RE.finditer(query)):
@@ -398,7 +432,9 @@ def parse_temporal_query(
                 )
             )
 
-    # 6. Single explicit ISO date/datetime: "on 2026-03-15" / "2026-03-15T10:30:00Z"
+    # 6. Single explicit ISO date/datetime: "on 2026-03-15" / "at 2026-03-15T10:30Z".
+    # Without the preposition a date is as often a name or a version as a time, and
+    # a filter would hide every memory from other days, so it stays a search term.
     for idx_m, m in enumerate(_ON_DATE_RE.finditer(query)):
         if idx_m >= _MAX_TEMPORAL_CANDIDATES:
             break
@@ -523,6 +559,9 @@ def parse_temporal_query(
                 )
             )
 
+    candidates[explicit:] = [
+        _bound_by_preposition(query, item, ref) for item in candidates[explicit:]
+    ]
     if not candidates:
         return ParsedTemporalQuery(
             original_query=query,
@@ -539,17 +578,7 @@ def parse_temporal_query(
     candidates.sort(
         key=lambda item: (-item[0], -item[1], -(item[2][1] - item[2][0]), item[2][0])
     )
-    accepted: list[
-        tuple[
-            int,
-            float,
-            tuple[int, int],
-            str,
-            datetime | None,
-            datetime | None,
-            datetime | None,
-        ]
-    ] = []
+    accepted: list[_Candidate] = []
     accepted_starts: list[int] = []
     accepted_spans: list[tuple[int, int]] = []
     for cand in candidates:

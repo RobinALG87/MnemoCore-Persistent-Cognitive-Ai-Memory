@@ -514,14 +514,17 @@ class ScopedProjectionStore:
 
     # ── Incremental Graph Projection ─────────────────────────────────────────
 
-    def delete_graph_node(self, memory_id: str) -> None:
-        """Delete *memory_id*, its incident edges, and persisted watermark in this scope."""
+    def delete_graph_node(self, memory_id: str) -> bool:
+        """Delete *memory_id*, its incident edges, and persisted watermark in this scope.
+
+        Returns False when the write failed and the node is still stored.
+        """
         if self._read_only or not memory_id:
-            return
+            return True
         with self._lock:
             conn = self._conn()
             if conn is None:
-                return
+                return True
             skey = self._scope.scope_key
             try:
                 with conn:
@@ -541,7 +544,8 @@ class ScopedProjectionStore:
                 if isinstance(self._path, Path):
                     _restrict_sidecar_permissions(self._path)
             except sqlite3.OperationalError:
-                return
+                return False
+            return True
 
     def load_graph_state(
         self,
@@ -669,14 +673,19 @@ class ScopedProjectionStore:
         watermark: tuple[int, int, str] | None,
         full_edge_replace: bool = True,
         touched_node_ids: Sequence[str] = (),
-    ) -> None:
-        """Persist incremental node deltas and current scope edges."""
+    ) -> bool:
+        """Persist incremental node deltas and current scope edges.
+
+        Returns False when the write failed (a locked or full disk, for example),
+        so the caller knows that the sidecar misses this change. A read-only or
+        closed store has nothing to keep up to date and returns True.
+        """
         if self._read_only:
-            return
+            return True
         with self._lock:
             conn = self._conn()
             if conn is None:
-                return
+                return True
             skey = self._scope.scope_key
             try:
                 with conn:
@@ -775,7 +784,8 @@ class ScopedProjectionStore:
                 if isinstance(self._path, Path):
                     _restrict_sidecar_permissions(self._path)
             except sqlite3.OperationalError:
-                return
+                return False
+            return True
 
     # ── Embedder Identity & Generation-Based Publication (P1-8) ──────────────
 

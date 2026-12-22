@@ -36,7 +36,7 @@ from .contracts import (
     RetrievalRequest,
 )
 from .fts_index import ScopedFTSIndex
-from .graph_builder import ScopedGraphIndex, infer_associative_edges
+from .graph_builder import ScopedGraphIndex
 from .multi_query import fuse_ranked_lists, normalize_reformulations
 from .planner import (
     RetrievalPlan,
@@ -499,13 +499,13 @@ def _execute_planned_retrieval(
             watermark=watermark,
         )
         if temporal_active and superseded_records:
-            # Ephemeral historical overlay: avoid thrashing persistent active-only
-            # graph_index state when alternating temporal and normal queries.
-            overlay_pool = tuple(
-                {r.id: r for r in (*visible_records, *superseded_records)}.values()
-            )
-            overlay_edges = infer_associative_edges(
-                overlay_pool, hdv_cache=vector_cache
+            # Historical overlay: the persistent graph stays active-only, and the
+            # edges are reused until the scope changes. Edges to records outside
+            # this query's window are ignored by the traversal below.
+            overlay_edges = graph_index.historical_edges(
+                (*graph_active_records, *superseded_records),
+                hdv_cache=vector_cache,
+                watermark=watermark,
             )
             if overlay_edges:
                 edge_map = {
