@@ -76,6 +76,17 @@ with SyncAgentMemory.open("demo.db", scope=MemoryScope(user_id="dev", agent_id="
     print(hits[0].memory.content)
 ```
 
+`SyncAgentMemory.recall()` is plain full-text search. The CLI, the MCP server and the benchmark results above use the hybrid runtime, which adds vector similarity, time phrases and graph links on the same file:
+
+```python
+from mnemocore import MemoryScope, SyncHybridMemoryRuntime
+
+scope = MemoryScope(user_id="dev", agent_id="demo")
+with SyncHybridMemoryRuntime.open("demo.db", scope=scope) as rt:
+    for hit in rt.recall(scope, "which ports does the database use?", limit=3):
+        print(round(hit.score, 2), hit.memory.content)
+```
+
 ### MCP Client (Claude Code, Codex, Cursor, Windsurf)
 
 Read-only by default — pass `--allow-write --admission strict` only when you want the agent to persist new memories:
@@ -164,14 +175,14 @@ with SyncAgentMemory.open("./memory.db", scope=scope) as memory:
 
 MnemoCore `7.x` is classified as **Production/Stable** on PyPI for its stable surface and SQLite schema v3. Always keep backups of your SQLite store before upgrades; experimental modules under `mnemocore.experimental` are excluded from semantic-version guarantees (see [docs/BETA_POLICY.md](docs/BETA_POLICY.md) for historical beta caveats).
 
-- **Released version:** 7.4.0 on GitHub Release, PyPI, Hugging Face Model/Space, and the Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`, synced via `mcp-registry-publish.yml` / `release-publish.yml`). What comes next (Linux baseline, wire-or-remove audit of experimental modules, security/robustness testing, end-to-end QA benchmarks, smaller source files): [docs/ROADMAP.md](docs/ROADMAP.md).
+- **Released version:** 7.5.0 on GitHub Release, PyPI, Hugging Face Model/Space, and the Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`, synced via `mcp-registry-publish.yml` / `release-publish.yml`). What comes next (Linux baseline, wire-or-remove audit of experimental modules, security/robustness testing, end-to-end QA benchmarks, smaller source files): [docs/ROADMAP.md](docs/ROADMAP.md).
 - **Stable surface:** the 120 names exported from `mnemocore`, the CLI, the MCP server and the REST layer (for single-machine local/embedded use with explicit scopes and backups).
 - **Experimental:** everything in `mnemocore.experimental` (36 names: dreamer model execution, ground-truth sleep, conformal risk control, contradiction detection, utility readers and verifier receipts, the deterministic retriever, tier and graph projections). These are implemented and tested but no shipped surface calls them. They are not covered by semantic versioning. The 17 of them that used to be in the top-level `mnemocore` namespace still import from there for one release and emit a `DeprecationWarning`; import everything from `mnemocore.experimental`. Details: [docs/FEATURES.md](docs/FEATURES.md).
-- **Tests:** 1,805 offline tests in the CI `test-v3` selection on `v7.4.0` (`3a2aa7a`: `1,801 passed, 4 skipped`, `87.49%` coverage on Linux CI Python 3.12; up from 1,679 on `v7.2.0` and 1,594 on tagged `v7.1.0` `2b63d0e`, including 14 Hypothesis property/fuzz tests), collected with the command in [docs/TEST_LANES.md](docs/TEST_LANES.md). No external service or API key is needed.
-- **Benchmarks:** the retrieval, consequence and source-revision benchmarks in `benchmarks/` are deterministic synthetic tests on small generated corpora (66 records for retrieval). They check behavior (scope isolation, bitemporal updates, abstention, packing, staleness of derived notes) and are not real-world accuracy numbers. Reproducible offline **retrieval-only** replays on LongMemEval-S (`n=500`, `session` and `turn` granularities, `hybrid_fts5` without embedder) and a zero-overlap paraphrase set (`n=48`) are recorded on `v7.1.0` (`2b63d0e`) in [docs/PERFORMANCE.md](docs/PERFORMANCE.md) — **retrieval-only, not QA accuracy**. **No end-to-end QA (LLM-judged) numbers exist yet.** The QA harnesses (`benchmarks/longmemeval_eval.py`, `benchmarks/locomo_eval.py`) are verified offline only, and their prompts must be checked against the official repositories before any QA number is published. Latency figures live in one place: [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+- **Tests:** 2,061 offline tests in the CI `test-v3` selection on `v7.5.0` (`ed7af5e`: `2,057 passed, 4 skipped`, `87.70%` coverage on Linux CI Python 3.10-3.13, run `51071966222`; up from 1,805 on `v7.4.0`, 1,679 on `v7.2.0` and 1,594 on tagged `v7.1.0` `2b63d0e`, including 14 Hypothesis property/fuzz tests), collected with the command in [docs/TEST_LANES.md](docs/TEST_LANES.md). No external service or API key is needed.
+- **Benchmarks:** the retrieval, consequence and source-revision benchmarks in `benchmarks/` are deterministic synthetic tests on small generated corpora (66 records for retrieval). They check behavior (scope isolation, bitemporal updates, abstention, packing, staleness of derived notes) and are not real-world accuracy numbers. Offline **retrieval-only** replays on LongMemEval-S (`n=500`, `session` and `turn` granularities, `hybrid_fts5` without embedder) and a zero-overlap paraphrase set (`n=48`) are recorded on `v7.1.0` (`2b63d0e`) in [docs/PERFORMANCE.md](docs/PERFORMANCE.md); the plain LongMemEval-S replay was repeated after `v7.4.0` with the same `hybrid_fts5` quality figures and can be run with [`benchmarks/longmemeval_retrieval.py`](benchmarks/README.md) — **retrieval-only, not QA accuracy**. **No end-to-end QA (LLM-judged) numbers exist yet.** The QA harnesses (`benchmarks/longmemeval_eval.py`, `benchmarks/locomo_eval.py`) are verified offline only, and their prompts must be checked against the official repositories before any QA number is published. Latency figures live in one place: [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 - **Known gaps:**
   - Core recall needs a SQLite build with FTS5.
-  - Default FTS5 tokenization uses `unicode61` (diacritic-folding, English stopwords). Opt-in Swedish & Norwegian tokenization (`ScopedFTSIndex(..., language="nordic"|"sv"|"no")`) preserves `å/ä/ö/æ/ø` via `remove_diacritics 0`, uses Nordic stopwords (preserving negations), and applies conservative pure-stdlib Nordic stemming.
+  - By default a query must use the same word form as the memory. For Swedish and Norwegian, `--language nordic` (CLI, MCP) or `language="nordic"` (Python, REST) links word forms by rule and keeps `å/ä/ö/æ/ø` distinct; compounds and vowel changes are not covered. See [docs/V3_HYBRID_RUNTIME.md](docs/V3_HYBRID_RUNTIME.md).
   - The dreamer is plan-only from the CLI. Model execution is experimental.
 
 Deterministic retrieval benchmark (synthetic, quality only, `v7.1.0` `2b63d0e`):

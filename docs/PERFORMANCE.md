@@ -164,6 +164,29 @@ Notes:
 - `multi-session` `all@10` (`75.9%` at turn granularity, `80.5%` at session granularity) and `single-session-preference` (`n=30`, small cell) remain the clearest retrieval gaps.
 - LoCoMo is subject to its dataset license and is not published as an open benchmark dataset here.
 
+#### Repeated on the code after `v7.4.0`
+
+Same dataset file (SHA-256 checked), all 500 questions, no embedder, `candidate_budget=10000`. "Before" is `34ecdf1` (the documentation commits after the `v7.4.0` tag), "after" is `ff79057`. Both searched the same databases, so only the search differs. The script is [`benchmarks/longmemeval_retrieval.py`](../benchmarks/README.md#retrieval-only-longmemeval_retrievalpy). Run on `v7.1.0` it gives every `hybrid_fts5` quality figure in the table above. That table came from an earlier script that is not in this repository, and its response times were not measured again.
+
+| Search | Granularity | Code | `any@1` | `any@5` | `any@10` | `all@5` | `all@10` | nDCG@10 | `turn@5` | `turn@10` |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `hybrid_fts5`, planning off | `session` | before and after | 88.6% | 97.6% | 98.8% | 83.6% | 90.2% | 90.4 | 93.0% | 94.2% |
+| `hybrid_fts5`, planning off | `turn` | before and after | 86.4% | 94.8% | 98.0% | 80.8% | 88.4% | 88.7 | 75.8% | 83.2% |
+| `hybrid_fts5`, planning on | `session` | before | 88.2% | 96.8% | 98.6% | 83.0% | 89.6% | 90.0 | 92.0% | 94.2% |
+| `hybrid_fts5`, planning on | `session` | after | 88.6% | 97.2% | 98.8% | 83.0% | 90.0% | 90.3 | 92.2% | 94.4% |
+| `hybrid_fts5`, planning on | `turn` | before | 85.6% | 94.8% | 97.6% | 81.4% | 90.2% | 88.7 | 75.2% | 83.0% |
+| `hybrid_fts5`, planning on | `turn` | after | 86.0% | 95.2% | 98.0% | 81.2% | 90.2% | 89.0 | 74.8% | 83.0% |
+| Core `recall()` | `session` | before | 87.2% | 97.2% | 99.0% | 82.8% | 89.8% | 90.0 | 92.6% | 94.2% |
+| Core `recall()` | `session` | after | 88.8% | 97.2% | 99.0% | 82.4% | 90.0% | 90.5 | 92.6% | 94.4% |
+| Core `recall()` | `turn` | before | 85.8% | 95.2% | 97.6% | 79.0% | 88.0% | 88.0 | 75.8% | 82.4% |
+| Core `recall()` | `turn` | after | 86.2% | 95.6% | 98.2% | 81.6% | 88.8% | 88.6 | 75.6% | 83.0% |
+
+- **Planning off:** the scores are the same for all 500 questions. Only hits with exactly equal scores changed places, for 10 questions at `session` and 6 at `turn`.
+- **Planning on** (the default): slightly higher at most cut-offs, but no difference can be told from chance (sign test on the questions that changed, lowest p = 0.12). One question gained its only evidence because "last week" now includes the whole first day.
+- **Written twice:** a second set of databases with the same content gives the same ten hits and scores for all 500 questions, with planning on or off. Just before that fix, random memory ids changed the order for 244 questions at `session` and 49 at `turn` with planning on. Core `recall()` still orders exact ties by id: 13 questions at `turn`, none at `session`.
+- **Core `recall()`** no longer matches on stopwords. The clearest gains are `all@5` at `turn` (17 questions better, 4 worse, p = 0.007) and `any@1` at `session` (9 better, 1 worse, p = 0.02). These p-values are not corrected for the number of metrics compared.
+- **Not repeated:** the `bm25` control, `+MQ` and the zero-overlap set below, whose inputs are not in this repository.
+
 ### Zero-Overlap Paraphrase Replay (`n = 48` pairs, retrieval-only, not QA accuracy)
 
 48 zero-word-overlap `(fact, query)` pairs hidden among 247 real user turns from LongMemEval-S instance[7], evaluated with `mode=hybrid_fts5` (no embedder, `granularity=turn/fact`, `candidate_budget=10000`, retrieval-only, not QA accuracy):
@@ -182,3 +205,24 @@ Notes:
 ## 7. End-to-End QA Benchmarks (pending)
 
 `benchmarks/longmemeval_eval.py` and `benchmarks/locomo_eval.py` are end-to-end LLM-judged QA harnesses. Their offline pipeline check (`--dry-run`) and their unit tests (`benchmarks/test_public_eval_harness.py`, 38 tests) pass, but **no end-to-end QA (LLM-judged) run exists yet**. Before any QA accuracy number is published, the answer and judge prompts in both harnesses must be verified against the official evaluation repositories, followed by a small budget-guarded pilot and full run reporting answer model, judge model, prompt hashes, dataset, n, cost, and confidence intervals separately from retrieval tables. See [ROADMAP.md](ROADMAP.md).
+
+---
+
+## 8. Changes after `v7.4.0` (old and new code, same machine)
+
+Medians of 8 runs per version. The versions alternated so that background load hits both, on Windows 11 with CPython 3.12.10. The base is `34ecdf1`. Timings on this machine vary a lot between identical runs, so the table only lists differences seen in at least 7 of 8 pairs.
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| Hybrid recall after a write by another client, 4,800 memories | 237 ms | 61 ms |
+| First hybrid recall in a new runtime, 2,000 memories | 206 ms | 140 ms |
+| Core `recall()` with a full question, 2,000 memories | 10.9 ms | 7.7 ms |
+| `list(limit=100)`, 2,000 memories | 9.0 ms | 4.3 ms |
+| Hybrid recall after a write through the same runtime, 4,800 memories | 16 ms | 53 ms |
+| One write and one hybrid recall on the same runtime, 2,000 memories | 31 ms | 55 ms |
+
+The last two rows got slower on purpose. The runtime used to add its own write to its cache without reading the database, and could then keep returning text that another client had erased. It now checks every row in its pool after a write.
+
+With 30,000 memories, six times the default candidate budget, a query made of very common words also got slower: about 90 to 105 ms, up from 40 to 45 ms. The runtime now ranks matches outside the newest 5,000 too, which it used to leave out without saying so. A query for an old memory found nothing before and finds it now, in about the same time (30 to 55 ms).
+
+Retrieval quality on `retrieval_eval.py` and `consequence_eval.py` is unchanged.

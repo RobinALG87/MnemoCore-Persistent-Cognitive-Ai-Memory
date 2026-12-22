@@ -19,14 +19,15 @@ requiring an LLM or external embedding model:
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import math
 import re
 import threading
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime
 from typing import Any
 
@@ -34,7 +35,7 @@ from mnemocore.agent_memory import MemoryRecord, MemoryScope
 
 from .associative import RelationEdge
 from .contracts import ExactScopeError
-from .eligibility import dedupe_latest_revisions, is_retrievable
+from .eligibility import arrival_key, dedupe_latest_revisions, is_retrievable
 from .fts_index import DEFAULT_STOPWORDS, _tokenize
 from .projection_store import ScopedProjectionStore
 from .retrieval import BinaryHDV
@@ -190,7 +191,26 @@ def _is_at_sentence_boundary(text: str, pos: int) -> bool:
         idx -= 1
     if idx < 0:
         return True
-    return text[idx] in ".!?\n:"
+    if text[idx] in ".!?\n:":
+        return True
+    # The first word of a list item, quote or heading is capitalised like the
+    # first word of a sentence.
+    if text[idx] not in "-*+>#\u2022":
+        return False
+    line_start = text.rfind("\n", 0, idx) + 1
+    return not text[line_start:idx].strip(" \t-*+>#\u2022")
+
+
+def _edge_rank(edge: RelationEdge, arrival: Mapping[str, Any]) -> tuple[Any, ...]:
+    """Strongest link first, and among equals the one that could be made first.
+
+    An incremental update keeps a link unless a stronger one arrives, so a full
+    build that prefers the oldest link agrees with it.
+    """
+    later, earlier = arrival[edge.source_id], arrival[edge.target_id]
+    if later < earlier:
+        later, earlier = earlier, later
+    return (-edge.confidence, edge.relation_type, later, earlier)
 
 
 def _consider_edge(
@@ -224,8 +244,8 @@ def _evaluate_hdv_pair(
         _consider_edge(
             best_candidates,
             RelationEdge(
-                source_id=left_rec.id,
-                target_id=right_rec.id,
+                source_id=min(left_rec.id, right_rec.id),
+                target_id=max(left_rec.id, right_rec.id),
                 relation_type="similar_to",
                 confidence=round(sim, 6),
                 valid_from=valid_from,
@@ -529,12 +549,13 @@ def infer_associative_edges(
     all_edges: list[RelationEdge] = []
 
     for scope_key in sorted(by_scope.keys()):
-        scope_records = sorted(by_scope[scope_key], key=lambda r: r.id)
+        scope_records = sorted(by_scope[scope_key], key=arrival_key)
         n_docs = len(scope_records)
         if n_docs < 2:
             continue
 
         rec_by_id = {rec.id: rec for rec in scope_records}
+        arrival = {rec.id: position for position, rec in enumerate(scope_records)}
         # Deduplicated best candidate per (source_id, target_id, relation_type)
         best_candidates: dict[tuple[str, str, str], RelationEdge] = {}
 
@@ -606,8 +627,8 @@ def infer_associative_edges(
             _consider_edge(
                 best_candidates,
                 RelationEdge(
-                    source_id=left_id,
-                    target_id=right_id,
+                    source_id=min(left_id, right_id),
+                    target_id=max(left_id, right_id),
                     relation_type="co_entity",
                     confidence=confidence,
                     valid_from=valid_from,
@@ -627,7 +648,7 @@ def infer_associative_edges(
         for sid in sorted(by_session.keys()):
             ordered = sorted(
                 by_session[sid],
-                key=lambda r: (r.observed_at, r.created_at, r.id),
+                key=lambda r: (r.observed_at, r.created_at, r.content, r.id),
             )
             for idx in range(len(ordered) - 1):
                 prev_rec = ordered[idx]
@@ -719,11 +740,10 @@ def infer_associative_edges(
                     )
 
         # 4. Enforce max_edges_per_node symmetrically on total incident degree
-        # (both endpoints) in descending confidence order to eliminate ID bias
-        # and prevent unbounded in-degree hubs.
+        # (both endpoints) in descending confidence order to prevent unbounded
+        # in-degree hubs.
         ranked_edges = sorted(
-            best_candidates.values(),
-            key=lambda e: (-e.confidence, e.relation_type, e.source_id, e.target_id),
+            best_candidates.values(), key=lambda e: _edge_rank(e, arrival)
         )
         incident_degree: dict[str, int] = defaultdict(int)
         for edge in ranked_edges:
@@ -777,6 +797,32 @@ class _GraphNode:
     session_id: str | None
     entities: tuple[str, ...]
     hdv: int
+
+    @property
+    def arrival(self) -> tuple[datetime, str, datetime, str]:
+        """:func:`arrival_key`, with the hash standing in for the content."""
+        return (
+            self.observed_at,
+            self.content_sha256,
+            self.created_at,
+            self.memory_id,
+        )
+
+
+class _ArrivalOrder(dict[str, Any]):
+    """Arrival keys by memory id, worked out when they are first needed."""
+
+    def __init__(self, nodes: Mapping[str, _GraphNode]) -> None:
+        super().__init__()
+        self._nodes = nodes
+
+    def __missing__(self, memory_id: str) -> Any:
+        key = self[memory_id] = self._nodes[memory_id].arrival
+        return key
+
+
+def _node_payload(node: _GraphNode) -> dict[str, Any]:
+    return {field.name: getattr(node, field.name) for field in fields(_GraphNode)}
 
 
 class ScopedGraphIndex:
@@ -854,6 +900,11 @@ class ScopedGraphIndex:
         self._edges_cache: tuple[RelationEdge, ...] = ()
         self._persisted_watermark: tuple[int, int, str] | None = None
         self._needs_reconcile: bool = False
+        # Set when a sidecar write failed: the next one then sends everything.
+        self._sidecar_behind: bool = False
+        self._unsaved_removals: set[str] = set()
+        self._historical_edges: tuple[RelationEdge, ...] = ()
+        self._historical_watermark: tuple[int, int, str] | None = None
 
     @property
     def scope(self) -> MemoryScope:
@@ -891,13 +942,15 @@ class ScopedGraphIndex:
                 self._entity_postings[ent].add(mid)
             if node.session_id is not None:
                 self._session_nodes[node.session_id].add(mid)
-        for edge in edges_raw:
-            ekey = (edge.source_id, edge.target_id, edge.relation_type)
-            self._edges_by_key[ekey] = edge
-            self._incident_edges[edge.source_id].add(ekey)
-            self._incident_edges[edge.target_id].add(ekey)
-        # Edges persisted to projection_store are already bounded and ordered.
-        self._edges_cache = tuple(edges_raw)
+        # Edges persisted to projection_store are already bounded and ordered. One
+        # without both its memories cannot be ranked against others, or followed.
+        self._edges_cache = tuple(
+            edge
+            for edge in edges_raw
+            if edge.source_id in self._nodes and edge.target_id in self._nodes
+        )
+        for edge in self._edges_cache:
+            self._insert_edge_unlocked(edge)
         self._persisted_watermark = watermark
 
     def _drop_edge_unlocked(self, ekey: tuple[str, str, str]) -> None:
@@ -937,9 +990,9 @@ class ScopedGraphIndex:
         return existing.session_id
 
     def _sorted_bounded_edges(self) -> tuple[RelationEdge, ...]:
+        arrival = _ArrivalOrder(self._nodes)
         ranked = sorted(
-            self._edges_by_key.values(),
-            key=lambda e: (-e.confidence, e.relation_type, e.source_id, e.target_id),
+            self._edges_by_key.values(), key=lambda e: _edge_rank(e, arrival)
         )
         self._edges_by_key.clear()
         self._incident_edges.clear()
@@ -963,20 +1016,12 @@ class ScopedGraphIndex:
         return tuple(selected)
 
     def _weakest_incident_unlocked(
-        self, node_id: str
+        self, node_id: str, arrival: Mapping[str, Any]
     ) -> tuple[tuple[str, str, str], RelationEdge] | None:
         inc = self._incident_edges.get(node_id)
         if not inc:
             return None
-        weakest_key = max(
-            inc,
-            key=lambda k: (
-                -self._edges_by_key[k].confidence,
-                self._edges_by_key[k].relation_type,
-                self._edges_by_key[k].source_id,
-                self._edges_by_key[k].target_id,
-            ),
-        )
+        weakest_key = max(inc, key=lambda k: _edge_rank(self._edges_by_key[k], arrival))
         return weakest_key, self._edges_by_key[weakest_key]
 
     def _apply_incremental_edge_candidates(
@@ -989,10 +1034,8 @@ class ScopedGraphIndex:
         incident edge if *edge* is strictly stronger so high-confidence links are
         never permanently blocked by earlier low-confidence links.
         """
-        ranked = sorted(
-            candidates,
-            key=lambda e: (-e.confidence, e.relation_type, e.source_id, e.target_id),
-        )
+        arrival = _ArrivalOrder(self._nodes)
+        ranked = sorted(candidates, key=lambda e: _edge_rank(e, arrival))
         added_or_updated: list[RelationEdge] = []
         touched_endpoints: set[str] = set()
         for edge in ranked:
@@ -1011,14 +1054,14 @@ class ScopedGraphIndex:
             can_insert = True
 
             if len(src_edges) >= self._max_edges_per_node:
-                weakest_src = self._weakest_incident_unlocked(edge.source_id)
+                weakest_src = self._weakest_incident_unlocked(edge.source_id, arrival)
                 if weakest_src is None or edge.confidence <= weakest_src[1].confidence:
                     can_insert = False
                 else:
                     evict_keys.append(weakest_src[0])
 
             if can_insert and len(dst_edges) >= self._max_edges_per_node:
-                weakest_dst = self._weakest_incident_unlocked(edge.target_id)
+                weakest_dst = self._weakest_incident_unlocked(edge.target_id, arrival)
                 if weakest_dst is None or edge.confidence <= weakest_dst[1].confidence:
                     can_insert = False
                 elif weakest_dst[0] not in evict_keys:
@@ -1036,17 +1079,91 @@ class ScopedGraphIndex:
             touched_endpoints.update((edge.source_id, edge.target_id))
         return added_or_updated, touched_endpoints
 
+    def _save_unlocked(
+        self,
+        *,
+        upserted_nodes: Sequence[Mapping[str, Any]],
+        removed_node_ids: Sequence[str],
+        edges: Sequence[RelationEdge],
+        watermark: tuple[int, int, str] | None,
+        full_edge_replace: bool,
+        touched_node_ids: Sequence[str] = (),
+    ) -> None:
+        """Write the change to the sidecar, or the whole graph after a failed write."""
+        if self._projection_store is None:
+            return
+        if self._sidecar_behind:
+            upserted_nodes = [_node_payload(node) for node in self._nodes.values()]
+            self._unsaved_removals.update(removed_node_ids)
+            removed_node_ids = sorted(self._unsaved_removals - self._nodes.keys())
+            edges, full_edge_replace = self._edges_cache, True
+        saved = self._projection_store.save_graph_snapshot(
+            upserted_nodes=upserted_nodes,
+            removed_node_ids=removed_node_ids,
+            edges=edges,
+            watermark=watermark,
+            full_edge_replace=full_edge_replace,
+            touched_node_ids=touched_node_ids,
+        )
+        self._sidecar_behind = saved is False
+        if self._sidecar_behind:
+            self._unsaved_removals.update(removed_node_ids)
+        else:
+            self._unsaved_removals.clear()
+
+    def _delete_saved_node_unlocked(self, memory_id: str) -> None:
+        if (
+            self._projection_store is not None
+            and self._projection_store.delete_graph_node(memory_id) is False
+        ):
+            self._sidecar_behind = True
+            self._unsaved_removals.add(memory_id)
+
+    def _forget_derived_edges_unlocked(self) -> None:
+        self._edges_cache = ()
+        self._persisted_watermark = None
+        self._needs_reconcile = True
+        self._historical_edges = ()
+        self._historical_watermark = None
+
+    def historical_edges(
+        self,
+        records: Iterable[MemoryRecord],
+        *,
+        hdv_cache: ScopedHDVCache | None = None,
+        watermark: tuple[int, int, str] | None = None,
+    ) -> tuple[RelationEdge, ...]:
+        """Edges over *records*, which may include superseded memories.
+
+        Works on a copy of the indexed graph, so the active graph and the sidecar
+        stay as they are and only the added records are analysed. The result is
+        kept until *watermark* changes.
+        """
+        with self._lock:
+            if watermark is not None and self._historical_watermark == watermark:
+                return self._historical_edges
+            overlay = copy.copy(self)
+            overlay._projection_store = None
+            overlay._nodes = dict(self._nodes)
+            overlay._edges_by_key = dict(self._edges_by_key)
+            for name in ("_entity_postings", "_session_nodes", "_incident_edges"):
+                buckets = defaultdict(set)
+                for key, members in getattr(self, name).items():
+                    buckets[key] = set(members)
+                setattr(overlay, name, buckets)
+            edges = overlay.sync_records(records, hdv_cache=hdv_cache)
+            self._historical_edges = edges
+            self._historical_watermark = watermark
+            return edges
+
     def invalidate(self, memory_id: str) -> None:
         """Remove *memory_id* and all incident edges from memory and sidecar."""
         if not isinstance(memory_id, str) or not memory_id:
             raise ValueError("memory_id must be a non-empty string")
         with self._lock:
             self._remove_node_unlocked(memory_id)
-            self._edges_cache = ()
-            self._persisted_watermark = None
-            self._needs_reconcile = True
-            if self._projection_store is not None:
-                self._projection_store.delete_graph_node(memory_id)
+            self._forget_derived_edges_unlocked()
+            self._delete_saved_node_unlocked(memory_id)
 
     def prune_missing(self, active_ids: AbstractSet[str]) -> int:
         """Remove any indexed nodes not present in *active_ids*."""
@@ -1056,11 +1173,8 @@ class ScopedGraphIndex:
                 return 0
             for mid in stale_ids:
                 self._remove_node_unlocked(mid)
-                if self._projection_store is not None:
-                    self._projection_store.delete_graph_node(mid)
-            self._edges_cache = ()
-            self._persisted_watermark = None
-            self._needs_reconcile = True
+                self._delete_saved_node_unlocked(mid)
+            self._forget_derived_edges_unlocked()
             return len(stale_ids)
 
     def edges(self) -> tuple[RelationEdge, ...]:
@@ -1115,7 +1229,10 @@ class ScopedGraphIndex:
                 for rec in latest_by_id.values()
                 if is_retrievable(rec, historical=True)
             ]
-            eligible_list.sort(key=lambda r: (-r.updated_at.timestamp(), r.id))
+            if len(eligible_list) > self._max_records:
+                eligible_list.sort(
+                    key=lambda r: (-r.updated_at.timestamp(), arrival_key(r))
+                )
             eligible: dict[str, MemoryRecord] = {
                 rec.id: rec for rec in eligible_list[: self._max_records]
             }
@@ -1147,15 +1264,13 @@ class ScopedGraphIndex:
             if not removed_ids and not dirty_records and not needs_reconcile:
                 if watermark is not None and self._persisted_watermark != watermark:
                     self._persisted_watermark = watermark
-                    if self._projection_store is not None:
-                        self._projection_store.save_graph_snapshot(
-                            upserted_nodes=(),
-                            removed_node_ids=(),
-                            edges=(),
-                            watermark=watermark,
-                            full_edge_replace=False,
-                            touched_node_ids=(),
-                        )
+                    self._save_unlocked(
+                        upserted_nodes=(),
+                        removed_node_ids=(),
+                        edges=(),
+                        watermark=watermark,
+                        full_edge_replace=False,
+                    )
                 return self._edges_cache
 
             touched_sessions: set[str] = set()
@@ -1199,21 +1314,7 @@ class ScopedGraphIndex:
                     self._session_nodes[sid].add(rec.id)
                     touched_sessions.add(sid)
                 dirty_ids.append(rec.id)
-                upserted_payloads.append(
-                    {
-                        "memory_id": node.memory_id,
-                        "updated_at": node.updated_at,
-                        "content_sha256": node.content_sha256,
-                        "status": node.status,
-                        "observed_at": node.observed_at,
-                        "created_at": node.created_at,
-                        "valid_from": node.valid_from,
-                        "valid_to": node.valid_to,
-                        "session_id": node.session_id,
-                        "entities": node.entities,
-                        "hdv": node.hdv,
-                    }
-                )
+                upserted_payloads.append(_node_payload(node))
 
             n_docs = len(self._nodes)
             scope_key = self._scope.scope_key
@@ -1223,6 +1324,7 @@ class ScopedGraphIndex:
                 and (len(dirty_records) + len(removed_ids)) <= 32
                 and n_docs > 64
             )
+            arrival = _ArrivalOrder(self._nodes)
             delta_candidates: dict[tuple[str, str, str], RelationEdge] = {}
             target_edge_map = delta_candidates if is_small_delta else self._edges_by_key
 
@@ -1253,6 +1355,10 @@ class ScopedGraphIndex:
 
                 # 1. Incremental co_entity edges incident to dirty_ids
                 max_coentity_peers = max(32, self._max_edges_per_node * 8)
+                # The scan below stops at a cap, so its order decides which peers
+                # are seen. Set order differs between processes and ids between
+                # databases; arrival order does not.
+                ordered_postings: dict[str, list[str]] = {}
                 for left_id in dirty_ids:
                     left_node = self._nodes[left_id]
                     if not left_node.entities:
@@ -1270,7 +1376,11 @@ class ScopedGraphIndex:
                         df = len(posting)
                         if df < 2 or df > effective_max_df:
                             continue
-                        for right_id in posting:
+                        if ent not in ordered_postings:
+                            ordered_postings[ent] = sorted(
+                                posting, key=arrival.__getitem__
+                            )
+                        for right_id in ordered_postings[ent]:
                             if right_id == left_id:
                                 continue
                             peer_shared[right_id].add(ent)
@@ -1282,8 +1392,8 @@ class ScopedGraphIndex:
                     ranked_peers = sorted(
                         peer_shared.items(),
                         key=lambda item: (
-                            -sum(_ent_idf(e) for e in item[1]),
-                            item[0],
+                            -math.fsum(_ent_idf(e) for e in item[1]),
+                            arrival[item[0]],
                         ),
                     )[:max_coentity_peers]
                     for right_id, shared in ranked_peers:
@@ -1302,7 +1412,7 @@ class ScopedGraphIndex:
                             continue
                         valid_from, valid_to, created_at = bounds
                         right_idf_sum = sum(_ent_idf(e) for e in right_node.entities)
-                        shared_idf = sum(_ent_idf(e) for e in shared)
+                        shared_idf = math.fsum(_ent_idf(e) for e in shared)
                         denom = math.sqrt(max(left_idf_sum * right_idf_sum, 1e-12))
                         overlap = min(1.0, shared_idf / denom)
                         mean_rarity = min(
@@ -1393,7 +1503,8 @@ class ScopedGraphIndex:
                         if not peer_counts:
                             continue
                         top_peers = sorted(
-                            peer_counts.items(), key=lambda item: (-item[1], item[0])
+                            peer_counts.items(),
+                            key=lambda item: (-item[1], arrival[item[0]]),
                         )[:max_hdv_peers]
                         for right_id, _cnt in top_peers:
                             right_node = self._nodes[right_id]
@@ -1457,7 +1568,12 @@ class ScopedGraphIndex:
                     continue
                 ordered = sorted(
                     (self._nodes[mid] for mid in member_ids),
-                    key=lambda n: (n.observed_at, n.created_at, n.memory_id),
+                    key=lambda n: (
+                        n.observed_at,
+                        n.created_at,
+                        n.content_sha256,
+                        n.memory_id,
+                    ),
                 )
                 for idx in range(len(ordered) - 1):
                     prev_n = ordered[idx]
@@ -1525,7 +1641,7 @@ class ScopedGraphIndex:
                         )
                         if ekey in self._edges_by_key:
                             persist_edges_map[ekey] = self._edges_by_key[ekey]
-                    self._projection_store.save_graph_snapshot(
+                    self._save_unlocked(
                         upserted_nodes=upserted_payloads,
                         removed_node_ids=removed_ids,
                         edges=tuple(persist_edges_map.values()),
@@ -1538,14 +1654,13 @@ class ScopedGraphIndex:
             self._edges_cache = self._sorted_bounded_edges()
             self._persisted_watermark = watermark
             self._needs_reconcile = False
-            if self._projection_store is not None:
-                self._projection_store.save_graph_snapshot(
-                    upserted_nodes=upserted_payloads,
-                    removed_node_ids=removed_ids,
-                    edges=self._edges_cache,
-                    watermark=watermark,
-                    full_edge_replace=True,
-                )
+            self._save_unlocked(
+                upserted_nodes=upserted_payloads,
+                removed_node_ids=removed_ids,
+                edges=self._edges_cache,
+                watermark=watermark,
+                full_edge_replace=True,
+            )
             return self._edges_cache
 
 

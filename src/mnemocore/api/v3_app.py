@@ -29,6 +29,7 @@ from mnemocore.agent_memory.errors import (
 from mnemocore.agent_memory.sqlite_store import SQLiteMemoryStore
 from mnemocore.api.routes.v3_memories import router as v3_memories_router
 from mnemocore.api.scope_authorization import ScopeAuthorizer
+from mnemocore.hybrid.fts_index import SEARCH_LANGUAGES
 
 logger = logging.getLogger(__name__)
 
@@ -367,6 +368,7 @@ def create_v3_app(
     scope_authorizer: ScopeAuthorizer | None = None,
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
     rate_limit_per_minute: int | None = None,
+    language: str = "default",
 ) -> FastAPI:
     """Build the standalone MnemoCore HTTP app with zero external infrastructure.
 
@@ -375,7 +377,8 @@ def create_v3_app(
     deliberately unavailable.  The app lifespan initialises/migrates the
     configured SQLite path once at startup; per-request store opens then skip
     re-running migrations for that path while still validating its schema
-    version on every request.
+    version on every request. ``language`` picks the search profile for recall
+    (``"nordic"`` links Swedish and Norwegian word forms).
     """
     raw_path = str(sqlite_path).strip()
     if raw_path == ":memory:" or raw_path.lower().startswith("file::memory:"):
@@ -395,7 +398,11 @@ def create_v3_app(
     ):
         raise ValueError("rate_limit_per_minute must be a positive integer")
 
+    if language not in SEARCH_LANGUAGES:
+        raise ValueError(f"language must be one of {sorted(SEARCH_LANGUAGES)}")
+
     app = FastAPI(title="MnemoCore v3 API", lifespan=_v3_lifespan)
+    app.state.v3_search_language = language
     app.state.v3_sqlite_path = Path(sqlite_path)
     app.state.v3_scope_authorizer = scope_authorizer
     app.state.v3_sqlite_init_cache = SQLiteInitCache()

@@ -406,8 +406,14 @@ class ScopedEmbeddingCache:
         self,
         record: MemoryRecord,
         embedder: SemanticEmbedder,
+        *,
+        dim: int | None = None,
     ) -> tuple[tuple[float, ...], int, int, bool]:
-        """Return ``(unit_vec, binary_int, dim, is_zero_norm)``, computing only on miss."""
+        """Return ``(unit_vec, binary_int, dim, is_zero_norm)``, computing only on miss.
+
+        A stored vector of another length than *dim* is computed again: the same
+        model name can start to return vectors of a new size.
+        """
         if not callable(getattr(embedder, "embed", None)):
             raise TypeError("embedder must implement SemanticEmbedder")
 
@@ -416,7 +422,11 @@ class ScopedEmbeddingCache:
         entry_key = (record.id, key[3])
         with self._lock:
             existing = self._entries.get(entry_key)
-            if existing is not None and existing[0] == key:
+            if (
+                existing is not None
+                and existing[0] == key
+                and dim in (None, existing[3])
+            ):
                 self._entries.move_to_end(entry_key)
                 self._hits += 1
                 return existing[1], existing[2], existing[3], existing[4]
@@ -424,24 +434,22 @@ class ScopedEmbeddingCache:
 
         raw_vec = _validate_vector(embedder.embed(record.content), name="embedding")
         unit_vec, is_zero = l2_normalize_validated(raw_vec, name="embedding")
-        dim = len(unit_vec)
-        if is_zero:
-            bin_int = 0
-        else:
-            bin_int = 0
+        new_dim = len(unit_vec)
+        bin_int = 0
+        if not is_zero:
             for idx, val in enumerate(unit_vec):
                 if val >= 0.0:
                     bin_int |= 1 << idx
 
         with self._lock:
             existing = self._entries.get(entry_key)
-            if existing is not None and existing[0] == key:
+            if existing is not None and existing[0] == key and existing[3] == new_dim:
                 self._entries.move_to_end(entry_key)
                 self._hits += 1
                 return existing[1], existing[2], existing[3], existing[4]
             self._misses += 1
             if self._mutation_epoch == start_epoch:
-                self._entries[entry_key] = (key, unit_vec, bin_int, dim, is_zero)
+                self._entries[entry_key] = (key, unit_vec, bin_int, new_dim, is_zero)
                 self._entries.move_to_end(entry_key)
 
                 while len(self._entries) > self._max_entries:
@@ -455,11 +463,11 @@ class ScopedEmbeddingCache:
                         key=key,
                         unit_vec=unit_vec,
                         binary_int=bin_int,
-                        dim=dim,
+                        dim=new_dim,
                         is_zero_norm=is_zero,
                     )
 
-        return unit_vec, bin_int, dim, is_zero
+        return unit_vec, bin_int, new_dim, is_zero
 
     def get_or_embed(
         self,

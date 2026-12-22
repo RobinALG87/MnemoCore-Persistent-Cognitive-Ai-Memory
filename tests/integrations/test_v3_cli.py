@@ -282,6 +282,7 @@ def test_cli_mcp_subcommand_delegates_to_v3_stdio(tmp_path: Path) -> None:
         "memory_trace_downstream",
         "memory_observe_inputs",
         "memory_remember",
+        "memory_supersede",
         "memory_forget",
         "memory_quarantine",
         "memory_restore",

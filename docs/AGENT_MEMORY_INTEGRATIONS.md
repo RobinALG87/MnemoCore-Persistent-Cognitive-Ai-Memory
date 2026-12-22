@@ -15,7 +15,7 @@ MnemoCore integrates cleanly with coding agents and web services through a **zer
 | `--db <path>` | `mnemocore_v3.db` | Local SQLite database file (rejects directories cleanly). |
 | `--tenant`, `--user`, `--agent` | `local`, `default`, `default` | Fixed server-side `MemoryScope` identity. |
 | `--workspace <id>` | `None` | Project/workspace scope ID (required for `--memory-review assisted`). |
-| `--allow-write` | off | Enables write tools (`memory_remember`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`). |
+| `--allow-write` | off | Enables write tools (`memory_remember`, `memory_supersede`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`, `memory_relation_add`, `memory_relation_invalidate`, `memory_relation_supersede`). |
 | `--allow-export` | off | Enables `memory_export` (portable bundle export). |
 | `--admission off\|content\|strict` | `off` | Pre-write `AdmissionFilter` secret/noise gate (`strict` also deduplicates). |
 | `--model <id>` | `None` | Pins caller model ID for per-model `hidden_for` filtering (falls back to MCP `clientInfo.name`). |
@@ -23,7 +23,8 @@ MnemoCore integrates cleanly with coding agents and web services through a **zer
 | `--review-approved-ids <csv>` | `None` | Out-of-band comma-separated allowlist of memory IDs eligible for assisted review. |
 | `--review-approved-file <path>` | `None` | Out-of-band newline or JSON-array file of approved memory IDs. |
 | `--review-max-notes` / `--review-max-input-tokens` / `--review-max-output-tokens` / `--review-max-per-session` | `30` / `6000` / `1200` / `2` | Server-side assisted review budget ceilings. |
-| `--candidate-budget <int>` | `5000` | Maximum active records scanned per hybrid search. |
+| `--candidate-budget <int>` | `5000` | Newest active records kept ready in memory for ranking. Older records are looked up in the database, so they are still found. |
+| `--language <name>` | `default` | Search profile: `default`, `en`, `nordic`, `sv` or `no`. The last three are the same profile and link Swedish and Norwegian word forms. |
 | `--max-payload-bytes <int>` | `1048576` | Maximum JSON-RPC message body size. |
 
 ### Safety Invariants in MCP

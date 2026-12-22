@@ -92,6 +92,7 @@ jobs:
             tests/test_security_and_core_properties.py \
             benchmarks/test_agent_memory_baseline.py \
             benchmarks/test_public_eval_harness.py \
+            benchmarks/test_longmemeval_retrieval.py \
             benchmarks/test_source_revision_eval.py \
             benchmarks/test_asi06_security_eval.py \
             benchmarks/test_wave2_evals.py \

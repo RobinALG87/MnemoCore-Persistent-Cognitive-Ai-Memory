@@ -33,6 +33,7 @@ from mnemocore._surface import (
     serialize_record,
     serialize_scope,
     serialize_source_revision,
+    supersede_memory,
     validate_identifier_text,
     validate_max_lineage_depth,
     validate_observation_ids,
@@ -54,7 +55,13 @@ from mnemocore.agent_memory.context import (
 from mnemocore.agent_memory.models import SourceRevision
 from mnemocore.agent_memory.portable import restrict_bundle_file_permissions
 from mnemocore.agent_memory.untrusted import strip_invisible
-from mnemocore.hybrid import DreamError, DreamProviderError, SyncHybridMemoryRuntime
+from mnemocore.hybrid import (
+    DecayConfig,
+    DreamError,
+    DreamProviderError,
+    SyncHybridMemoryRuntime,
+)
+from mnemocore.hybrid.fts_index import SEARCH_LANGUAGES
 from mnemocore.mcp import v3_stdio
 from mnemocore.mcp.v3_stdio import DEFAULT_DB_PATH
 
@@ -79,7 +86,7 @@ def _read_bounded_answers_text(answers_arg: str) -> str:
                 f"--answers stdin exceeds maximum size of {_MAX_ONBOARD_ANSWERS_BYTES} bytes"
             )
         try:
-            return raw_bytes.decode("utf-8")
+            return raw_bytes.decode("utf-8-sig")
         except UnicodeDecodeError as error:
             raise ValueError(f"--answers stdin must be valid UTF-8: {error}") from error
     path = Path(answers_arg)
@@ -95,7 +102,7 @@ def _read_bounded_answers_text(answers_arg: str) -> str:
         raise ValueError(
             f"--answers file exceeds maximum size of {_MAX_ONBOARD_ANSWERS_BYTES} bytes"
         )
-    return path.read_text(encoding="utf-8")
+    return path.read_text(encoding="utf-8-sig")
 
 
 def _read_existing_scope_state_readonly(
@@ -208,6 +215,18 @@ def _add_common_options(
     )
 
 
+def _add_language_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--language",
+        default="default",
+        choices=SEARCH_LANGUAGES,
+        help=(
+            "Search profile. 'nordic' (or 'sv'/'no') links Swedish and Norwegian "
+            "word forms (default: default)."
+        ),
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(
         prog="mnemocore-v3",
@@ -248,11 +267,61 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional idempotency key for deduplicating writes.",
     )
 
+    for name, what in (("--valid-from", "starts"), ("--valid-to", "stops")):
+        p_remember.add_argument(
+            name,
+            default=None,
+            help=f"Optional ISO-8601 time at which the statement {what} being true.",
+        )
+
+    p_supersede = subparsers.add_parser(
+        "supersede",
+        help="Replace an active fact with a new value, keeping the old one in history.",
+    )
+    _add_common_options(p_supersede, suppress_defaults=True)
+    p_supersede.add_argument("memory_id", help="ID of the active fact to replace.")
+    p_supersede.add_argument("content", help="The complete new statement.")
+    p_supersede.add_argument(
+        "--effective-at",
+        default=None,
+        help="ISO-8601 time at which the new value took effect (default: now).",
+    )
+    p_supersede.add_argument("--reason", default=None, help="Optional reason.")
+    p_supersede.add_argument(
+        "--confidence",
+        type=float,
+        default=1.0,
+        help="Confidence score in [0.0, 1.0] (default: 1.0).",
+    )
+    p_supersede.add_argument(
+        "--metadata",
+        default=None,
+        help="Optional JSON object string for memory metadata.",
+    )
+    p_supersede.add_argument(
+        "--idempotency-key",
+        default=None,
+        help="Optional idempotency key for deduplicating writes.",
+    )
+
+    p_get = subparsers.add_parser("get", help="Show one memory record by ID.")
+    _add_common_options(p_get, suppress_defaults=True)
+    p_get.add_argument("memory_id", help="Memory record ID.")
+
+    p_forget = subparsers.add_parser(
+        "forget",
+        help="Soft-forget an active memory: hidden from recall, kept in the history.",
+    )
+    _add_common_options(p_forget, suppress_defaults=True)
+    p_forget.add_argument("memory_id", help="Memory record ID to forget.")
+    p_forget.add_argument("--reason", default=None, help="Optional reason.")
+
     p_recall = subparsers.add_parser(
         "recall", help="Search memories using hybrid lexical + HDV retrieval."
     )
     _add_common_options(p_recall, suppress_defaults=True)
     p_recall.add_argument("query", help="Search query text.")
+    _add_language_option(p_recall)
     p_recall.add_argument(
         "--limit", type=int, default=10, help="Maximum hits to return (default: 10)."
     )
@@ -420,6 +489,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Import utility ledger statistics from the bundle (disabled by default).",
     )
     p_import.add_argument(
+        "--allow-secrets",
+        action="store_true",
+        help="Import text that looks like a secret (pair of export --allow-secrets).",
+    )
+    p_import.add_argument(
         "--allow-rescope",
         action="store_true",
         help="Allow importing a bundle whose recorded scope differs from target scope.",
@@ -476,6 +550,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Compile a prompt-cache-stable context from blocks, active records, and optional query.",
     )
     _add_common_options(p_compile, suppress_defaults=True)
+    _add_language_option(p_compile)
     p_compile.add_argument(
         "--query",
         default=None,
@@ -657,7 +732,44 @@ def build_parser() -> argparse.ArgumentParser:
 # Integrity commands must never create a database: on a mistyped or moved path
 # they would otherwise report a freshly created empty file as a valid chain
 # ("Chain valid=True entries=0") and exit 0.
-_EXISTING_DB_REQUIRED_COMMANDS = frozenset({"manifest", "observe-inputs", "verify"})
+# These never create a database: on a mistyped path the answer would be an empty
+# bundle or "not found", which looks like a result.
+_EXISTING_DB_REQUIRED_COMMANDS = frozenset(
+    {
+        "export",
+        "forget",
+        "get",
+        "history",
+        "manifest",
+        "observe-inputs",
+        "supersede",
+        "verify",
+    }
+)
+# These answer from an empty store on first use, and say so on stderr.
+_EMPTY_DB_NOTICE_COMMANDS = frozenset({"compile-context", "dream", "recall", "stats"})
+
+
+def _use_utf8(stream: Any) -> None:
+    """Write UTF-8 to pipes and files, as documented.
+
+    Windows picks the ANSI code page for a redirected stream, which cannot encode
+    an emoji or an arrow. A user's own PYTHONIOENCODING is respected.
+    """
+    if os.environ.get("PYTHONIOENCODING"):
+        return
+    reconfigure = getattr(stream, "reconfigure", None)
+    if callable(reconfigure):
+        reconfigure(encoding="utf-8", errors=stream.errors)
+
+
+def _parse_metadata_option(raw: str | None) -> dict[str, Any] | None:
+    if raw is None:
+        return None
+    parsed = json.loads(raw)
+    if not isinstance(parsed, dict):
+        raise ValueError("--metadata must be a JSON object")
+    return parsed
 
 
 def _resolve_common(args: argparse.Namespace) -> tuple[str, MemoryScope, bool]:
@@ -805,6 +917,10 @@ def main(
     mcp_stdin: BinaryIO | None = None,
     mcp_stdout: BinaryIO | None = None,
 ) -> int:
+    if stdout is None:
+        _use_utf8(sys.stdout)
+    if stderr is None:
+        _use_utf8(sys.stderr)
     out = stdout if stdout is not None else sys.stdout
     err = stderr if stderr is not None else sys.stderr
 
@@ -817,6 +933,9 @@ def main(
 
     try:
         db_path, scope, as_json = _resolve_common(args)
+        if args.command in _EMPTY_DB_NOTICE_COMMANDS and not Path(db_path).exists():
+            err.write(f"Note: no database at {db_path}; starting an empty one.\n")
+            err.flush()
 
         if args.command == "mcp":
             mcp_argv = [
@@ -831,13 +950,7 @@ def main(
             return int(v3_stdio.main(mcp_argv, stdin=mcp_stdin, stdout=mcp_stdout))
 
         if args.command == "remember":
-            metadata = None
-            if args.metadata is not None:
-                parsed_meta = json.loads(args.metadata)
-                if not isinstance(parsed_meta, dict):
-                    raise ValueError("--metadata must be a JSON object")
-                metadata = parsed_meta
-
+            metadata = _parse_metadata_option(args.metadata)
             with SyncAgentMemory.open(db_path, scope=scope) as memory:
                 record = memory.remember(
                     args.content,
@@ -845,6 +958,8 @@ def main(
                     metadata=metadata,
                     confidence=args.confidence,
                     idempotency_key=args.idempotency_key,
+                    valid_from=args.valid_from,
+                    valid_to=args.valid_to,
                 )
             payload = serialize_record(record)
             _emit(
@@ -858,13 +973,73 @@ def main(
             )
             return 0
 
+        if args.command == "supersede":
+            metadata = _parse_metadata_option(args.metadata)
+            with SyncAgentMemory.open(db_path, scope=scope) as memory:
+                record = run_sync(
+                    memory,
+                    lambda client: supersede_memory(
+                        client,
+                        args.memory_id,
+                        args.content,
+                        effective_at=args.effective_at,
+                        reason=args.reason,
+                        metadata=metadata,
+                        confidence=args.confidence,
+                        idempotency_key=args.idempotency_key,
+                    ),
+                )
+            _emit(
+                out,
+                {**serialize_record(record), "superseded_id": args.memory_id},
+                as_json=as_json,
+                text_lines=[
+                    f"Superseded {args.memory_id} -> {record.id}: "
+                    + _marked_content(record.content)
+                ],
+            )
+            return 0
+
+        if args.command == "get":
+            with SyncAgentMemory.open(db_path, scope=scope) as memory:
+                record = memory.get(args.memory_id)
+                revision = fetch_source_revisions_sync(memory, [record.id]).get(
+                    record.id
+                )
+            _emit(
+                out,
+                serialize_record(record, source_revision=revision),
+                as_json=as_json,
+                text_lines=[
+                    f"{record.id} [{record.kind.value}] (status={record.status.value}): "
+                    + _marked_content(record.content, revision)
+                ],
+            )
+            return 0
+
+        if args.command == "forget":
+            with SyncAgentMemory.open(db_path, scope=scope) as memory:
+                record = memory.forget(args.memory_id, reason=args.reason)
+            _emit(
+                out,
+                serialize_record(record),
+                as_json=as_json,
+                text_lines=[f"Forgot {record.id} (status={record.status.value})"],
+            )
+            return 0
+
         if args.command == "recall":
             if not 1 <= args.limit <= _MAX_LIMIT:
                 raise ValueError(f"--limit must be between 1 and {_MAX_LIMIT}")
             max_depth = validate_max_lineage_depth(args.max_depth, "--max-depth")
             with (
                 SyncAgentMemory.open(db_path, scope=scope) as memory,
-                SyncHybridMemoryRuntime(memory, scope=scope) as runtime,
+                SyncHybridMemoryRuntime(
+                    memory,
+                    scope=scope,
+                    decay=DecayConfig.kind_aware(),
+                    language=args.language,
+                ) as runtime,
             ):
                 kind_filter = MemoryKind(args.kind) if args.kind is not None else None
                 hits = runtime.recall(
@@ -1331,12 +1506,13 @@ def main(
                 raise ValueError(
                     f"Bundle file exceeds maximum size of {_MAX_IMPORT_BUNDLE_BYTES} bytes"
                 )
-            raw_bundle = json.loads(bundle_path.read_text(encoding="utf-8"))
+            raw_bundle = json.loads(bundle_path.read_text(encoding="utf-8-sig"))
             with SyncAgentMemory.open(db_path, scope=scope) as memory:
                 report = memory.import_bundle(
                     raw_bundle,
                     trust_ledger=bool(args.trust_ledger),
                     allow_rescope=bool(args.allow_rescope),
+                    allow_secrets=bool(args.allow_secrets),
                     signing_key=signing_key,
                 )
             payload = asdict(report)
@@ -1435,6 +1611,7 @@ def main(
                         limit=args.limit,
                         model_id=model_id,
                         max_depth=max_depth,
+                        language=args.language,
                     ),
                 )
             _emit(

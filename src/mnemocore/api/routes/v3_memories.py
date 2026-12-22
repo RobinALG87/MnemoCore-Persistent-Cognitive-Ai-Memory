@@ -11,7 +11,11 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
-from mnemocore._surface import serialize_record, validate_identifier_text
+from mnemocore._surface import (
+    serialize_record,
+    supersede_memory,
+    validate_identifier_text,
+)
 from mnemocore.agent_memory import (
     AgentMemory,
     MemoryKind,
@@ -30,7 +34,7 @@ from mnemocore.agent_memory.models import (
 from mnemocore.agent_memory.schema import SCHEMA_VERSION
 from mnemocore.agent_memory.sqlite_store import SQLiteMemoryStore
 from mnemocore.api.scope_authorization import ScopeAuthorizer
-from mnemocore.hybrid import HybridMemoryRuntime, RuntimeFactory
+from mnemocore.hybrid import DecayConfig, HybridMemoryRuntime, RuntimeFactory
 
 router = APIRouter(prefix="/v3/memories", tags=["v3 memories"])
 
@@ -102,6 +106,21 @@ class V3RememberRequest(V3ScopeRequest):
         return validate_bounded_metadata(metadata)
 
 
+class V3SupersedeRequest(V3RememberRequest):
+    """A replacement for one active fact; ``kind`` is always ``fact``."""
+
+    kind: MemoryKind = MemoryKind.FACT
+    effective_at: str | None = Field(default=None, min_length=1, max_length=64)
+    reason: str | None = Field(default=None, min_length=1, max_length=1000)
+
+    @field_validator("kind")
+    @classmethod
+    def validate_kind_is_fact(cls, value: MemoryKind) -> MemoryKind:
+        if value is not MemoryKind.FACT:
+            raise ValueError("only facts can be superseded")
+        return value
+
+
 class V3RecallRequest(V3ScopeRequest):
     query: str = Field(min_length=1, max_length=MAX_CONTENT_LENGTH)
     limit: int = Field(default=10, ge=1, le=100)
@@ -130,6 +149,27 @@ def _sqlite_path(request: Request) -> Path:
     if configured is None:
         raise RuntimeError("v3 SQLite path is not configured")
     return Path(configured)
+
+
+def _reject_unknown_query(request: Request, model: type[BaseModel]) -> None:
+    """Refuse misspelled scope parameters instead of using a wider scope.
+
+    FastAPI fills a ``Depends()`` model field by field, so ``extra="forbid"``
+    never sees a query parameter such as ``projct_id``.
+    """
+    unknown = sorted(set(request.query_params) - set(model.model_fields))
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=[
+                {
+                    "loc": ["query", name[:64]],
+                    "msg": "Extra inputs are not permitted",
+                    "type": "extra_forbidden",
+                }
+                for name in unknown[:10]
+            ],
+        )
 
 
 async def _authorize(request: Request, scope: MemoryScope) -> None:
@@ -180,6 +220,7 @@ async def _open(request: Request, scope: MemoryScope):
     """
     path = _sqlite_path(request)
     cache = getattr(request.app.state, "v3_sqlite_init_cache", None)
+    language = getattr(request.app.state, "v3_search_language", "default")
     resolved = path.expanduser().resolve()
     if cache is not None and cache.is_ready(resolved) and resolved.exists():
         try:
@@ -190,10 +231,17 @@ async def _open(request: Request, scope: MemoryScope):
                 evict(resolved)
             raise
         store = SQLiteMemoryStore(resolved)
-        runtime = HybridMemoryRuntime(AgentMemory(store, scope), scope=scope)
+        runtime = HybridMemoryRuntime(
+            AgentMemory(store, scope),
+            scope=scope,
+            decay=DecayConfig.kind_aware(),
+            language=language,
+        )
         return runtime, runtime
     factory = RuntimeFactory(path)
-    runtime = await factory.open(scope=scope)
+    runtime = await factory.open(
+        scope=scope, decay=DecayConfig.kind_aware(), language=language
+    )
     if cache is not None:
         cache.mark_ready(resolved)
     return factory, runtime
@@ -239,9 +287,37 @@ async def recall(request: Request, body: V3RecallRequest):
         await factory.close()
 
 
+@router.post("/{memory_id}/supersede", status_code=status.HTTP_201_CREATED)
+async def supersede(memory_id: str, request: Request, body: V3SupersedeRequest):
+    _validate_memory_id(memory_id)
+    scope = body.scope()
+    await _authorize(request, scope)
+    factory, runtime = await _open(request, scope)
+    try:
+        record = await supersede_memory(
+            runtime._memory,  # noqa: SLF001 - request-owned runtime
+            memory_id,
+            body.content,
+            effective_at=body.effective_at,
+            reason=body.reason,
+            metadata=body.metadata,
+            confidence=body.confidence,
+        )
+        return {
+            "scope_key": scope.scope_key,
+            "superseded_id": memory_id,
+            "memory": serialize_record(record),
+        }
+    except MemoryNotFoundError as error:
+        raise HTTPException(status_code=404, detail="memory not found") from error
+    finally:
+        await factory.close()
+
+
 @router.get("/{memory_id}")
 async def get(memory_id: str, request: Request, scope: V3ScopeRequest = Depends()):
     _validate_memory_id(memory_id)
+    _reject_unknown_query(request, V3ScopeRequest)
     exact_scope = scope.scope()
     await _authorize(request, exact_scope)
     factory, runtime = await _open(request, exact_scope)
@@ -257,6 +333,7 @@ async def get(memory_id: str, request: Request, scope: V3ScopeRequest = Depends(
 @router.delete("/{memory_id}")
 async def forget(memory_id: str, request: Request, scope: V3ForgetRequest = Depends()):
     _validate_memory_id(memory_id)
+    _reject_unknown_query(request, V3ForgetRequest)
     exact_scope = scope.scope()
     await _authorize(request, exact_scope)
     factory, runtime = await _open(request, exact_scope)

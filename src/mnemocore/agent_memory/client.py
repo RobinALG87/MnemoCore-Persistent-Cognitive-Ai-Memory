@@ -892,10 +892,13 @@ class AgentMemory:
         admission_filter: AdmissionFilter | None = None,
         trust_ledger: bool = False,
         allow_rescope: bool = False,
+        allow_secrets: bool = False,
         signing_key: bytes | str | None = None,
         overwrite_blocks: bool = False,
     ) -> ImportReport:
         self._ensure_open()
+        # Passed only when used, so a store written before it existed still works.
+        extra: dict[str, Any] = {"allow_secrets": True} if allow_secrets else {}
         return await self._store.import_bundle(
             self._scope,
             bundle,
@@ -904,6 +907,7 @@ class AgentMemory:
             allow_rescope=allow_rescope,
             signing_key=signing_key,
             overwrite_blocks=overwrite_blocks,
+            **extra,
         )
 
     async def record_outcome(
@@ -1494,6 +1498,7 @@ class SyncAgentMemory:
         admission_filter: AdmissionFilter | None = None,
         trust_ledger: bool = False,
         allow_rescope: bool = False,
+        allow_secrets: bool = False,
         signing_key: bytes | str | None = None,
         overwrite_blocks: bool = False,
     ) -> ImportReport:
@@ -1503,6 +1508,7 @@ class SyncAgentMemory:
                 admission_filter=admission_filter,
                 trust_ledger=trust_ledger,
                 allow_rescope=allow_rescope,
+                allow_secrets=allow_secrets,
                 signing_key=signing_key,
                 overwrite_blocks=overwrite_blocks,
             )

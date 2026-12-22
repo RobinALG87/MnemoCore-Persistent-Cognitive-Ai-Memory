@@ -12,7 +12,6 @@ import sqlite3
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from datetime import timedelta
 from pathlib import Path
 from typing import Any, Optional
 from uuid import uuid4
@@ -48,6 +47,7 @@ from .sqlite_codecs import _row_to_record, _timestamp_to_storage
 from .sqlite_writes import (
     _canonical_json,
     _connection_scope,
+    _next_event_time,
     _remember_on_conn,
 )
 from .tx import write_tx
@@ -89,9 +89,7 @@ def _quarantine(
                         f"{record.status.value!r}"
                     )
 
-                now = utc_now()
-                if now <= record.updated_at:
-                    now = record.updated_at + timedelta(microseconds=1)
+                now = _next_event_time(connection, scope, record, utc_now())
                 timestamp = _timestamp_to_storage(now)
                 event = MemoryEvent(
                     id=uuid4().hex,
@@ -149,7 +147,7 @@ def _quarantine(
                     """
                     UPDATE memory_lifecycle
                     SET known_to = ?
-                    WHERE memory_id = ? AND scope_key = ? AND status = ?
+                    WHERE memory_id = ? AND +scope_key = ? AND +status = ?
                       AND known_to IS NULL
                     """,
                     (
@@ -282,9 +280,7 @@ def _restore(
                         f"{record.status.value!r}"
                     )
 
-                now = utc_now()
-                if now <= record.updated_at:
-                    now = record.updated_at + timedelta(microseconds=1)
+                now = _next_event_time(connection, scope, record, utc_now())
                 timestamp = _timestamp_to_storage(now)
                 event = MemoryEvent(
                     id=uuid4().hex,
@@ -342,7 +338,7 @@ def _restore(
                     """
                     UPDATE memory_lifecycle
                     SET known_to = ?
-                    WHERE memory_id = ? AND scope_key = ? AND status = ?
+                    WHERE memory_id = ? AND +scope_key = ? AND +status = ?
                       AND known_to IS NULL
                     """,
                     (

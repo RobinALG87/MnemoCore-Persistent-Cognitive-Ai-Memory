@@ -26,6 +26,7 @@ from ._util import format_utc_micro
 from .errors import MemoryConflictError, MemoryNotFoundError, ValidationError
 from .hashchain import append_journal_entry
 from .models import MAX_IDENTIFIER_LENGTH, MEMORY_ID_PATTERN, MemoryScope, utc_now
+from .provenance import _sanitize_quarantine_reason
 from .sqlite_codecs import _timestamp_from_input, _timestamp_from_storage
 from .tx import write_tx
 
@@ -319,11 +320,14 @@ def invalidate_relation_sync(
     reason: str | None = None,
     hmac_key: bytes | None = None,
 ) -> MemoryRelation:
-    """Close a relation at half-open boundary ``valid_to = effective_at``."""
+    """Close a relation at half-open boundary ``valid_to = effective_at``.
+
+    *reason* is stored in the relation's event, not in the audit journal, which
+    must stay free of text that physical erasure could not remove.
+    """
     rid = _validate_id(relation_id, "relation_id")
     eff_iso = _normalize_required_ts(effective_at, "effective_at")
-    if reason is not None and not isinstance(reason, str):
-        raise ValidationError("reason must be a string or None")
+    clean_reason = _sanitize_quarantine_reason(reason)
 
     now_iso = format_utc_micro(utc_now())
     conn = connect_fn(path)
@@ -362,7 +366,11 @@ def invalidate_relation_sync(
                 scope,
                 row_source_id,
                 "relation_invalidated",
-                {"relation_id": rid, "valid_to": eff_iso},
+                {
+                    "relation_id": rid,
+                    "valid_to": eff_iso,
+                    **({} if clean_reason is None else {"reason": clean_reason}),
+                },
                 now_iso,
             )
             conn.execute(
@@ -403,7 +411,10 @@ def supersede_relation_sync(
     confidence: float = 1.0,
     hmac_key: bytes | None = None,
 ) -> tuple[MemoryRelation, MemoryRelation]:
-    """Atomically close *relation_id* at ``effective_at`` and open its replacement."""
+    """Atomically close *relation_id* at ``effective_at`` and open its replacement.
+
+    The replacement ends when the old relation would have ended.
+    """
     rid = _validate_id(relation_id, "relation_id")
     new_dst = _validate_id(new_target_id, "new_target_id")
     eff_iso = _normalize_required_ts(effective_at, "effective_at")
@@ -462,6 +473,7 @@ def supersede_relation_sync(
                     "new_target_id": new_dst,
                     "relation_type": next_type,
                     "effective_at": eff_iso,
+                    **({} if old_vt is None else {"valid_to": old_vt}),
                 },
                 now_iso,
             )
@@ -474,7 +486,7 @@ def supersede_relation_sync(
                 INSERT INTO memory_relations (
                     id, scope_key, source_id, target_id, relation_type,
                     valid_from, valid_to, confidence, event_id, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     new_rel_id,
@@ -483,6 +495,7 @@ def supersede_relation_sync(
                     new_dst,
                     next_type,
                     eff_iso,
+                    old_vt,
                     conf,
                     event_id,
                     now_iso,

@@ -367,6 +367,69 @@ def evaluate_packed_utility(
     return relevance_sum + cov_w * coverage_sum
 
 
+def _greedy_select(
+    candidates: Sequence[_Candidate],
+    *,
+    seed: _Candidate | None,
+    token_budget: int,
+    alpha: float,
+    redundancy_threshold: float,
+    coverage_weight: float,
+    term_weights: Mapping[str, float] | None,
+) -> tuple[list[_Candidate], int, int, int]:
+    """Cost-scaled greedy submodular selection, optionally starting from *seed*.
+
+    Returns ``(selected, used_tokens, skipped_redundant, skipped_over_budget)``.
+    """
+    remaining = list(candidates)
+    selected: list[_Candidate] = []
+    token_counts: dict[str, int] = {}
+    used_tokens = 0
+    skipped_redundant = 0
+    skipped_over_budget = 0
+
+    def rank(cand: _Candidate) -> tuple[float, float, str]:
+        gain = _marginal_gain(
+            cand,
+            token_counts,
+            coverage_weight=coverage_weight,
+            term_weights=term_weights,
+        )
+        scaled = gain / (cand.cost**alpha) if alpha > 0.0 else gain
+        # Maximize scaled gain, break ties by relevance score then item_id.
+        return (-scaled, -cand.item.score, cand.item.item_id)
+
+    while remaining:
+        last_selected = selected[-1] if selected else None
+        feasible: list[_Candidate] = []
+        for cand in remaining:
+            if used_tokens + cand.cost > token_budget:
+                skipped_over_budget += 1
+                continue
+            if last_selected is not None and _is_redundant_pair(
+                cand, last_selected, redundancy_threshold
+            ):
+                skipped_redundant += 1
+                continue
+            feasible.append(cand)
+
+        if not feasible:
+            break
+
+        if seed is not None and not selected:
+            chosen = seed
+        else:
+            chosen = min(feasible, key=rank)
+        selected.append(chosen)
+        used_tokens += chosen.cost
+        for token in chosen.tokens:
+            token_counts[token] = token_counts.get(token, 0) + 1
+
+        remaining = [c for c in feasible if c is not chosen]
+
+    return selected, used_tokens, skipped_redundant, skipped_over_budget
+
+
 def pack_context(
     hits: Sequence[HybridRecallResult | PackableItem],
     *,
@@ -376,6 +439,7 @@ def pack_context(
     coverage_weight: float = 0.35,
     term_weights: Mapping[str, float] | None = None,
     token_estimator: Callable[[str], int] = estimate_tokens,
+    keep_top_hit: bool = False,
 ) -> PackedContext:
     """Pack retrieved memory hits into *token_budget* via greedy submodular optimization.
 
@@ -399,6 +463,10 @@ def pack_context(
         default to ``1.0``.
     token_estimator:
         Callable mapping text to positive integer token count.
+    keep_top_hit:
+        Always include the highest-scoring hit that fits the budget. Cheaper,
+        broader items can otherwise crowd it out. The selection is then rebuilt
+        around that hit, which gives up the greedy approximation guarantee.
     """
     if (
         not isinstance(token_budget, int)
@@ -478,75 +546,52 @@ def pack_context(
             best_singleton_obj = obj
 
     # Cost-scaled greedy submodular loop.
-    remaining = list(candidates)
-    selected: list[_Candidate] = []
-    token_counts: dict[str, int] = {}
-    used_tokens = 0
-    skipped_redundant = 0
-    skipped_over_budget = 0
-
-    while remaining:
-        best_idx = -1
-        best_key: tuple[float, float, str] | None = None
-        last_selected = selected[-1] if selected else None
-
-        feasible: list[_Candidate] = []
-        for cand in remaining:
-            if used_tokens + cand.cost > token_budget:
-                skipped_over_budget += 1
-                continue
-            if last_selected is not None and _is_redundant_pair(
-                cand, last_selected, redundancy_threshold
-            ):
-                skipped_redundant += 1
-                continue
-            feasible.append(cand)
-
-        if not feasible:
-            break
-
-        for idx, cand in enumerate(feasible):
-            gain = _marginal_gain(
-                cand,
-                token_counts,
-                coverage_weight=cov_w,
-                term_weights=validated_weights,
-            )
-            scaled = gain / (cand.cost**alpha) if alpha > 0.0 else gain
-            # Maximize scaled gain, break ties by relevance score then item_id.
-            key = (-scaled, -cand.item.score, cand.item.item_id)
-            if best_key is None or key < best_key:
-                best_key = key
-                best_idx = idx
-
-        chosen = feasible[best_idx]
-        selected.append(chosen)
-        used_tokens += chosen.cost
-        for token in chosen.tokens:
-            token_counts[token] = token_counts.get(token, 0) + 1
-
-        remaining = [c for i, c in enumerate(feasible) if i != best_idx]
-
+    selected, used_tokens, skipped_redundant, skipped_over_budget = _greedy_select(
+        candidates,
+        seed=None,
+        token_budget=token_budget,
+        alpha=alpha,
+        redundancy_threshold=redundancy_threshold,
+        coverage_weight=cov_w,
+        term_weights=validated_weights,
+    )
     greedy_obj = _evaluate_subset(
         selected, coverage_weight=cov_w, term_weights=validated_weights
     )
     if best_singleton is not None and best_singleton_obj > greedy_obj:
-        final_subset = [best_singleton]
-        final_tokens = best_singleton.cost
-        final_obj = best_singleton_obj
-    else:
-        final_subset = selected
-        final_tokens = used_tokens
-        final_obj = greedy_obj
+        selected = [best_singleton]
+        used_tokens = best_singleton.cost
+        greedy_obj = best_singleton_obj
+
+    top_hit = min(
+        fitting_singletons,
+        key=lambda c: (-c.item.score, c.cost, c.item.item_id),
+        default=None,
+    )
+    if (
+        keep_top_hit
+        and top_hit is not None
+        and all(c.item.score < top_hit.item.score for c in selected)
+    ):
+        selected, used_tokens, skipped_redundant, skipped_over_budget = _greedy_select(
+            candidates,
+            seed=top_hit,
+            token_budget=token_budget,
+            alpha=alpha,
+            redundancy_threshold=redundancy_threshold,
+            coverage_weight=cov_w,
+            term_weights=validated_weights,
+        )
+        greedy_obj = _evaluate_subset(
+            selected, coverage_weight=cov_w, term_weights=validated_weights
+        )
 
     return PackedContext(
-        items=tuple(c.item for c in final_subset),
-        results=tuple(
-            c.recall_result for c in final_subset if c.recall_result is not None
-        ),
-        total_tokens=final_tokens,
+        items=tuple(c.item for c in selected),
+        results=tuple(c.recall_result for c in selected if c.recall_result is not None),
+        total_tokens=used_tokens,
         token_budget=token_budget,
         skipped_redundant=skipped_redundant,
         skipped_over_budget=skipped_over_budget,
-        objective_score=round(final_obj, 6),
+        objective_score=round(greedy_obj, 6),
     )

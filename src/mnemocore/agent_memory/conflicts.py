@@ -202,6 +202,26 @@ _SLOT_BOILERPLATE_TOKENS: frozenset[str] = frozenset(
         "works",
     }
 )
+# The same setting may differ per environment without any contradiction.
+_ENVIRONMENT_TOKENS: dict[str, str] = {
+    "prod": "production",
+    "production": "production",
+    "produktion": "production",
+    "live": "production",
+    "stage": "staging",
+    "staging": "staging",
+    "dev": "development",
+    "development": "development",
+    "local": "local",
+    "localhost": "local",
+    "test": "test",
+    "testing": "test",
+    "qa": "test",
+    "uat": "uat",
+    "sandbox": "sandbox",
+    "preview": "preview",
+    "canary": "canary",
+}
 _NON_SUBJECT_LEADING_WORDS: frozenset[str] = (
     _STOPWORDS
     | _POLARITY_STRIP
@@ -247,8 +267,8 @@ _NON_SUBJECT_LEADING_WORDS: frozenset[str] = (
 )
 
 _TRANSITION_FROM_TO_RE = re.compile(
-    r"\b(?:migrated|moved|switched|changed|upgraded|downgraded|transitioned|updated)\s+"
-    r"from\s+(?P<old>[A-Za-z0-9_.:/-]{1,80})\s+to\s+(?P<new>[A-Za-z0-9_.:/-]{1,80})\b",
+    r"\b(?:migrated|moved|promoted|switched|changed|upgraded|downgraded|transitioned|updated)\s+"
+    r"from\s+(?:the\s+)?(?P<old>[A-Za-z0-9_.:/-]{1,80})\s+to\s+(?:the\s+)?(?P<new>[A-Za-z0-9_.:/-]{1,80})\b",
     re.IGNORECASE,
 )
 _TRANSITION_REPLACED_RE = re.compile(
@@ -396,6 +416,12 @@ def _tokens(text: str) -> tuple[str, ...]:
     )
 
 
+def _environments(tokens: frozenset[str]) -> frozenset[str]:
+    return frozenset(
+        _ENVIRONMENT_TOKENS[token] for token in tokens if token in _ENVIRONMENT_TOKENS
+    )
+
+
 def _extract_subject_entities(text: str) -> frozenset[str]:
     found: set[str] = set()
     for m in _ENTITY_LIKE_RE.finditer(text):
@@ -479,14 +505,16 @@ def _score_pair(
         (new_tokens & cand_tokens) - _POLARITY_STRIP - _SLOT_BOILERPLATE_TOKENS
     )
 
+    cand_environments = _environments(cand_tokens)
+    same_environments = _environments(new_tokens) == cand_environments
+
     has_subject_overlap = bool(shared_entities) or len(shared_non_entity) >= 2
     if not has_subject_overlap:
         return None
 
     # 1. Explicit transition / replacement phrasing
     for pat in (_TRANSITION_FROM_TO_RE, _TRANSITION_REPLACED_RE):
-        m = pat.search(new_content)
-        if m is not None:
+        for m in pat.finditer(new_content):
             old_val = m.group("old").strip(".,;:!?").casefold()
             new_val = m.group("new").strip(".,;:!?").casefold()
             if (
@@ -495,7 +523,15 @@ def _score_pair(
                 and _contains_exact_term(cand_norm, old_val)
                 and not _contains_exact_term(cand_norm, new_val)
             ):
-                trans_excluded = {old_val, new_val}
+                # "moved from staging to production" names the new environment too.
+                # What it replaces is about the environments that were there before.
+                new_val_tokens = frozenset(_tokens(new_val))
+                if (
+                    not same_environments
+                    and _environments(new_tokens - new_val_tokens) != cand_environments
+                ):
+                    continue
+                trans_excluded = {old_val, new_val} | new_val_tokens
                 trans_new_entities = new_entities - trans_excluded
                 trans_cand_entities = cand_entities - trans_excluded
                 trans_shared_entities = tuple(
@@ -517,6 +553,9 @@ def _score_pair(
                     shared_entities=trans_shared_entities,
                     target_kind=candidate.kind,
                 )
+
+    if not same_environments:
+        return None
 
     # 2. Singular attribute slot conflict
     cand_slots = _extract_slots(candidate.content)

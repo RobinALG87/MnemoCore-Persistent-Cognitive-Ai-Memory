@@ -366,7 +366,7 @@ def test_windows_lock_retries_transient_edeadlk_and_fails_on_exhaustion(
             raise OSError(errno.EDEADLK, "Resource deadlock avoided")
 
     fake_msvcrt = types.SimpleNamespace(
-        LK_LOCK=1,
+        LK_NBLCK=1,
         LK_UNLCK=2,
         locking=fake_locking_transient,
     )

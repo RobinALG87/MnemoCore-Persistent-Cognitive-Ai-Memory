@@ -27,22 +27,25 @@ python -m mnemocore.cli.v3_cli --help
 <!-- BEGIN GENERATED: cli-commands -->
 | Command | Arguments and options | Description |
 | --- | --- | --- |
-| `mnemocore-v3 remember` | `<content>` `--kind` `--confidence` `--metadata` `--idempotency-key` | Persist a new memory. |
-| `mnemocore-v3 recall` | `<query>` `--limit` `--kind` `--max-depth` | Search memories using hybrid lexical + HDV retrieval. |
+| `mnemocore-v3 remember` | `<content>` `--kind` `--confidence` `--metadata` `--idempotency-key` `--valid-from` `--valid-to` | Persist a new memory. |
+| `mnemocore-v3 supersede` | `<memory_id>` `<content>` `--effective-at` `--reason` `--confidence` `--metadata` `--idempotency-key` | Replace an active fact with a new value, keeping the old one in history. |
+| `mnemocore-v3 get` | `<memory_id>` | Show one memory record by ID. |
+| `mnemocore-v3 forget` | `<memory_id>` `--reason` | Soft-forget an active memory: hidden from recall, kept in the history. |
+| `mnemocore-v3 recall` | `<query>` `--language` `--limit` `--kind` `--max-depth` | Search memories using hybrid lexical + HDV retrieval. |
 | `mnemocore-v3 history` | `<memory_id>` | Show audit/event history for a memory ID. |
 | `mnemocore-v3 stats` | - | Show memory counts by status and kind for the bound scope. |
-| `mnemocore-v3 mcp` | `--allow-write` `--allow-export` `--model` `--admission` `--memory-review` `--review-approved-ids` `--review-approved-file` `--review-max-notes` `--review-max-input-tokens` `--review-max-output-tokens` `--review-max-per-session` `--candidate-budget` `--max-payload-bytes` | Run the zero-daemon v3 stdio MCP server. |
+| `mnemocore-v3 mcp` | `--allow-write` `--allow-export` `--model` `--admission` `--memory-review` `--review-approved-ids` `--review-approved-file` `--review-max-notes` `--review-max-input-tokens` `--review-max-output-tokens` `--review-max-per-session` `--candidate-budget` `--language` `--max-payload-bytes` | Run the zero-daemon v3 stdio MCP server. |
 | `mnemocore-v3 verify` | - | Verify the SHA-256 hash-chained audit journal for the scope. |
 | `mnemocore-v3 manifest` | - | Emit the content-free self-hashing store manifest. |
 | `mnemocore-v3 dream` | `--similarity` `--batch-size` `--max-clusters` `--max-usd` `--model` `--include-superseded` | Plan a bounded, offline memory-dreaming pass (no model calls). |
 | `mnemocore-v3 onboard` | `--answers` `--apply` | Plan or apply guided scope onboarding (dry-run by default). |
 | `mnemocore-v3 export` | `--format` `--output` `--no-blocks` `--no-utility` `--allow-secrets` `--signing-key-env` | Export a portable hash-verified memory bundle or JSONL memory records. |
-| `mnemocore-v3 import` | `<bundle_path>` `--trust-ledger` `--allow-rescope` `--signing-key-env` | Verify and import a portable memory bundle into the scope. |
+| `mnemocore-v3 import` | `<bundle_path>` `--trust-ledger` `--allow-secrets` `--allow-rescope` `--signing-key-env` | Verify and import a portable memory bundle into the scope. |
 | `mnemocore-v3 blocks` | - | Manage pinned core memory blocks in the bound scope. |
 | `mnemocore-v3 blocks list` | - | List pinned memory blocks. |
 | `mnemocore-v3 blocks set` | `<label>` `<value>` `--description` `--char-limit` `--read-only` | Create or replace a pinned block. |
 | `mnemocore-v3 blocks append` | `<label>` `<text>` `--expected-version` | Append text to an existing mutable pinned block. |
-| `mnemocore-v3 compile-context` | `--query` `--limit` `--model` `--max-depth` `--max-pinned-bytes` `--max-pinned-lines` `--observation-token-budget` `--tail-token-budget` | Compile a prompt-cache-stable context from blocks, active records, and optional query. |
+| `mnemocore-v3 compile-context` | `--language` `--query` `--limit` `--model` `--max-depth` `--max-pinned-bytes` `--max-pinned-lines` `--observation-token-budget` `--tail-token-budget` | Compile a prompt-cache-stable context from blocks, active records, and optional query. |
 | `mnemocore-v3 quarantine` | `<memory_id>` `--reason` | Quarantine an active memory record from default recall, export, and review. |
 | `mnemocore-v3 restore` | `<memory_id>` `--reason` | Restore a quarantined memory record back to active status. |
 | `mnemocore-v3 revalidate` | `<memory_id>` `--reason` `--actor` `--max-depth` | Re-affirm a derived memory against the current revisions of its sources. |
@@ -396,7 +399,8 @@ mnemocore-v3 --db ./memory.db import backup.json \
 | `bundle_path` | *(required)* | Path to the portable bundle JSON file. |
 | `--trust-ledger` | `false` | Restore utility ledger stats and per-model hiding decisions from the bundle. |
 | `--allow-rescope` | `false` | Permit importing a bundle exported from a different `MemoryScope`. |
-| `--signing-key-env VAR` | *(none)* | Environment variable holding the HMAC-SHA256 key required to verify `hmac_sha256`. |
+| `--allow-secrets` | `false` | Accept text that looks like a secret (the counterpart of `export --allow-secrets`). |
+| `--signing-key-env VAR` | *(none)* | Environment variable holding the HMAC-SHA256 key required to verify `hmac_sha256`. Also required to restore `read_only` blocks and block ownership. |
 
 ---
 
@@ -421,9 +425,10 @@ The options column of the generated command table above lists the forwarded flag
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `--allow-write` | `false` | Enable write tools (`memory_remember`, `memory_forget`, `memory_record_outcome`, block edits, quarantine/restore). |
+| `--allow-write` | `false` | Enable write tools (`memory_remember`, `memory_supersede`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`, `memory_relation_add`, `memory_relation_invalidate`, `memory_relation_supersede`). |
 | `--allow-export` | `false` | Enable `memory_export`. |
 | `--model ID` | *(none)* | Pin caller model ID for per-model utility hiding (`hidden_for`). |
 | `--admission MODE` | off | Screen `memory_remember` writes with the `AdmissionFilter` (`content` or `strict`). |
 | `--memory-review assisted` | off | Expose only the isolated, proposals-only review endpoint (`memory_maintenance_status`, `memory_review_next`, `memory_review_submit`). |
-| `--candidate-budget N` | `5000` | Maximum candidate records scanned by `HybridMemoryRuntime`. |
+| `--candidate-budget N` | `5000` | Newest active records kept ready in memory for ranking. Older records are looked up in the database, so they are still found. |
+| `--language NAME` | `default` | Search profile: `default`, `en`, `nordic`, `sv` or `no`. The last three are the same profile and link Swedish and Norwegian word forms. |

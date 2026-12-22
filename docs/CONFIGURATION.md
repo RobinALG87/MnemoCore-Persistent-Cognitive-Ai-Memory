@@ -96,7 +96,7 @@ decay = DecayConfig.kind_aware(
 | `max_pinned_bytes` | `int` | `25600` | UTF-8 byte cap for pinned `memory_blocks` prefix (`DEFAULT_MAX_PINNED_BYTES`). |
 | `max_pinned_lines` | `int` | `200` | Line cap for pinned `memory_blocks` prefix (`DEFAULT_MAX_PINNED_LINES`). |
 | `observation_token_budget` | `int` | `4000` | Token budget allocated to the append-only `ACTIVE` observation log. |
-| `tail_token_budget` | `int` | `1000` | Token budget for dynamic per-turn recall items after `CACHE_BREAKPOINT_MARKER`. |
+| `tail_token_budget` | `int` | `1000` | Token budget for dynamic per-turn recall items after `CACHE_BREAKPOINT_MARKER`, counted on the rendered lines (id, score, trust and text). The best hit that fits is always included. |
 | `include_triple_timestamps` | `bool` | `True` | Include `created_at`, `observed_at`, and `valid_from` on observation entries. |
 | `compact_before` | `datetime \| None` | `None` | Explicit compaction cutoff watermark; keeping it fixed preserves byte-for-byte prefix stability. |
 | `deduplicate_tail` | `bool` | `True` | Skip dynamic tail hits already present in the append-only observation log. |
@@ -199,6 +199,7 @@ User-visible defaults and limits, read from code by `scripts/docs/gen_reference.
 Key subcommand flags:
 
 - `recall --limit <N> --kind <kind>` — Pre-truncation `MemoryKind` filter
+- `recall --language <name>` / `compile-context --language <name>` - Search profile; `nordic` links Swedish and Norwegian word forms
 - `compile-context [--query <text>] [--limit <N>]` — Compile prompt-cache-stable context
 - `quarantine <memory_id> --reason <text>` / `restore <memory_id> [--reason <text>]` / `trace-downstream <memory_id>`
 - `export [--format {json,jsonl}] [--output <path>] [--no-blocks] [--no-utility] [--allow-secrets] [--signing-key-env <VAR>]`
@@ -209,14 +210,15 @@ Key subcommand flags:
 | Flag | Default | Purpose |
 | --- | --- | --- |
 | `--db`, `--tenant`, `--user`, `--agent`, `--workspace` | `mnemocore_v3.db` / exact scope | Bind single exact `MemoryScope` for the stdio session. |
-| `--allow-write` | `False` | Unlock write tools (`memory_remember`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`). |
+| `--allow-write` | `False` | Unlock write tools (`memory_remember`, `memory_supersede`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`, `memory_relation_add`, `memory_relation_invalidate`, `memory_relation_supersede`). |
 | `--allow-export` | `False` | Unlock `memory_export` (bundle export). |
 | `--model` | `None` | Optional caller model ID for per-model utility hiding and outcomes. |
 | `--admission {off,content,strict}` | `off` | Pre-write admission filter mode. |
 | `--memory-review {off,assisted}` | `off` | Isolate server strictly to the 3 read-only review tools (`assisted` requires `--workspace`). |
 | `--review-approved-ids`, `--review-approved-file` | `None` | Out-of-band approved ID allowlist (hard upper bound). |
 | `--review-max-notes`, `--review-max-input-tokens`, `--review-max-output-tokens`, `--review-max-per-session` | `30`, `6000`, `1200`, `2` | Hard resource budgets for assisted review. |
-| `--candidate-budget` | `5000` | Maximum candidate records scanned by `HybridMemoryRuntime`. |
+| `--candidate-budget` | `5000` | Newest active records kept ready in memory for ranking. Older records are looked up in the database, so they are still found. |
+| `--language {default,en,nordic,no,sv}` | `default` | Search profile: `default`, `en`, `nordic`, `sv` or `no`. The last three are the same profile and link Swedish and Norwegian word forms. |
 | `--max-payload-bytes` | `1048576` | Maximum JSON-RPC message payload size in bytes (1 MiB). |
 
 See [CLI.md](CLI.md) and [AGENT_MEMORY_INTEGRATIONS.md](AGENT_MEMORY_INTEGRATIONS.md) for usage examples.

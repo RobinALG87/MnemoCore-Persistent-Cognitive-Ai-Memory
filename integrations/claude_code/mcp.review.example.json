@@ -10,7 +10,7 @@
         "--user",
         "developer",
         "--agent",
-        "memory-reviewer",
+        "default",
         "--workspace",
         "sample-project",
         "--memory-review",

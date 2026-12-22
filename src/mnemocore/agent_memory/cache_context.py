@@ -637,28 +637,26 @@ def _pack_dynamic_tail(
     if not packable:
         return ([], (), 0, False, ())
 
-    packed = pack_context(
-        packable,
-        token_budget=tail_token_budget,
-        term_weights=term_weights,
-    )
-    lines: list[str] = []
-    tail_ids: list[str] = []
-    for item in packed.items:
-        safe_item_id = _escape_header_field(item.item_id)
-        item_meta = (
-            item.metadata
-            if isinstance(item.metadata, Mapping) and item.metadata
-            else metadata_by_id.get(item.item_id)
+    # Each hit is rendered first, so the budget is charged for the whole line with
+    # its id, trust and caveats, not only for the memory text.
+    rendered: dict[str, str] = {}
+    priced: list[PackableItem] = []
+    for hit in packable:
+        item_id = hit.item_id if isinstance(hit, PackableItem) else hit.memory.id
+        content = hit.content if isinstance(hit, PackableItem) else hit.memory.content
+        if item_id in rendered:
+            continue
+        score = float(hit.score)
+        trust_raw, origin, caveats = _extract_provenance_view_from_metadata(
+            metadata_by_id.get(item_id)
         )
-        trust_raw, origin, caveats = _extract_provenance_view_from_metadata(item_meta)
         restore_caveat = _latest_quarantine_caveat(
-            history_by_id.get(item.item_id) if history_by_id is not None else None
+            history_by_id.get(item_id) if history_by_id is not None else None
         )
         extra_caveats = (restore_caveat,) if restore_caveat is not None else ()
         fields = [
-            f"id={safe_item_id}",
-            f"score={item.score:.4f}",
+            f"id={_escape_header_field(item_id)}",
+            f"score={score:.4f}",
             f"trust={_escape_header_field(trust_raw)}",
         ]
         if origin is not None:
@@ -673,13 +671,28 @@ def _pack_dynamic_tail(
                     max_caveat_chars=max_caveat_chars,
                 )
             )
-        line, _budget_line = _render_entry(
+        rendered[item_id], budget_line = _render_entry(
             fields,
-            item.content,
-            source_marker=(source_markers or {}).get(item.item_id),
+            content,
+            source_marker=(source_markers or {}).get(item_id),
         )
-        lines.append(line)
-        tail_ids.append(item.item_id)
+        priced.append(
+            PackableItem(
+                item_id=item_id,
+                content=content,
+                score=score,
+                token_cost=estimate_tokens(budget_line),
+            )
+        )
+
+    packed = pack_context(
+        priced,
+        token_budget=tail_token_budget,
+        term_weights=term_weights,
+        keep_top_hit=True,
+    )
+    tail_ids = [item.item_id for item in packed.items]
+    lines = [rendered[item_id] for item_id in tail_ids]
     supplied = len(packable)
     included = len(tail_ids)
     truncated = included < supplied

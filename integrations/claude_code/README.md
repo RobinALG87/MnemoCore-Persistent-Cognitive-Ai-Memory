@@ -29,7 +29,9 @@ This guide configures an **opt-in, explicit, proposal-only** memory review subag
    .claude/agents/memory-reviewer.md
    ```
 
-3. Merge [`mcp.review.example.json`](mcp.review.example.json) into your **project-root `.mcp.json`**, populate `.mnemocore/review-approved-ids.txt` out-of-band with the memory IDs approved for review (newline-delimited or JSON array; omit it to default to zero approved notes), and adjust `--db`, `--tenant`, `--user`, and `--workspace` to match the repository's scope:
+3. Merge [`mcp.review.example.json`](mcp.review.example.json) into your **project-root `.mcp.json`**, populate `.mnemocore/review-approved-ids.txt` out-of-band with the memory IDs approved for review (newline-delimited or JSON array; omit it to default to zero approved notes), and adjust `--db`, `--tenant`, `--user`, `--agent`, and `--workspace` to match the scope the notes were written in. Scopes are exact, so `--agent` must be the agent ID that wrote the notes (`default` unless the writer sets one); any other value finds no notes.
+
+   Example:
 
    ```json
    {
@@ -40,7 +42,7 @@ This guide configures an **opt-in, explicit, proposal-only** memory review subag
            "--db", ".mnemocore/memory.db",
            "--tenant", "local",
            "--user", "developer",
-           "--agent", "memory-reviewer",
+           "--agent", "default",
            "--workspace", "my-repo",
            "--memory-review", "assisted",
            "--review-approved-file", ".mnemocore/review-approved-ids.txt"

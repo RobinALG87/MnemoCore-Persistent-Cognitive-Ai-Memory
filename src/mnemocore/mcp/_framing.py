@@ -211,9 +211,14 @@ def write_framed_message(
     stream: BinaryIO, message: Mapping[str, Any], *, framing: str = "ndjson"
 ) -> None:
     """Write one JSON-RPC message using the specified framing."""
-    body = json.dumps(
-        message, ensure_ascii=False, separators=(",", ":"), allow_nan=False
-    ).encode("utf-8")
+    try:
+        body = json.dumps(
+            message, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        ).encode("utf-8")
+    except UnicodeEncodeError:
+        # A lone surrogate echoed from the request (an id, an argument name)
+        # has no UTF-8 form; escaped JSON carries it unchanged.
+        body = json.dumps(message, separators=(",", ":"), allow_nan=False).encode()
     if framing == "content-length":
         header = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
         stream.write(header + body)

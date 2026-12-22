@@ -18,6 +18,7 @@ from .models import (
     RecallResult,
     utc_now,
 )
+from .recall_keywords import RECALL_KEYWORDS_KEY
 from .sqlite_codecs import (
     _row_to_lifecycle_record,
     _row_to_record,
@@ -28,11 +29,17 @@ from .sqlite_explain import (
     _load_evidence_lineages,
     _timeline_validity_value_sql,
 )
-from .sqlite_writes import _connection_scope
+from .sqlite_writes import _SELECT_WITH_PRIOR_INTERVAL, _connection_scope
+from .stopwords import DEFAULT_STOPWORDS
 from .timeline import normalize_timeline_query
 
 _MAX_QUERY_LENGTH = 100_000
 _MAX_FTS_TOKENS = 64
+_MAX_KEYWORD_SCAN_TERMS = 16
+_MIN_PREFIX_TERM_LENGTH = 4
+_ID_CHUNK_SIZE = 500
+_MATCH_WINDOW_FACTOR = 4
+_MAX_CANDIDATES = 1_000_000
 
 
 def _fts_match_query(query: str) -> str:
@@ -43,8 +50,165 @@ def _fts_match_query(query: str) -> str:
     tokens = re.findall(r"\w+", query.casefold())
     if not tokens:
         raise ValidationError("query must contain at least one searchable word")
-    unique_tokens = list(dict.fromkeys(tokens))[:_MAX_FTS_TOKENS]
+    informative = [token for token in tokens if token not in DEFAULT_STOPWORDS]
+    unique_tokens = list(dict.fromkeys(informative or tokens))[:_MAX_FTS_TOKENS]
     return " OR ".join(f'"{token}"' for token in unique_tokens)
+
+
+def _candidate_match_query(terms: Sequence[str], prefixes: Sequence[str] = ()) -> str:
+    """Build a recall-oriented FTS5 expression: exact words plus word beginnings.
+
+    ``invoices`` becomes ``"invoices" OR "invoice"*`` so candidates include close
+    word forms. The exact word stays its own term, so BM25 weighs it by its own
+    rarity: ``port`` is not crowded out by hundreds of ``portfolio``. *prefixes*
+    replaces the beginnings derived here. Ranking is left to the caller.
+    """
+    if not prefixes:
+        prefixes = [
+            term[:-1] if term.endswith("s") and not term.endswith("ss") else term
+            for term in terms
+            if len(term) >= _MIN_PREFIX_TERM_LENGTH
+        ]
+    parts = [f'"{term}"' for term in terms] + [f'"{prefix}"*' for prefix in prefixes]
+    return " OR ".join(dict.fromkeys(parts))
+
+
+def _ranked_content_ids(
+    connection: sqlite3.Connection,
+    match: str,
+    filters: str,
+    filter_values: Sequence[Any],
+    limit: int,
+) -> list[str]:
+    """Return the *limit* best matches that pass *filters*, best first."""
+    # Rank inside the FTS table and look up only the best matches there: common
+    # words match thousands of rows, and each lookup reads a full row.
+    window = limit * _MATCH_WINDOW_FACTOR
+    ranked = [
+        row["memory_id"]
+        for row in connection.execute(
+            """
+            SELECT memory_id FROM memory_fts WHERE memory_fts MATCH ?
+            ORDER BY bm25(memory_fts) ASC, memory_id ASC LIMIT ?
+            """,
+            (match, window),
+        )
+    ]
+    passing: set[str] = set()
+    for start in range(0, len(ranked), _ID_CHUNK_SIZE):
+        chunk = ranked[start : start + _ID_CHUNK_SIZE]
+        placeholders = ", ".join("?" for _ in chunk)
+        passing.update(
+            row["id"]
+            for row in connection.execute(
+                f"SELECT m.id FROM memories AS m "
+                f"WHERE {filters} AND m.id IN ({placeholders})",
+                (*filter_values, *chunk),
+            )
+        )
+    if len(passing) >= limit or len(ranked) < window:
+        return [memory_id for memory_id in ranked if memory_id in passing][:limit]
+    # Other scopes, statuses or kinds filled the window, so look up every match.
+    # CROSS JOIN pins the join order: the FTS match drives, never a scan.
+    return [
+        row["id"]
+        for row in connection.execute(
+            f"""
+            SELECT m.id FROM memory_fts CROSS JOIN memories AS m
+                ON m.id = memory_fts.memory_id
+            WHERE memory_fts MATCH ? AND {filters}
+            ORDER BY bm25(memory_fts) ASC, m.id ASC LIMIT ?
+            """,
+            (match, *filter_values, limit),
+        )
+    ]
+
+
+def _lexical_candidates(
+    path: Path,
+    scope: MemoryScope,
+    terms: Sequence[str],
+    *,
+    status: MemoryStatus,
+    kind: Optional[MemoryKind],
+    limit: int,
+    prefixes: Sequence[str] = (),
+) -> list[MemoryRecord]:
+    """Return up to *limit* records per channel matching *terms*, scope-wide.
+
+    Searches the whole exact scope through the canonical FTS table, plus
+    write-time recall keywords, which that table does not index. Used to find
+    records that a bounded in-memory candidate pool left out.
+    """
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise ValidationError("limit must be a positive integer")
+    limit = min(limit, _MAX_CANDIDATES)
+    unique_terms, beginnings = (
+        [
+            word
+            for word in dict.fromkeys(words)
+            if isinstance(word, str) and re.fullmatch(r"\w+", word)
+        ][:_MAX_FTS_TOKENS]
+        for words in (terms, prefixes)
+    )
+    if not unique_terms:
+        return []
+    # The unary plus keeps the planner on the primary key when ids are given. With
+    # the (scope_key, status) index it reads every row of the scope instead.
+    filters = "+m.scope_key = ? AND +m.status = ?"
+    filter_values: list[Any] = [scope.scope_key, status.value]
+    if kind is not None:
+        filters += " AND +m.kind = ?"
+        filter_values.append(kind.value)
+    select = (
+        _SELECT_WITH_PRIOR_INTERVAL
+        if status is MemoryStatus.SUPERSEDED
+        else "SELECT m.* FROM memories AS m"
+    )
+    keyword_terms = (beginnings or unique_terms)[:_MAX_KEYWORD_SCAN_TERMS]
+    keyword_hits = " + ".join("(instr(m.metadata_json, ?) > 0)" for _ in keyword_terms)
+    try:
+        with _connection_scope(path) as connection:
+            connection.row_factory = sqlite3.Row
+            content_ids = _ranked_content_ids(
+                connection,
+                _candidate_match_query(unique_terms, beginnings),
+                filters,
+                filter_values,
+                limit,
+            )
+            keyword_rows = connection.execute(
+                f"""
+                SELECT id FROM (
+                    SELECT m.id AS id, m.created_at AS created_at,
+                           {keyword_hits} AS hits
+                    FROM memories AS m
+                    WHERE {filters.replace("+m.", "m.")}
+                      AND instr(m.metadata_json, ?) > 0
+                )
+                WHERE hits > 0
+                ORDER BY hits DESC, created_at DESC, id DESC LIMIT ?
+                """,
+                (*keyword_terms, *filter_values, f'"{RECALL_KEYWORDS_KEY}"', limit),
+            ).fetchall()
+            ids = list(
+                dict.fromkeys((*content_ids, *(row["id"] for row in keyword_rows)))
+            )
+            rows: list[sqlite3.Row] = []
+            for start in range(0, len(ids), _ID_CHUNK_SIZE):
+                chunk = ids[start : start + _ID_CHUNK_SIZE]
+                placeholders = ", ".join("?" for _ in chunk)
+                rows.extend(
+                    connection.execute(
+                        f"{select} WHERE {filters} AND m.id IN ({placeholders})",
+                        (*filter_values, *chunk),
+                    ).fetchall()
+                )
+    except sqlite3.Error as error:
+        raise StorageError(f"Failed to search memories in {path}: {error}") from error
+    order = {memory_id: index for index, memory_id in enumerate(ids)}
+    records = {row["id"]: _row_to_record(path, row) for row in rows}
+    return sorted(records.values(), key=lambda record: order[record.id])
 
 
 def _get_search_scope_keys(scope: MemoryScope, *, include_ancestors: bool) -> list[str]:

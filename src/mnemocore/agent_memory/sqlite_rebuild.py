@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import StorageError, ValidationError
-from .fts_rows import delete_fts_rows, insert_fts_row
+from .fts_rows import delete_fts_rows_for_ids, insert_fts_row
 from .models import (
     MemoryEvent,
     MemoryEventType,
@@ -820,8 +820,7 @@ def _rebuild(path: Path, scope: MemoryScope) -> int:
                 )
                 if cleanup_ids:
                     parameters = [(memory_id,) for memory_id in cleanup_ids]
-                    for cleanup_id in cleanup_ids:
-                        delete_fts_rows(connection, cleanup_id)
+                    delete_fts_rows_for_ids(connection, frozenset(cleanup_ids))
                     connection.executemany(
                         "DELETE FROM memory_history WHERE memory_id = ?", parameters
                     )

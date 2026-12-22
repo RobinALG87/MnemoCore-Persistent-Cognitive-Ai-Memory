@@ -22,8 +22,20 @@ from mnemocore.agent_memory.provenance import extract_provenance, extract_trust
 from mnemocore.agent_memory.recall_keywords import recall_keywords_of
 
 from .contracts import ExactScopeError, HybridRecallResult, RetrievalRequest
-from .eligibility import dedupe_latest_revisions, is_retrievable
-from .fts_index import DEFAULT_STOPWORDS, ScopedFTSIndex, _tokenize
+from .eligibility import (
+    arrival_key,
+    dedupe_latest_revisions,
+    is_retrievable,
+    newest_first,
+)
+from .fts_index import (
+    DEFAULT_STOPWORDS,
+    SEARCH_LANGUAGES,
+    ScopedFTSIndex,
+    _tokenize,
+    is_nordic,
+    language_stopwords,
+)
 from .semantic import (
     ScopedEmbeddingCache,
     SemanticEmbedder,
@@ -189,20 +201,22 @@ def informative_query_coverage(
     content: str,
     *,
     stopwords: frozenset[str] = DEFAULT_STOPWORDS,
+    stem_nordic: bool = False,
 ) -> tuple[int, int, float]:
     """Measure how many informative (non-stopword) query terms are covered.
 
     Counts a query term as covered when it appears verbatim in *content* or
     shares a 4+ character prefix with a content token (capturing common
     inflections such as ``compressing``/``compressed`` or ``snapshot``/``snapshots``
-    without conflating unrelated attribute words).
+    without conflating unrelated attribute words). With *stem_nordic* both sides
+    are reduced to Nordic stems first.
 
     Returns ``(matched_count, total_query_terms, coverage_ratio)``.
     """
-    q_terms = tuple(dict.fromkeys(_tokenize(query, stopwords)))
+    q_terms = tuple(dict.fromkeys(_tokenize(query, stopwords, stem_nordic=stem_nordic)))
     if not q_terms:
         return (0, 0, 0.0)
-    c_terms = frozenset(_tokenize(content, stopwords))
+    c_terms = frozenset(_tokenize(content, stopwords, stem_nordic=stem_nordic))
     if not c_terms:
         return (0, len(q_terms), 0.0)
 
@@ -366,7 +380,7 @@ class DeterministicHybridRetriever:
                 -result.score,
                 -result.hdv_score,
                 -result.lexical_score,
-                result.memory.id,
+                newest_first(result.memory),
             )
         )
         return tuple(results[: request.limit])
@@ -445,6 +459,7 @@ def evaluate_abstention(
     query: str | None = None,
     semantic_scores: Mapping[str, float] | None = None,
     stopwords: frozenset[str] = DEFAULT_STOPWORDS,
+    stem_nordic: bool = False,
 ) -> AbstentionDecision:
     """Decide whether a ranked retrieval list should abstain (unanswerable/noise).
 
@@ -551,7 +566,10 @@ def evaluate_abstention(
 
     if query is not None and not strong_semantic:
         matched, total, coverage = informative_query_coverage(
-            query, coverage_evidence(top.memory), stopwords=stopwords
+            query,
+            coverage_evidence(top.memory),
+            stopwords=stopwords,
+            stem_nordic=stem_nordic,
         )
         if total >= 2 and cfg.require_multi_term_match and matched < 2:
             return AbstentionDecision(
@@ -844,6 +862,7 @@ class HybridRetriever:
         semantic_weight: float = 0.0,
         semantic_screen_k: int = 128,
         dedupe_exact_content: bool = False,
+        language: str = "default",
     ) -> None:
         if fusion_mode not in ("convex", "rrf"):
             raise ValueError("fusion_mode must be 'convex' or 'rrf'")
@@ -933,6 +952,9 @@ class HybridRetriever:
         if not isinstance(dedupe_exact_content, bool):
             raise TypeError("dedupe_exact_content must be a bool")
         self._dedupe_exact_content = dedupe_exact_content
+        if language not in SEARCH_LANGUAGES:
+            raise ValueError(f"language must be one of {sorted(SEARCH_LANGUAGES)}")
+        self._language = language
 
     def retrieve_with_abstention(
         self,
@@ -1043,7 +1065,9 @@ class HybridRetriever:
 
         owned_index: ScopedFTSIndex | None = None
         if fts_index is None:
-            owned_index = ScopedFTSIndex(request.scope, use_fts5=self._use_fts5)
+            owned_index = ScopedFTSIndex(
+                request.scope, use_fts5=self._use_fts5, language=self._language
+            )
             owned_index.rebuild(scoped_records, historical=historical)
             active_index = owned_index
         else:
@@ -1068,15 +1092,6 @@ class HybridRetriever:
         fts_scores = {
             m.memory_id: m.score for m in fts_matches if m.memory_id in records_by_id
         }
-        # Always compact FTS ranks over visible records_by_id so stale,
-        # quarantined, or hidden rows in an external fts_index never leave gaps.
-        fts_ranks = {
-            m.memory_id: idx
-            for idx, m in enumerate(
-                (m for m in fts_matches if m.memory_id in records_by_id),
-                start=1,
-            )
-        }
 
         if use_prefilter:
             prefilter_ordered: dict[str, None] = dict.fromkeys(fts_scores.keys())
@@ -1084,7 +1099,7 @@ class HybridRetriever:
                 recent_records = heapq.nlargest(
                     self._prefilter_recent_fallback,
                     scoped_records,
-                    key=lambda rec: (rec.updated_at, rec.id),
+                    key=lambda rec: (rec.updated_at, arrival_key(rec)),
                 )
                 for rec in recent_records:
                     prefilter_ordered.setdefault(rec.id, None)
@@ -1134,7 +1149,7 @@ class HybridRetriever:
                         for rec in heapq.nlargest(
                             self._prefilter_recent_fallback,
                             records_to_score,
-                            key=lambda rec: (rec.updated_at, rec.id),
+                            key=lambda rec: (rec.updated_at, arrival_key(rec)),
                         )
                     )
                     if self._prefilter_recent_fallback > 0
@@ -1148,7 +1163,7 @@ class HybridRetriever:
                     if embedding_cache is not None:
                         _rec_unit, rec_bin, rec_dim, rec_zero = (
                             embedding_cache.get_or_embed_quantized(
-                                memory, active_embedder
+                                memory, active_embedder, dim=query_dim
                             )
                         )
                     else:
@@ -1233,7 +1248,9 @@ class HybridRetriever:
                     rec_unit, rec_zero = quantized_stage2_units[memory.id]
                 elif embedding_cache is not None:
                     rec_unit, _rec_bin, _rec_dim, rec_zero = (
-                        embedding_cache.get_or_embed_quantized(memory, active_embedder)
+                        embedding_cache.get_or_embed_quantized(
+                            memory, active_embedder, dim=query_dim
+                        )
                     )
                 else:
                     raw_rec = _validate_vector(
@@ -1286,22 +1303,31 @@ class HybridRetriever:
                 candidate_count=len(scoped_records),
             )
 
-        # Compute HDV ranks (and lexical fallback ranks when FTS has no hits) for RRF mode.
-        hdv_ranked_ids = sorted(
-            candidate_ids,
-            key=lambda mid: (-hdv_scores[mid], mid),
-        )
-        hdv_ranks = {mid: idx for idx, mid in enumerate(hdv_ranked_ids, start=1)}
-        if fts_ranks:
-            lexical_rrf_ranks = fts_ranks
-        else:
-            lex_ranked_ids = sorted(
-                (mid for mid in candidate_ids if lex_scores[mid] > 0.0),
-                key=lambda mid: (-lex_scores[mid], mid),
+        hdv_ranks: dict[str, int] = {}
+        lexical_rrf_ranks: dict[str, int] = {}
+        if self._fusion_mode == "rrf":
+
+            def ranks(scores: Mapping[str, float]) -> dict[str, int]:
+                ordered = sorted(
+                    scores,
+                    key=lambda mid: (-scores[mid], newest_first(records_by_id[mid])),
+                )
+                return {mid: idx for idx, mid in enumerate(ordered, start=1)}
+
+            hdv_ranks = ranks({mid: hdv_scores[mid] for mid in candidate_ids})
+            # Rank only visible records, so that stale, quarantined or hidden rows
+            # in an external fts_index never leave gaps. Without FTS hits, plain
+            # word overlap decides.
+            lexical_rrf_ranks = ranks(
+                {
+                    m.memory_id: -m.bm25_raw
+                    for m in fts_matches
+                    if m.memory_id in records_by_id
+                }
+                or {
+                    mid: lex_scores[mid] for mid in candidate_ids if lex_scores[mid] > 0
+                }
             )
-            lexical_rrf_ranks = {
-                mid: idx for idx, mid in enumerate(lex_ranked_ids, start=1)
-            }
 
         if strategy_boosts is not None and self._fusion_mode == "convex":
             eff_fts = self._fts_weight * lexical_divisor
@@ -1409,7 +1435,7 @@ class HybridRetriever:
                 -result.score,
                 -result.lexical_score,
                 -result.hdv_score,
-                result.memory.id,
+                newest_first(result.memory),
             )
         )
 
@@ -1424,7 +1450,7 @@ class HybridRetriever:
                     -result.score,
                     -result.lexical_score,
                     -result.hdv_score,
-                    result.memory.id,
+                    newest_first(result.memory),
                 ),
             )
             if decay_active
@@ -1435,7 +1461,12 @@ class HybridRetriever:
         )
         active_sem_map = semantic_scores if semantic_active else None
         active_stopwords = (
-            fts_index.stopwords if fts_index is not None else DEFAULT_STOPWORDS
+            fts_index.stopwords
+            if fts_index is not None
+            else language_stopwords(self._language)
+        )
+        nordic = is_nordic(
+            fts_index.language if fts_index is not None else self._language
         )
         decision = evaluate_abstention(
             raw_evidence_ranked,
@@ -1444,6 +1475,7 @@ class HybridRetriever:
             query=request.query,
             semantic_scores=active_sem_map,
             stopwords=active_stopwords,
+            stem_nordic=nordic,
         )
         if decision.abstained:
             return HybridRetrievalResponse(
@@ -1468,6 +1500,7 @@ class HybridRetriever:
                     query=request.query,
                     semantic_scores=active_sem_map,
                     stopwords=active_stopwords,
+                    stem_nordic=nordic,
                 )
                 if not cand_decision.abstained:
                     sufficient_pairs.append((candidate, raw_cand))
@@ -1505,7 +1538,7 @@ class HybridRetriever:
                     -entry[1].score,
                     -entry[1].lexical_score,
                     -entry[1].hdv_score,
-                    entry[1].memory.id,
+                    newest_first(entry[1].memory),
                 )
             )
 

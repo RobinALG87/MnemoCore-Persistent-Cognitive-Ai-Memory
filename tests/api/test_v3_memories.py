@@ -456,3 +456,72 @@ def test_v3_request_validation_errors_are_422_not_500(tmp_path, raw_body):
     assert detail and set(detail[0]) == {"loc", "msg", "type"}
     # The raw request value is never mirrored back to the caller.
     assert "input" not in detail[0]
+
+
+def _seed_fact(sqlite_path, content="The launch window is Tuesday."):
+    scope = MemoryScope(**_scope())
+    with SyncAgentMemory.open(sqlite_path, scope=scope) as memory:
+        return memory.remember(content, kind="fact").id
+
+
+def test_v3_supersede_replaces_a_fact(tmp_path):
+    path = tmp_path / "v3.sqlite"
+    memory_id = _seed_fact(path)
+    client = _client(path, authorizer=_HeaderScopeAuthorizer())
+    headers = {"X-Test-Subject": "user-a"}
+    body = {**_scope(), "content": "The launch window is Friday."}
+
+    assert (
+        client.post(
+            f"/v3/memories/{memory_id}/supersede",
+            headers={"X-Test-Subject": "someone-else"},
+            json=body,
+        ).status_code
+        == 403
+    )
+    replaced = client.post(
+        f"/v3/memories/{memory_id}/supersede",
+        headers=headers,
+        json={**body, "reason": "moved"},
+    )
+    assert replaced.status_code == 201
+    assert replaced.json()["superseded_id"] == memory_id
+    new_id = replaced.json()["memory"]["id"]
+
+    recall = client.post(
+        "/v3/memories/recall",
+        headers=headers,
+        json={**_scope(), "query": "launch window"},
+    )
+    assert [hit["memory"]["id"] for hit in recall.json()["results"]] == [new_id]
+
+    again = client.post(
+        f"/v3/memories/{memory_id}/supersede", headers=headers, json=body
+    )
+    assert again.status_code == 409
+    missing = client.post(
+        "/v3/memories/no-such-id/supersede", headers=headers, json=body
+    )
+    assert missing.status_code == 404
+    wrong_kind = client.post(
+        f"/v3/memories/{new_id}/supersede",
+        headers=headers,
+        json={**body, "kind": "observation"},
+    )
+    assert wrong_kind.status_code == 422
+
+
+@pytest.mark.parametrize("method", ["get", "delete"])
+def test_v3_misspelled_scope_parameter_is_refused(tmp_path, method):
+    path = tmp_path / "v3.sqlite"
+    memory_id = _seed_fact(path)
+    client = _client(path, authorizer=_HeaderScopeAuthorizer())
+    params = _scope()
+    params["projct_id"] = params.pop("project_id")
+    response = getattr(client, method)(
+        f"/v3/memories/{memory_id}",
+        headers={"X-Test-Subject": "user-a"},
+        params=params,
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["query", "projct_id"]

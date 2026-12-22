@@ -24,7 +24,9 @@ from .blocks import (
     _ensure_blocks_table,
     _get_block_owner,
     _normalize_label,
+    _set_block_owner,
     _table_exists,
+    _validate_agent_id,
     _validate_char_limit,
     _validate_description,
 )
@@ -57,6 +59,10 @@ BUNDLE_FORMAT = "mnemocore.portable/1"
 IMPORTED_UNTRUSTED_CAVEAT = "imported-untrusted"
 
 _MILLI_SENTINEL = "__mnemocore_milli__"
+# Floats that whole thousandths cannot represent exactly travel as decimal text.
+_FLOAT_SENTINEL = "__mnemocore_float__"
+_FLOAT_TEXT_RE = re.compile(r"-?\d{1,17}(?:\.\d{1,24})?(?:e[+-]?\d{1,3})?")
+_SECRET_SCAN_OVERLAP = 4_096
 _EXCLUDED_EXPORT_STATUSES = (
     MemoryStatus.FORGOTTEN.value,
     MemoryStatus.SUPERSEDED.value,
@@ -162,6 +168,26 @@ def _check_depth(depth: int, path: str) -> None:
         )
 
 
+def _encode_float(value: float, path: str) -> dict[str, Any]:
+    """Encode a metadata float so that importing gives back the same number."""
+    if not math.isfinite(value):
+        raise BundleError(f"{path} must be finite")
+    if abs(value) <= _MAX_SAFE_MILLI / 1000.0:
+        milli = round(value * 1000.0)
+        if milli / 1000.0 == value:
+            return {_MILLI_SENTINEL: milli}
+    return {_FLOAT_SENTINEL: repr(value)}
+
+
+def _decode_float_text(value: Any, path: str) -> float:
+    if not isinstance(value, str) or _FLOAT_TEXT_RE.fullmatch(value) is None:
+        raise BundleError(f"invalid float wrapper at {path}")
+    numeric = float(value)
+    if not math.isfinite(numeric):
+        raise BundleError(f"{path} exceeds float numeric bounds")
+    return numeric
+
+
 def _encode_value(value: Any, path: str, *, _depth: int = 0) -> Any:
     _check_depth(_depth, path)
     if value is None or isinstance(value, (str, bool)):
@@ -169,10 +195,11 @@ def _encode_value(value: Any, path: str, *, _depth: int = 0) -> Any:
     if isinstance(value, int):
         return value
     if isinstance(value, float):
-        return {_MILLI_SENTINEL: _float_to_milli(value, path)}
+        return _encode_float(value, path)
     if isinstance(value, Mapping):
-        if _MILLI_SENTINEL in value:
-            raise BundleError(f"reserved metadata key {_MILLI_SENTINEL!r} at {path}")
+        for sentinel in (_MILLI_SENTINEL, _FLOAT_SENTINEL):
+            if sentinel in value:
+                raise BundleError(f"reserved metadata key {sentinel!r} at {path}")
         encoded: dict[str, Any] = {}
         for key, item in value.items():
             if not isinstance(key, str):
@@ -200,6 +227,10 @@ def _decode_value(value: Any, path: str, *, _depth: int = 0) -> Any:
             if len(value) != 1:
                 raise BundleError(f"invalid milli wrapper at {path}")
             return _milli_to_float(value[_MILLI_SENTINEL], path)
+        if _FLOAT_SENTINEL in value:
+            if len(value) != 1:
+                raise BundleError(f"invalid float wrapper at {path}")
+            return _decode_float_text(value[_FLOAT_SENTINEL], path)
         decoded: dict[str, Any] = {}
         for key, item in value.items():
             if not isinstance(key, str):
@@ -253,8 +284,13 @@ def _is_hex_32_id(value: Any) -> bool:
 def _scan_secrets_recursive(value: Any, location: str, *, _depth: int = 0) -> None:
     _check_depth(_depth, location)
     if isinstance(value, str):
-        if value:
-            _check_secret_string(value, location)
+        # Metadata may hold a longer string than a memory's content; it is
+        # scanned in overlapping parts, so nothing hides at a boundary.
+        step = MAX_CONTENT_LENGTH - _SECRET_SCAN_OVERLAP
+        for start in range(0, max(len(value) - _SECRET_SCAN_OVERLAP, 1), step):
+            part = value[start : start + MAX_CONTENT_LENGTH]
+            if part.strip():
+                _check_secret_string(part, location)
         return
     if isinstance(value, Mapping):
         for key, item in value.items():
@@ -504,9 +540,11 @@ def _export_blocks(conn: sqlite3.Connection, scope_key: str) -> list[dict[str, A
         """,
         (scope_key,),
     ).fetchall()
-    return [
-        {
-            "label": str(row[0]),
+    blocks: list[dict[str, Any]] = []
+    for row in rows:
+        label = str(row[0])
+        block: dict[str, Any] = {
+            "label": label,
             "value": str(row[1]),
             "description": str(row[2]),
             "char_limit": int(row[3]),
@@ -514,8 +552,11 @@ def _export_blocks(conn: sqlite3.Connection, scope_key: str) -> list[dict[str, A
             "version": int(row[5]),
             "updated_at": _parse_timestamp(row[6], "blocks.updated_at"),
         }
-        for row in rows
-    ]
+        owner = _get_block_owner(conn, scope_key, label)
+        if owner is not None:
+            block["owner_agent_id"] = owner
+        blocks.append(block)
+    return blocks
 
 
 def _export_utility(
@@ -919,6 +960,7 @@ def _validate_and_prepare_memories(
         tuple[MemoryRecord, dict[str, Any], str, str, str | None, str | None, str, str]
     ] = []
     seen_ids: set[str] = set()
+    now_str = _timestamp_to_storage(utc_now())
     for idx, entry in enumerate(raw_memories):
         loc = f"body.memories[{idx}]"
         if not isinstance(entry, Mapping):
@@ -1009,8 +1051,14 @@ def _validate_and_prepare_memories(
         valid_to_str = _parse_optional_timestamp(
             entry.get("valid_to"), f"{loc}.valid_to"
         )
-        created_str = _parse_timestamp(entry.get("created_at"), f"{loc}.created_at")
-        updated_str = _parse_timestamp(entry.get("updated_at"), f"{loc}.updated_at")
+        # These are times this store would have written itself, so a later one is
+        # wrong, and it would push every later change to the memory past it.
+        created_str = min(
+            now_str, _parse_timestamp(entry.get("created_at"), f"{loc}.created_at")
+        )
+        updated_str = min(
+            now_str, _parse_timestamp(entry.get("updated_at"), f"{loc}.updated_at")
+        )
 
         try:
             record = MemoryRecord(
@@ -1104,9 +1152,10 @@ def _validate_and_prepare_blocks(
     admission_filter: AdmissionFilter | None,
     *,
     allow_secrets: bool = False,
-) -> list[tuple[str, str, str, int, bool, int, str]]:
-    prepared: list[tuple[str, str, str, int, bool, int, str]] = []
+) -> list[tuple[str, str, str, int, bool, int, str, str | None]]:
+    prepared: list[tuple[str, str, str, int, bool, int, str, str | None]] = []
     seen_labels: set[str] = set()
+    now_str = _timestamp_to_storage(utc_now())
     for idx, entry in enumerate(raw_blocks):
         loc = f"body.blocks[{idx}]"
         if not isinstance(entry, Mapping):
@@ -1161,9 +1210,24 @@ def _validate_and_prepare_blocks(
             )
         read_only = _require_bool(entry.get("read_only", False), f"{loc}.read_only")
         version = _require_int(entry.get("version", 1), f"{loc}.version", minimum=1)
-        updated_at = _parse_timestamp(entry.get("updated_at"), f"{loc}.updated_at")
+        updated_at = min(
+            now_str, _parse_timestamp(entry.get("updated_at"), f"{loc}.updated_at")
+        )
+        try:
+            owner = _validate_agent_id(entry.get("owner_agent_id"), "owner_agent_id")
+        except ValidationError as error:
+            raise BundleError(f"{loc}: {error}") from error
         prepared.append(
-            (label, value, description, char_limit, read_only, version, updated_at)
+            (
+                label,
+                value,
+                description,
+                char_limit,
+                read_only,
+                version,
+                updated_at,
+                owner,
+            )
         )
     return prepared
 
@@ -1402,7 +1466,9 @@ def import_bundle(
     block whose content differs: such blocks are left untouched and counted in
     ``ImportReport.blocks_skipped``. A verified ``signing_key`` or an explicit
     ``overwrite_blocks=True`` permits the overwrite (read-only and owner checks
-    still apply). Imported memories get ``known_from``/``occurred_at`` set to
+    still apply). Block ownership is restored only with a verified
+    ``signing_key``. Creation and update times later than the import are set to
+    the import time. Imported memories get ``known_from``/``occurred_at`` set to
     the import time, so a bundle cannot backdate when the store learned a fact.
     """
     if not isinstance(scope, MemoryScope):
@@ -1724,6 +1790,7 @@ def import_bundle(
             read_only,
             version,
             updated_at,
+            owner,
         ) in prepared_blocks:
             existing_block = conn.execute(
                 """
@@ -1761,6 +1828,12 @@ def import_bundle(
                         updated_at,
                     ),
                 )
+                # Ownership decides who may write, so only a verified bundle can
+                # restore it. A re-scoped agent keeps its own blocks.
+                if owner is not None and bundle_attested:
+                    if owner == bundle_scope["agent_id"]:
+                        owner = scope.agent_id
+                    _set_block_owner(conn, scope.scope_key, label, owner, now_str)
                 # Block bodies are prompt-injected, so an imported block must
                 # carry the same journal anchor as an API-written one; otherwise
                 # a raw-SQL rewrite of this row is invisible to

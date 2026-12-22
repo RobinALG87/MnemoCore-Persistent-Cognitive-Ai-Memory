@@ -6,11 +6,13 @@ import math
 import sqlite3
 import statistics
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from mnemocore._surface import list_all
 from mnemocore.agent_memory import (
@@ -23,7 +25,9 @@ from mnemocore.agent_memory import (
     MemoryWrite,
     SyncAgentMemory,
 )
+from mnemocore.agent_memory.sqlite_store import SQLiteMemoryStore
 from mnemocore.agent_memory.sqlite_writes import _connection_scope
+from mnemocore.agent_memory.store import MemoryStore
 from mnemocore.agent_memory.tx import write_tx
 
 from .associative import AssociativeHit, bitemporal_ppr
@@ -34,8 +38,9 @@ from .contracts import (
     RetrievalObservability,
     RetrievalRequest,
 )
-from .fts_index import ScopedFTSIndex
-from .graph_builder import ScopedGraphIndex, infer_associative_edges
+from .eligibility import newest_first
+from .fts_index import ScopedFTSIndex, is_nordic
+from .graph_builder import ScopedGraphIndex
 from .multi_query import fuse_ranked_lists, normalize_reformulations
 from .planner import (
     RetrievalPlan,
@@ -95,6 +100,9 @@ DEFAULT_CANDIDATE_BUDGET = 5_000
 MAX_CANDIDATE_BUDGET = 10_000
 DEFAULT_RUNTIME_PREFILTER_THRESHOLD = 1_500
 _CANDIDATE_PAGE_SIZE = 1_000
+# Records a scope-wide search may add per channel once the pool is truncated.
+_OVERFLOW_CANDIDATES = 200
+_OVERFLOW_CANDIDATES_TEMPORAL = 1_000
 _PPR_INHIBITION_DECAY = 0.85
 
 
@@ -236,6 +244,24 @@ def _require_client_scope(memory: AgentMemory, scope: MemoryScope) -> None:
         raise ExactScopeError("runtime scope does not match the AgentMemory scope")
 
 
+def _store_read(store: MemoryStore, name: str) -> Callable[..., Any] | None:
+    """Return the store's optional read method *name*, or ``None``.
+
+    :class:`SQLiteMemoryStore` reads its tables directly there. When ``list()`` is
+    overridden, to hide records for example, those reads would go around it.
+    """
+    method = getattr(store, name, None)
+    if not callable(method):
+        return None
+    native = getattr(method, "__func__", None) is getattr(SQLiteMemoryStore, name)
+    list_is_native = getattr(
+        store.list, "__func__", None
+    ) is SQLiteMemoryStore.list and getattr(store.list, "__self__", None) is getattr(
+        method, "__self__", None
+    )
+    return method if list_is_native or not native else None
+
+
 def _normalize_hidden_ids(
     hidden_memory_ids: AbstractSet[str] | None,
 ) -> frozenset[str]:
@@ -342,7 +368,7 @@ def _blend_ppr_with_lateral_inhibition(
             -result.score,
             -result.lexical_score,
             -result.hdv_score,
-            result.memory.id,
+            newest_first(result.memory),
         ),
     )
     return tuple(ranked[:limit])
@@ -359,6 +385,7 @@ def _execute_planned_retrieval(
     active_records: tuple[MemoryRecord, ...],
     graph_active_records: tuple[MemoryRecord, ...],
     superseded_records: tuple[MemoryRecord, ...],
+    overflow_records: tuple[MemoryRecord, ...],
     fts_index: ScopedFTSIndex,
     vector_cache: ScopedHDVCache,
     embedding_cache: ScopedEmbeddingCache | None,
@@ -385,16 +412,18 @@ def _execute_planned_retrieval(
     temporal_active = enable_planning and _has_temporal_filter(plan)
     if temporal_active:
         combined: dict[str, MemoryRecord] = {r.id: r for r in active_records}
-        for rec in superseded_records:
+        for rec in (*superseded_records, *overflow_records):
             combined.setdefault(rec.id, rec)
         pool: Sequence[MemoryRecord] = filter_records_by_temporal_plan(
             tuple(combined.values()), plan.temporal
         )
         can_reuse_fts = False
     else:
-        pool = active_records
-        can_reuse_fts = (
-            kind_filter is None or len(active_records) <= retriever._prefilter_threshold
+        pool = (*active_records, *overflow_records)
+        # A pool read again for one kind holds records that are not in the warm index.
+        can_reuse_fts = kind_filter is None or (
+            active_records is graph_active_records
+            and len(active_records) <= retriever._prefilter_threshold
         )
 
     visible_records: list[MemoryRecord] = []
@@ -406,8 +435,9 @@ def _execute_planned_retrieval(
         visible_records.append(record)
 
     # Candidate count reflects the full visible scope-budgeted pool before
-    # query-specific pruning.
-    candidate_count = len(visible_records)
+    # query-specific pruning; overflow records are reported separately.
+    overflow_ids = {record.id for record in overflow_records}
+    candidate_count = sum(1 for r in visible_records if r.id not in overflow_ids)
     effective_query = plan.effective_query if enable_planning else query
     stage1_limit = max(limit * 3, 20) if (enable_ppr and plan.use_ppr) else limit
     request = RetrievalRequest(scope=scope, query=effective_query, limit=stage1_limit)
@@ -445,6 +475,7 @@ def _execute_planned_retrieval(
             embedder=retriever._embedder,
             semantic_weight=retriever._semantic_weight,
             semantic_screen_k=retriever._semantic_screen_k,
+            language=retriever._language,
         )
     )
 
@@ -455,20 +486,25 @@ def _execute_planned_retrieval(
         else None
     )
 
-    response = active_retriever.retrieve_with_abstention(
-        request,
-        visible_records,
-        fts_index=fts_index if can_reuse_fts else None,
-        vector_cache=vector_cache,
-        utility_scores=utility_scores,
-        hidden_memory_ids=hidden_set if hidden_set else None,
-        utility_weight=utility_weight,
-        decay=active_decay,
-        reference_time=reference_time,
-        strategy_boosts=strategy_boosts,
-        embedding_cache=embedding_cache,
-        historical=temporal_active,
-    )
+    with (
+        fts_index.overlay(overflow_records)
+        if (can_reuse_fts and overflow_records)
+        else nullcontext()
+    ):
+        response = active_retriever.retrieve_with_abstention(
+            request,
+            visible_records,
+            fts_index=fts_index if can_reuse_fts else None,
+            vector_cache=vector_cache,
+            utility_scores=utility_scores,
+            hidden_memory_ids=hidden_set if hidden_set else None,
+            utility_weight=utility_weight,
+            decay=active_decay,
+            reference_time=reference_time,
+            strategy_boosts=strategy_boosts,
+            embedding_cache=embedding_cache,
+            historical=temporal_active,
+        )
 
     ppr_hits: tuple[AssociativeHit, ...] = ()
     final_results = response.results
@@ -488,13 +524,13 @@ def _execute_planned_retrieval(
             watermark=watermark,
         )
         if temporal_active and superseded_records:
-            # Ephemeral historical overlay: avoid thrashing persistent active-only
-            # graph_index state when alternating temporal and normal queries.
-            overlay_pool = tuple(
-                {r.id: r for r in (*visible_records, *superseded_records)}.values()
-            )
-            overlay_edges = infer_associative_edges(
-                overlay_pool, hdv_cache=vector_cache
+            # Historical overlay: the persistent graph stays active-only, and the
+            # edges are reused until the scope changes. Edges to records outside
+            # this query's window are ignored by the traversal below.
+            overlay_edges = graph_index.historical_edges(
+                (*graph_active_records, *superseded_records),
+                hdv_cache=vector_cache,
+                watermark=watermark,
             )
             if overlay_edges:
                 edge_map = {
@@ -563,7 +599,10 @@ def _execute_planned_retrieval(
                         else coverage_evidence(top.memory)
                     )
                     matched, total, coverage = informative_query_coverage(
-                        effective_query, combined_evidence
+                        effective_query,
+                        combined_evidence,
+                        stopwords=fts_index.stopwords,
+                        stem_nordic=is_nordic(fts_index.language),
                     )
                     if (
                         total >= 2
@@ -672,6 +711,7 @@ class HybridMemoryRuntime:
         prefilter_threshold: int = DEFAULT_RUNTIME_PREFILTER_THRESHOLD,
         embedder: SemanticEmbedder | None = None,
         semantic_weight: float = 0.0,
+        language: str = "default",
         projection_store: ScopedProjectionStore | None = None,
         persist_projections: bool = False,
         owns_projection_store: bool = False,
@@ -718,7 +758,7 @@ class HybridMemoryRuntime:
                 if embedder is not None
                 else None
             )
-            self._fts_index = ScopedFTSIndex(scope)
+            self._fts_index = ScopedFTSIndex(scope, language=language)
             self._graph_index = ScopedGraphIndex(
                 scope, projection_store=active_projection_store
             )
@@ -732,11 +772,14 @@ class HybridMemoryRuntime:
                 prefilter_threshold=prefilter_threshold,
                 embedder=embedder,
                 semantic_weight=semantic_weight,
+                language=language,
             )
             self._cached_watermark: tuple[int, int, str] | None = None
             self._cached_active_records: tuple[MemoryRecord, ...] = ()
+            self._row_marks: dict[str, int] = {}
             self._cached_superseded_records: tuple[MemoryRecord, ...] = ()
             self._superseded_loaded: bool = False
+            self._pool_truncated: bool = False
             self._last_retrieval_observability = RetrievalObservability(
                 candidate_count=0
             )
@@ -761,6 +804,7 @@ class HybridMemoryRuntime:
         prefilter_threshold: int = DEFAULT_RUNTIME_PREFILTER_THRESHOLD,
         embedder: SemanticEmbedder | None = None,
         semantic_weight: float = 0.0,
+        language: str = "default",
         projection_store: ScopedProjectionStore | None = None,
         persist_projections: bool = False,
         owns_projection_store: bool = False,
@@ -781,6 +825,7 @@ class HybridMemoryRuntime:
                 prefilter_threshold=prefilter_threshold,
                 embedder=embedder,
                 semantic_weight=semantic_weight,
+                language=language,
                 projection_store=projection_store,
                 persist_projections=persist_projections,
                 owns_projection_store=owns_projection_store,
@@ -845,16 +890,94 @@ class HybridMemoryRuntime:
         ):
             return
 
-        active_records = await self._page_records(status=MemoryStatus.ACTIVE)
-        self._cached_active_records = active_records
+        active_records = await self._refresh_active_records()
         self._cached_superseded_records = ()
         self._superseded_loaded = False
-        self._fts_index.rebuild(active_records)
         self._vector_cache.sync_with(active_records)
         if self._embedding_cache is not None:
             self._embedding_cache.sync_with(active_records)
         self._graph_index.prune_missing({rec.id for rec in active_records})
+        self._pool_truncated = (
+            len(active_records) >= self._candidate_budget
+            if current_watermark is None
+            else current_watermark[1] > len(active_records)
+        )
         self._cached_watermark = current_watermark
+
+    async def _refresh_active_records(self) -> tuple[MemoryRecord, ...]:
+        """Bring the active pool and its search index up to date.
+
+        Decodes and indexes only what changed, so a search right after a write
+        does not pay for the whole scope again.
+        """
+        read_changes = _store_read(self._memory._store, "active_changes")
+        # Without marks the next refresh starts over, also after a failure below.
+        marks, self._row_marks = self._row_marks, {}
+        if read_changes is None:
+            records = await self._page_records(status=MemoryStatus.ACTIVE)
+            self._fts_index.rebuild(records)
+            self._cached_active_records = records
+            return records
+
+        pool = self._cached_active_records
+        cached = {record.id: record for record in pool}
+        known = {key: mark for key, mark in marks.items() if key in cached}
+        rows = await read_changes(self._scope, known, limit=self._candidate_budget)
+        changed = [record for _, _, record in rows if record is not None]
+        records = tuple(record or cached[key] for key, _, record in rows)
+        removed = cached.keys() - {key for key, _, _ in rows}
+        # A concurrent call may have replaced the pool and index while this one read.
+        replaced = self._cached_active_records is not pool
+        if replaced or not known or len(changed) + len(removed) > len(records) // 4:
+            self._fts_index.rebuild(records)
+        else:
+            for memory_id in removed:
+                self._fts_index.delete(memory_id)
+            for record in changed:
+                self._fts_index.upsert(record)
+        self._cached_active_records = records
+        self._row_marks = {key: mark for key, mark, _ in rows}
+        return records
+
+    async def _overflow_records(
+        self,
+        query: str,
+        *,
+        limit: int,
+        kind: MemoryKind | None,
+        pools: Mapping[MemoryStatus, Sequence[MemoryRecord]],
+        temporal: bool,
+    ) -> tuple[MemoryRecord, ...]:
+        """Find matching records that the truncated *pools* left out.
+
+        The warm pool holds the newest ``candidate_budget`` records. Older ones
+        are looked up through the store's own full-text index, so a memory never
+        becomes unfindable because newer ones were written.
+        """
+        search = _store_read(self._memory._store, "lexical_candidates")
+        # The store's own index holds unstemmed words, so other forms of a word
+        # are looked up by the beginning they share.
+        terms, beginnings = self._fts_index.lookup_words(query)
+        if search is None or not terms:
+            return ()
+        per_channel = max(
+            limit * 4,
+            _OVERFLOW_CANDIDATES_TEMPORAL if temporal else _OVERFLOW_CANDIDATES,
+        )
+        found: dict[str, MemoryRecord] = {}
+        for status, pool in pools.items():
+            known = {record.id for record in pool}
+            for record in await search(
+                self._scope,
+                terms,
+                status=status,
+                kind=kind,
+                limit=per_channel,
+                prefixes=beginnings,
+            ):
+                if record.id not in known:
+                    found.setdefault(record.id, record)
+        return tuple(found.values())
 
     async def active_records_snapshot(self) -> tuple[MemoryRecord, ...]:
         """Return the cached exact-scope active records (refreshing if stale)."""
@@ -908,6 +1031,26 @@ class HybridMemoryRuntime:
             )
             self._superseded_loaded = True
 
+        temporal = self._enable_planning and _has_temporal_filter(plan_preview)
+        truncated_pools: dict[MemoryStatus, Sequence[MemoryRecord]] = {}
+        if self._pool_truncated:
+            truncated_pools[MemoryStatus.ACTIVE] = active_pool
+        if temporal and len(self._cached_superseded_records) >= self._candidate_budget:
+            truncated_pools[MemoryStatus.SUPERSEDED] = self._cached_superseded_records
+        overflow_records: tuple[MemoryRecord, ...] = ()
+        if truncated_pools:
+            overflow_records = await self._overflow_records(
+                (
+                    plan_preview.effective_query
+                    if self._enable_planning
+                    else request.query
+                ),
+                limit=request.limit,
+                kind=kind_filter,
+                pools=truncated_pools,
+                temporal=temporal,
+            )
+
         planned_response = _execute_planned_retrieval(
             scope=request.scope,
             query=request.query,
@@ -918,6 +1061,7 @@ class HybridMemoryRuntime:
             active_records=active_pool,
             graph_active_records=self._cached_active_records,
             superseded_records=self._cached_superseded_records,
+            overflow_records=overflow_records,
             fts_index=self._fts_index,
             vector_cache=self._vector_cache,
             embedding_cache=self._embedding_cache,
@@ -942,6 +1086,8 @@ class HybridMemoryRuntime:
             intent=planned_response.plan.intent,
             ppr_used=bool(planned_response.ppr_hits),
             fts_backend=planned_response.fts_backend,
+            pool_truncated=bool(truncated_pools),
+            overflow_count=len(overflow_records),
         )
         return planned_response
 
@@ -982,6 +1128,8 @@ class HybridMemoryRuntime:
             )
         per_query_limit = min(max(limit * 3, limit), 100)
         responses: list[PlannedRetrievalResponse] = []
+        pool_truncated = False
+        overflow_count = 0
         for text in (query, *extra):
             responses.append(
                 await self.recall_with_plan(
@@ -994,6 +1142,9 @@ class HybridMemoryRuntime:
                     abstention=abstention,
                 )
             )
+            observed = self._last_retrieval_observability
+            pool_truncated = pool_truncated or observed.pool_truncated
+            overflow_count += observed.overflow_count
         primary = responses[0]
         answering = [r for r in responses if not r.abstained]
         candidate_count = sum(r.candidate_count for r in responses)
@@ -1026,6 +1177,8 @@ class HybridMemoryRuntime:
             intent=primary.plan.intent,
             ppr_used=any(bool(r.ppr_hits) for r in responses),
             fts_backend=primary.fts_backend,
+            pool_truncated=pool_truncated,
+            overflow_count=overflow_count,
         )
         return fused_response
 
@@ -1066,24 +1219,9 @@ class HybridMemoryRuntime:
         record = await self._memory.remember(
             content, kind=kind, metadata=metadata, confidence=confidence
         )
-        watermark_fn = getattr(self._memory._store, "scope_watermark", None)
-        if (
-            self._cached_watermark is not None
-            and len(self._cached_active_records) < self._candidate_budget
-            and callable(watermark_fn)
-        ):
-            post_wm = await watermark_fn(self._scope)
-            if (
-                post_wm[0] == self._cached_watermark[0] + 1
-                and post_wm[1] == self._cached_watermark[1] + 1
-            ):
-                self._cached_active_records = (record, *self._cached_active_records)
-                self._fts_index.upsert(record)
-                self._cached_watermark = post_wm
-            else:
-                self._invalidate_projections()
-        else:
-            self._invalidate_projections()
+        # The next recall reads what changed. Patching the pool here would hide
+        # writes that another client made in between.
+        self._invalidate_projections()
         return record
 
     async def get(self, memory_id: str) -> MemoryRecord:
@@ -1099,25 +1237,7 @@ class HybridMemoryRuntime:
         if self._embedding_cache is not None:
             self._embedding_cache.invalidate(memory_id)
         self._graph_index.invalidate(memory_id)
-        watermark_fn = getattr(self._memory._store, "scope_watermark", None)
-        if (
-            self._cached_watermark is not None
-            and len(self._cached_active_records) < self._candidate_budget
-            and callable(watermark_fn)
-        ):
-            post_wm = await watermark_fn(self._scope)
-            if post_wm[0] == self._cached_watermark[0] + 1 and post_wm[1] == max(
-                0, self._cached_watermark[1] - 1
-            ):
-                self._cached_active_records = tuple(
-                    r for r in self._cached_active_records if r.id != memory_id
-                )
-                self._fts_index.delete(memory_id)
-                self._cached_watermark = post_wm
-            else:
-                self._invalidate_projections()
-        else:
-            self._invalidate_projections()
+        self._invalidate_projections()
         return record
 
     async def apply(self, plan: CognitivePlan | ValidatedPlan) -> PlanApplyReceipt:
@@ -1190,6 +1310,7 @@ class SyncHybridMemoryRuntime:
         prefilter_threshold: int = DEFAULT_RUNTIME_PREFILTER_THRESHOLD,
         embedder: SemanticEmbedder | None = None,
         semantic_weight: float = 0.0,
+        language: str = "default",
         projection_store: ScopedProjectionStore | None = None,
         persist_projections: bool = False,
         owns_projection_store: bool = False,
@@ -1210,6 +1331,7 @@ class SyncHybridMemoryRuntime:
             prefilter_threshold=prefilter_threshold,
             embedder=embedder,
             semantic_weight=semantic_weight,
+            language=language,
             projection_store=projection_store,
             persist_projections=persist_projections,
             owns_projection_store=owns_projection_store,
@@ -1232,6 +1354,7 @@ class SyncHybridMemoryRuntime:
         prefilter_threshold: int = DEFAULT_RUNTIME_PREFILTER_THRESHOLD,
         embedder: SemanticEmbedder | None = None,
         semantic_weight: float = 0.0,
+        language: str = "default",
         projection_store: ScopedProjectionStore | None = None,
         persist_projections: bool = False,
         owns_projection_store: bool = False,
@@ -1251,6 +1374,7 @@ class SyncHybridMemoryRuntime:
                 prefilter_threshold=prefilter_threshold,
                 embedder=embedder,
                 semantic_weight=semantic_weight,
+                language=language,
                 projection_store=projection_store,
                 persist_projections=persist_projections,
                 owns_projection_store=owns_projection_store,

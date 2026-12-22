@@ -64,7 +64,7 @@ from .sqlite_provenance import (
 )
 from .sqlite_rebuild import _rebuild
 from .sqlite_recall import _apply_hdv_rerank as _recall_apply_hdv_rerank
-from .sqlite_recall import _recall
+from .sqlite_recall import _lexical_candidates, _recall
 from .sqlite_recall import _rows_to_recall_results as _recall_rows_to_recall_results
 from .sqlite_relations import (
     MemoryRelation,
@@ -81,6 +81,8 @@ from .sqlite_revision import (
     _validate_max_depth,
 )
 from .sqlite_writes import (
+    _active_changes,
+    _active_quarantine_histories,
     _bind_connection,
     _canonical_json,
     _close_cached_connections,
@@ -127,7 +129,10 @@ def _scope_watermark(
         SELECT
             COALESCE((SELECT MAX(rowid) FROM memory_events WHERE scope_key = ?), 0),
             (SELECT COUNT(*) FROM memories WHERE scope_key = ? AND status = ?),
-            COALESCE((SELECT MAX(updated_at) FROM memories WHERE scope_key = ?), '')
+            COALESCE((
+                SELECT entry_hash FROM audit_journal
+                WHERE scope_key = ? ORDER BY seq DESC LIMIT 1
+            ), '')
         """,
         (
             scope.scope_key,
@@ -402,7 +407,12 @@ class SQLiteMemoryStore:
                     conn = self._conn_holder.get_or_open()
                     before_changes = conn.total_changes
                     with _bind_connection(self._path, conn):
-                        result = worker(self._path, *args, **kwargs)
+                        try:
+                            result = worker(self._path, *args, **kwargs)
+                        except UnicodeEncodeError as error:
+                            raise ValidationError(
+                                "text must not contain lone UTF-16 surrogates"
+                            ) from error
                     if (
                         self._conn_holder.conn is conn
                         and conn.total_changes != before_changes
@@ -518,12 +528,55 @@ class SQLiteMemoryStore:
             offset=offset,
         )
 
+    async def active_changes(
+        self, scope: MemoryScope, known: Mapping[str, int], *, limit: int
+    ) -> builtins.list[tuple[str, int, Optional[MemoryRecord]]]:
+        """Return the newest *limit* active rows as ``(id, mark, record)``.
+
+        For keeping an in-memory copy current: *record* is ``None`` for each row
+        whose mark equals the one in *known*, so only changed rows are decoded.
+        """
+        return await self._run(_active_changes, scope, known, limit=limit)
+
+    async def lexical_candidates(
+        self,
+        scope: MemoryScope,
+        terms: Sequence[str],
+        *,
+        status: MemoryStatus = MemoryStatus.ACTIVE,
+        kind: Optional[MemoryKind] = None,
+        limit: int = 200,
+        prefixes: Sequence[str] = (),
+    ) -> builtins.list[MemoryRecord]:
+        """Search the whole exact scope for records matching any of *terms*.
+
+        Candidate generation for the hybrid runtime, not a ranking: up to
+        *limit* content matches plus up to *limit* recall-keyword matches.
+        Words that begin with one of *prefixes* match too; without any, longer
+        terms are used as beginnings themselves.
+        """
+        return await self._run(
+            _lexical_candidates,
+            scope,
+            terms,
+            status=status,
+            kind=kind,
+            limit=limit,
+            prefixes=prefixes,
+        )
+
     async def history(
         self,
         scope: MemoryScope,
         memory_id: str,
     ) -> builtins.list[MemoryHistoryEntry]:
         return await self._run(_history, scope, memory_id)
+
+    async def active_quarantine_histories(
+        self, scope: MemoryScope
+    ) -> dict[str, builtins.list[MemoryHistoryEntry]]:
+        """Return quarantine entries of active memories, keyed by memory id."""
+        return await self._run(_active_quarantine_histories, scope)
 
     async def forget(
         self,
@@ -696,10 +749,12 @@ class SQLiteMemoryStore:
         """Return a content-free change marker for *scope*.
 
         The marker combines the newest ``memory_events`` rowid, the active
-        memory count, and the newest ``memories.updated_at``. It changes
-        whenever the scope's events or active set change; it is not guaranteed
-        to increase monotonically, because ``physically_erase()`` rewrites the
-        database file and rowids are not preserved.
+        memory count, and the head hash of the audit journal. It changes with
+        every journaled write in the scope, block writes included. It does not
+        change when rows are edited outside this API or when ``rebuild()``
+        repairs such an edit, because neither is journaled. It is not
+        monotonic: ``physically_erase()`` rewrites the database file and rowids
+        are not preserved.
         """
         return await self._run(_with_conn, lambda conn: _scope_watermark(conn, scope))
 

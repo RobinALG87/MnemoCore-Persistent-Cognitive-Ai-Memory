@@ -9,6 +9,7 @@ from typing import Literal
 
 from mnemocore.agent_memory import MemoryScope
 
+from .retrieval import DecayConfig
 from .runtime import HybridMemoryRuntime
 
 
@@ -35,7 +36,13 @@ class RuntimeFactory:
         """Return content-free metadata for the runtime currently or last owned."""
         return self._metadata
 
-    async def open(self, *, scope: MemoryScope) -> HybridMemoryRuntime:
+    async def open(
+        self,
+        *,
+        scope: MemoryScope,
+        decay: DecayConfig | None = None,
+        language: str = "default",
+    ) -> HybridMemoryRuntime:
         """Open an owned runtime bound to the explicitly supplied exact scope."""
         if not isinstance(scope, MemoryScope):
             raise TypeError("scope must be a MemoryScope")
@@ -43,7 +50,9 @@ class RuntimeFactory:
             if self._runtime is not None:
                 raise RuntimeError("factory already owns an open runtime")
 
-            runtime = await HybridMemoryRuntime.open(self._sqlite_path, scope=scope)
+            runtime = await HybridMemoryRuntime.open(
+                self._sqlite_path, scope=scope, decay=decay, language=language
+            )
             self._runtime = runtime
             self._metadata = RuntimeMetadata(
                 scope_key=scope.scope_key,

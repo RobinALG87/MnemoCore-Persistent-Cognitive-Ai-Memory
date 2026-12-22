@@ -2,7 +2,7 @@
 
 **Local-first, zero-dependency, bitemporal SQLite memory engine for AI agents**
 
-Version: 7.4.0 · License: MIT · **This file is the single canonical roadmap.**
+Version: 7.5.0 · License: MIT · **This file is the single canonical roadmap.**
 
 ---
 
@@ -15,7 +15,7 @@ retrieval, abstention, and graph reasoning.
 
 ---
 
-## Current Status (`v7.4.0`)
+## Current Status (`v7.5.0`)
 
 Evidence: on release commit `2b63d0ee6a04d77d8ee24b7e85f3bf57ae103d2c` (`v7.1.0`),
 the CI `test-v3` selection (`tests/agent_memory`, `tests/hybrid`,
@@ -30,16 +30,16 @@ retrieval-only replays are freshly reproduced in [PERFORMANCE.md](PERFORMANCE.md
 and the packaging smoke (wheel + sdist, clean venv, entry points, `py.typed`)
 is green.
 
-### Release channel status (verified 2026-12-21)
+### Release channel status (verified 2026-12-22)
 
 | Channel | Published version | Notes |
 | --- | --- | --- |
-| GitHub `main` | `7.4.0` | Merged via PR #83 (`3a2aa7a`) |
-| GitHub Release | `v7.4.0` | Published (`release-publish.yml` run `50797856474`) |
-| PyPI (`mnemocore`) | `7.4.0` | Published; `Development Status :: 5 - Production/Stable` |
-| Hugging Face Model (`Granis87/MnemoCore`) | `7.4.0` | Synced via `hf-sync.yml` run `50798355408` |
-| Hugging Face Space (`Granis87/MnemoCore-Demo`) | `7.4.0` | Synced (`sdk: static`) |
-| Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`) | `7.4.0` | Active (`isLatest=true`), published via GitHub OIDC (`mcp-registry-publish.yml` run `50804622191`) |
+| GitHub `main` | `7.5.0` | Release PR #87 |
+| GitHub Release | `v7.5.0` | Pending publish after merge (`release-publish.yml`) |
+| PyPI (`mnemocore`) | `7.5.0` | Pending publish after release; `Development Status :: 5 - Production/Stable` |
+| Hugging Face Model (`Granis87/MnemoCore`) | `7.5.0` | Pending sync via `release-publish.yml` / `hf-sync.yml` |
+| Hugging Face Space (`Granis87/MnemoCore-Demo`) | `7.5.0` | Pending sync (`sdk: static`) |
+| Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`) | `7.5.0` | Pending publish via GitHub OIDC (`release-publish.yml`) |
 
 See [`CHANGELOG.md`](../CHANGELOG.md) for the per-release record,
 [`PERFORMANCE.md`](PERFORMANCE.md) for the single source of benchmark and latency
@@ -138,18 +138,25 @@ v7.0.0 (2026-12-15) was the consolidation and evidence release; v7.0.1–v7.0.2 
 | 2. Public end-to-end QA benchmarks | LLM-judged LongMemEval QA accuracy from a real run, with verified official prompts and exact cost/model reporting | Offline retrieval-only replays exist for LongMemEval-S and zero-overlap (**retrieval-only, not QA accuracy**). End-to-end QA harnesses (`benchmarks/longmemeval_eval.py`, `benchmarks/locomo_eval.py`) remain offline-verified only. Open: compare judge/answer prompts against official repos, run a budget-guarded pilot, then full run (paid runs require explicit budget approval). LoCoMo is handled under its dataset license and not published as open data. |
 | 3. Consolidation | One implementation per concern, smaller files, wire-or-remove decision per experimental group | Done: `tx.py`, `_surface.py`, thin `SyncHybridMemoryRuntime`, `mnemocore.experimental`, ruff-only tooling. **Open: wire-or-remove review of all 6 experimental groups (36 names) and file-size consolidation (19 of 80 source files under `src/mnemocore/` exceed 800 lines; largest is `agent_memory/portable.py` at 2,111 lines)** |
 | 4. Docs generated from code | Facts that live in code are not copied by hand | Done: `scripts/docs/gen_reference.py` generates MCP tools, CLI commands, constants, and schema tables; `tests/deployment/test_doc_truth_contract.py` enforces version, surface, stability, test-lane, and synthetic benchmark alignment |
-| 5. Swedish and Norwegian tokenization and stopwords | Retrieval that treats Swedish and Norwegian text correctly | Open. FTS5 `unicode61` folds diacritics by default (`remove_diacritics 1`), so `å`, `ä` and `ö` fold to `a` and `o` (for example `får` and `far` match each other). The only stopword list is a minimal English one (`DEFAULT_STOPWORDS`) and there is no stemming. Work: a Swedish and Norwegian test corpus first, then decide tokenizer options, stopwords and stemming by benchmark |
+| 5. Swedish and Norwegian tokenization and stopwords | Retrieval that treats Swedish and Norwegian text correctly | Done as an opt-in profile (`language="nordic"`): word forms, Nordic stopwords and distinct `å/ä/ö/æ/ø`, selectable in Python, CLI, MCP and REST. Test corpora: `benchmarks/nordic_tokenization_eval.py` and `benchmarks/nordic_word_forms.py`. Open: a corpus written by someone else, compounds, and vowel changes (`hand` / `händer`) |
 | 6. Independent security & robustness tests | Tests that do not share the author's assumptions | Open: mutation testing of core packages; fuzzing MCP stdio JSON-RPC framing/arguments and `verify_bundle`/`import_bundle`; running OWASP ASI06 55-case benchmark on exact release; expanding Hypothesis property tests beyond `BinaryHDV` (`tests/test_binary_hdv_properties.py`) |
 
 ### Known gaps
 
 - **Experimental features have no shipped caller.** Each group in `mnemocore.experimental` is either wired into a shipped surface with benchmark evidence or removed; see [FEATURES.md](FEATURES.md).
 - **One-machine baseline.** All latency numbers come from a single Windows machine.
+- **The zero-overlap, `+MQ` and `bm25` replays have not been repeated since `v7.1.0`.** The plain LongMemEval-S replay has, with the same `hybrid_fts5` figures, and anyone with the dataset can repeat it with `benchmarks/longmemeval_retrieval.py`; see [PERFORMANCE.md](PERFORMANCE.md) section 6. The inputs and scripts of the other three are not in the repository.
+- **Exact ties in core `recall()` are ordered by random id.** So are the cut-off of the full-text candidate list, the pre-screen used with an embedding model, and context packing. The hybrid ranking itself no longer does this. On LongMemEval-S at `turn` granularity, 13 of 500 questions got their first ten `recall()` hits in another order from a second database with the same content, and a quality figure changed for 2.
+- **REST builds its search index for every recall request.** The CLI does too, but it is a new process each time. Only the MCP server and long-lived Python runtimes stay warm.
 
 ## After v7 (parking list)
 
 Parked, not scheduled. All future additions preserve the **zero-dependency stdlib core** (`dependencies = []`); heavier accelerators or neural components remain strictly opt-in extras.
 
+- **Semantic search from the CLI and MCP server**: the `[semantic]` extra works from Python only. Validate it with a real embedding model before offering a flag.
+- **Low-confidence hint in search results**: abstention is off by default, so a search with no good match still returns the nearest memories. Add a field that says so, without hiding results.
+- **Warm runtime for REST**: keep one runtime per scope between requests, bounded in number and closed on erase.
+- **`erase()` outside Python**: a CLI command with explicit confirmation. Not over MCP, where a prompt injection could call it.
 - **Dreamer wiring**: connect the `gate=` hook to the deterministic `run_sleep_cycle()` judge in a shipped entry point and expose dream tools over MCP (see [`specs/2026-12-14-bounded-dreamer.md`](specs/2026-12-14-bounded-dreamer.md) §5). Today the CLI `dream` command is plan-only.
 - **Adapter ecosystem**: additional lightweight framework adapters built strictly on top of `AgentMemory` and `HybridMemoryRuntime`; LangGraph and CrewAI adapters already exist in `src/mnemocore/integrations/`, remaining are PydanticAI and coding-agent ecosystems.
 - **Multi-agent conformal calibration**: online calibration-drift diagnostics and benchmark suites across larger multilingual corpora.

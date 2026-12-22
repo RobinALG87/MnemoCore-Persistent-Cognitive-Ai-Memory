@@ -493,7 +493,8 @@ def test_stdio_mcp_trust_tags_protocol_negotiation_and_exit(tmp_path: Path) -> N
     responses = _decode_ndjson(stdout.getvalue())
     # notifications/exit produces no response and terminates before id=7 ping
     assert [r["id"] for r in responses] == [1, 2, 3, 4, 5, 6]
-    assert responses[0]["result"]["protocolVersion"] == "2024-11-05"
+    # The specification asks for the latest supported version here.
+    assert responses[0]["result"]["protocolVersion"] == "2025-11-25"
     assert responses[1]["result"]["protocolVersion"] == "2025-03-26"
 
     tool_descs = {t["name"]: t["description"] for t in responses[2]["result"]["tools"]}

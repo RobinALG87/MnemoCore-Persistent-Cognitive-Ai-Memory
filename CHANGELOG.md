@@ -7,6 +7,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.5.0] - 2026-12-22
+
+### Added
+
+- **Corrections from every surface.** A changed fact could only be replaced from Python; over MCP, the CLI and REST an agent had to store a second, conflicting fact. New: MCP tool `memory_supersede`, CLI commands `supersede`, `get` and `forget`, and `POST /v3/memories/{id}/supersede`. The replaced fact stays in the history. `memory_remember` and `remember` also accept `valid_from` / `valid_to`.
+- **MCP tool annotations and server instructions.** Clients can tell read tools from write tools, and the server says once when to search, store and supersede. Protocol `2025-11-25` is supported.
+- **Swedish and Norwegian search can be switched on.** The Nordic profile existed only inside `ScopedFTSIndex` and no surface could use it. `--language nordic` on `mnemocore-v3 recall`, `compile-context` and `mnemocore-mcp`, and `language="nordic"` on the hybrid runtimes and `create_v3_app`, make `bokning` find `bokningarna` and `nycklar` find `nyckeln`. The default is unchanged, and so is the database.
+
+### Changed
+
+- An MCP client that asks for an unknown protocol version is offered the newest supported one, as the specification asks, instead of the oldest.
+
+### Fixed
+
+- **Memories beyond the candidate budget are found again.** `HybridMemoryRuntime`, and with it CLI `recall` and MCP `memory_search`, kept only the newest `candidate_budget` records (default 5,000) in its warm pool. In a larger scope every older memory was silently unreachable: the answer was "No matching memories found", although core `AgentMemory.recall()` found it. When a scope holds more records than the pool, the whole scope is now also searched through the canonical FTS table and the recall keywords, and the matches are ranked together with the pool. Results within the budget are unchanged. `RetrievalObservability` gains `pool_truncated` and `overflow_count`; `candidate_count` still counts the warm pool only. The test `test_recall_candidate_budget_bounds_paged_scan` had pinned the old behaviour (it asserted that the best match was *not* returned) and was replaced by `test_candidate_budget_bounds_the_pool_without_hiding_older_matches`.
+- **Core `recall()` no longer matches on English stopwords** when the query has other words. "What is the capital of France?" used to return every note containing "what", "is" or "the". A query made only of stopwords is still searched as before.
+- **Lifecycle lookups use the `memory_id` index.** The query planner chose the `(scope_key, status)` index and scanned every active row in the scope per record in `get()` of a superseded memory, `list(status=SUPERSEDED)`, `supersede()`, `forget()`, `quarantine()` and `restore()`. `list()` now sorts ids instead of full rows. No schema or index change.
+- **Admission no longer rejects corrections as duplicates.** With `--admission strict`, "Logs are kept for 90 days" was refused as a `near_duplicate` of "... 30 days" (vector similarity 0.91), so the outdated value stayed active. A near-duplicate must now also use the same words in the same order; numbers, names, negations, signs, units and protocols such as `http` / `https` all count as differences.
+- **Admission recognises common credential formats** it used to let through: `DB_PASSWORD=...`, `JWT_SECRET=...`, `dbPassword: ...`, `{"password": "..."}`, `secret: ...`, "the password is ...", "the token is ...", hyphenated values starting with prose words, and the Swedish, Norwegian and Danish words for password.
+- **Admission no longer mistakes ordinary text for secrets.** Class names, file paths, `PWD=/path` shell notes, prose instructions after `Password:` / `Lösenord:`, image tags, ISO timestamps, commit ids next to the word "API", long Nordic compounds and branch names such as `feature/task-queue-retry-with-backoff` were rejected, and one such memory made `export_bundle()` fail for the whole scope. On 140 bullet points from this repository's docs, 51 were blocked before and none now. Detection of random keys was measured before and after: unchanged at 100% for base62 and base64 keys, 98% (was 100%) for 24-character keys made only of letters.
+- **Experimental contradiction detection** no longer treats settings of different environments as a conflict, so `auto_supersede` cannot replace a staging fact with a production one. A move between environments ("moved from staging to production", "promoted from staging to prod-eu-1", "moved from staging to the production cluster", or a move following another transition in the same note) still replaces the old fact.
+- **`memory_verify` over MCP and stored content.** It checked only the journal chain, so content edited directly in the database passed. It now also re-checks the content commitments; `valid` is true only when both hold, and `chain_valid` / `commitments` give the parts.
+- **CLI output on Windows.** Piped output used the ANSI code page: `remember` with an emoji or an arrow failed after the memory had been written, and exports were not the documented UTF-8. `import` and `onboard --answers` also accept a byte order mark.
+- **One ranking on every surface.** Only the MCP server applied kind-aware decay, so the CLI and REST could order the same hits differently. All three apply it now.
+- **MCP server crashes.** A lone surrogate in a request id or an argument name, or an integer above 4,300 digits, stopped the server.
+- **Mistyped paths and parameters.** `export`, `history`, `get`, `forget` and `supersede` no longer create a database at a mistyped `--db`; `recall`, `stats`, `compile-context` and `dream` say on stderr when they start an empty one. REST `GET` and `DELETE` refuse unknown query parameters instead of using a wider scope.
+- **Cache-stable context on large scopes.** Compiling read the history of every active record one at a time; it now reads the quarantine entries it needs in one query.
+- **Assisted-review templates.** The Claude Code and Codex examples ran as agent `memory-reviewer`, whose exact scope holds no notes. They now use the writing agent's ID.
+- **Strict admission names the duplicate.** A refused duplicate write now includes the ID of the memory it repeats.
+- **`erase()` on Windows with the database open elsewhere.** Any other process holding the file, such as a running MCP server, made every erasure fail, and with a hybrid sidecar open the call failed after the main database had already been rewritten. The rewrite is now written into the open file in one transaction, and the sidecar is scrubbed first.
+- **Leftovers of a killed `erase()`.** A temporary copy holding the text to be erased could stay on disk for good. The next open or erase removes it.
+- **Stalls with several writers on Windows.** The database lock was retried once per second, so a writer could wait up to ten seconds while others kept writing. It is now polled every 1-30 ms.
+- **Bundles give back what was exported.** Metadata numbers were rounded to three decimals; numbers above 9e12 and strings over 100,000 characters made the whole export fail; signed bundles lost block ownership; and `export --allow-secrets` had no counterpart (`import --allow-secrets`, `import_bundle(allow_secrets=True)`). Older releases read the new decimal form as a small mapping, and only for numbers they would have rounded or refused.
+- **Imported times in the future.** A bundle could carry a memory whose `updated_at` lay so far ahead that it could be neither forgotten nor quarantined. Creation and update times are now capped at the time of the import.
+- **`rebuild()` after the clock was set back.** An imported memory that was then changed under an earlier clock made the history impossible to replay. Events now always follow the latest change to the same memory.
+- **`rebuild()` with many forgotten memories.** It scanned the search index once per forgotten, superseded or quarantined memory; it now reads it once.
+- **Relations.** Superseding a relation that had an end date no longer makes the replacement open-ended, and the `reason` given when invalidating a relation is stored in its event.
+- **Lone surrogates** in ids and text raise `ValidationError` instead of `UnicodeEncodeError`.
+- **Time phrases.** "before March 2026", "since yesterday", "until Q1 2026" and similar were read as the period itself; "before March 2026" returned March. The word in front now decides which side is meant.
+- **"Last week" includes its whole first day.** "last week", "past month", "last 7 days" and similar counted back from the minute of the question, so a question asked in the evening missed what was observed earlier on the first day. These periods now start at midnight UTC.
+- **Dates that are not times.** `anthropic-version 2023-06-01` or a dated file name hid every memory from other days. A date now filters only after a word such as "on", "since", "before" or "between"; otherwise it is a search term.
+- **"between 2026-03-15 08:00 and 2026-03-15"** covered the hours before 08:00 instead of the hours after.
+- **The recall part of a compiled context keeps its budget.** Only the memory text was counted, not the id, score and trust shown with it, so a 1,000-token budget gave up to 2,200 tokens. The best hit is now always included when it fits; `pack_context(keep_top_hit=True)` offers the same.
+- **Time-bounded multi-hop recall is faster.** The graph over superseded memories was rebuilt for every query; it is now built once per change.
+- **The same ranking in every process.** For entities shared by many memories, the graph depended on Python's per-process string hashing.
+- **Random ids no longer decide the ranking.** The graph keeps at most eight links per memory, and between equally strong links the random memory id chose. Two databases with the same memories could therefore rank them differently. The oldest link is now kept, and among hits with the same score the newest memory comes first. Links already saved in a hybrid sidecar stay until something stronger replaces them.
+- **A failed write to the hybrid sidecar** (a locked file, for example) was recorded as saved, and the gap survived restarts. The next write now sends the whole graph.
+- **List items.** The first word of a bullet, quote or heading ("- Added ...") was taken for a name and linked unrelated memories.
+- **A semantic model that changes vector size** under the same name made recall raise `ValueError`; stored vectors of the old size are now computed again.
+- **Nordic word forms.** The stemmer missed many common forms (`möte` / `möten`, `nyckel` / `nycklar`, `kollega` / `kolleger`) and merged some different words (including `sommar` / `sommer` collapsing to the stopword `som`). On the word lists in `benchmarks/nordic_word_forms.py` it now links 94-100 % of the forms, up from 50-70 %, and merges 2 of 60 look-alike pairs.
+- **Search right after a write.** A write that did not go through the hybrid runtime itself, which includes every MCP write tool, made the next search read and index all active memories again (about 240 ms at 4,800 memories). Only the changed rows are read now (about 60 ms). A search after a write through the runtime itself takes the same path and got slower (from about 16 to 53 ms), because the shortcut it used could return erased text; see Fixed.
+- **The change check before each recall** read the newest `updated_at` out of every row in the scope. It uses the head of the audit journal instead, so `scope_watermark()` returns that hash as its third value and also changes on writes that touch no memory, such as block edits.
+- **Erased text could still be returned.** A Python process with an open hybrid runtime counted changes to decide whether it was up to date. When another client had erased one memory and written another, the next `remember()` on that runtime hid both changes, and recall kept returning the erased text and missed the new one until the next write. The runtime now reads what changed instead of counting.
+- **Parallel `remember()` calls on one hybrid runtime** raised `TypeError` for most of the calls although the memories were saved, so a retry stored duplicates. A recall at the same time could also list a new memory twice.
+- **Rare short words in large scopes.** Beyond the candidate budget, `port` could be crowded out by hundreds of memories with `portfolio`. The exact word now counts on its own.
+- **Search with a `kind` filter in large scopes** scored older memories of that kind without the full-text index.
+- **A store subclass that overrides `list()`**, to hide records for example, is respected again by the hybrid runtime's faster reads.
+- **Saved Nordic `ScopedFTSIndex` files** are indexed again when they were written with an older stemmer.
+
+### Docs
+
+- **LongMemEval-S retrieval replay repeated** (`n=500`, retrieval-only, not QA accuracy), with a script anyone can run: `benchmarks/longmemeval_retrieval.py`. `hybrid_fts5` without planning gives the figures published for `v7.1.0`. Core `recall()` finds slightly more than before the stopword change. Details in `docs/PERFORMANCE.md` section 6.
+
 ## [7.4.0] - 2026-12-21
 
 ### Added
