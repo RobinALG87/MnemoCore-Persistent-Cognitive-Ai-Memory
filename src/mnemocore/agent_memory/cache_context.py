@@ -47,7 +47,6 @@ from __future__ import annotations
 
 import hashlib
 import math
-import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -74,6 +73,7 @@ from .models import (
 )
 from .provenance import Provenance, extract_provenance
 from .untrusted import escape_untrusted_line as _escape_untrusted_line
+from .untrusted import normalize_text
 
 if TYPE_CHECKING:
     from mnemocore.hybrid.context_packer import PackableItem
@@ -197,7 +197,7 @@ def _escape_header_field(value: str) -> str:
     stay intact while attacker-supplied characters cannot forge header fields
     or split caveats.
     """
-    normalized = unicodedata.normalize("NFKC", value)
+    normalized = normalize_text("NFKC", value)
     escaped = (
         normalized.replace("|", "\\|")
         .replace("[", "\\[")

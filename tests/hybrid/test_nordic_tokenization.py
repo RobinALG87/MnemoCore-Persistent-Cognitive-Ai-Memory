@@ -13,6 +13,7 @@ Verifies:
 
 from __future__ import annotations
 
+import unicodedata
 from datetime import datetime, timezone
 
 import pytest
@@ -93,6 +94,24 @@ def test_nordic_inflections_match_and_respect_scope(use_fts5: bool) -> None:
         assert hits and hits[0].memory_id == "m_a"
         with pytest.raises(Exception):
             fts.search(scope_b, "inställning", limit=5)
+    finally:
+        fts.close()
+
+
+@pytest.mark.parametrize("use_fts5", [True, False])
+@pytest.mark.parametrize("asked", ["NFC", "NFD"])
+@pytest.mark.parametrize("written", ["NFC", "NFD"])
+def test_letters_with_separate_marks_are_the_same_letters(
+    written: str, asked: str, use_fts5: bool
+) -> None:
+    scope = _scope()
+    fts = ScopedFTSIndex(scope, use_fts5=use_fts5, language="nordic")
+    try:
+        text = unicodedata.normalize(written, "Mötet är i Malmö.")
+        fts.rebuild([_rec("met", text), _rec("not", "Mote i Malmo.")])
+        query = unicodedata.normalize(asked, "möte malmö")
+        assert [hit.memory_id for hit in fts.search(scope, query, limit=5)] == ["met"]
+        assert fts.words(text)[0] == fts.informative_terms(query)[0]
     finally:
         fts.close()
 

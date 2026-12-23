@@ -1,0 +1,249 @@
+"""``later_related`` in ``memory_search``: a bounded hint that hides no warning."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Sequence
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from mnemocore.agent_memory import (
+    MemoryKind,
+    MemoryScope,
+    MemoryWrite,
+    SyncAgentMemory,
+    utc_now,
+)
+from mnemocore.mcp.v3_stdio import V3StdioMCPServer, build_parser
+
+SCOPE = MemoryScope(tenant_id="local", user_id="default", agent_id="default")
+START = datetime(2026, 5, 4, 8, 0, tzinfo=timezone.utc)
+QUESTION = {"query": "What is the firing temperature of the kiln?", "limit": 2}
+OLD = (
+    "The firing temperature of the kiln is 1010 C.",
+    "Checked the kiln: a firing temperature of 1010 C is right for the kiln.",
+)
+CHANGE = "Done. Kiln **1010 → 1040**."
+
+
+def _write(db: Path, texts: Sequence[str]) -> list[str]:
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        records = memory.remember_many(
+            [
+                MemoryWrite(
+                    content=text,
+                    kind=MemoryKind.FACT,
+                    confidence=1.0,
+                    observed_at=(START + timedelta(minutes=i)).isoformat(),
+                )
+                for i, text in enumerate(texts)
+            ]
+        )
+    return [record.id for record in records]
+
+
+def _call(
+    db: Path, *calls: tuple[str, dict[str, Any]], **options: Any
+) -> list[dict[str, Any]]:
+    async def run() -> list[dict[str, Any]]:
+        server = await V3StdioMCPServer.open(db, scope=SCOPE, **options)
+        try:
+            return [await server.call_tool(name, args) for name, args in calls]
+        finally:
+            await server.close()
+
+    return asyncio.run(run())
+
+
+def _search(db: Path, **options: Any) -> dict[str, Any]:
+    arguments = {**QUESTION, **options.pop("arguments", {})}
+    return _call(db, ("memory_search", arguments), **options)[0]
+
+
+@pytest.fixture
+def db(tmp_path: Path) -> Path:
+    return tmp_path / "memory.db"
+
+
+def test_a_search_points_to_the_change_it_did_not_rank(db: Path) -> None:
+    ids = _write(db, (*OLD, CHANGE))
+
+    response = _search(db, response_format="full")
+
+    assert {hit["id"] for hit in response["results"]} == set(ids[:2])
+    (item,) = response["later_related"]
+    assert item["id"] == ids[2]
+    assert item["later_than"] == ids[1]
+    assert item["content"] == CHANGE
+    assert item["observed_at"] > max(h["observed_at"] for h in response["results"])
+    assert item["trust"] == response["trust"]
+
+
+def test_the_compact_format_says_untrusted_once(db: Path) -> None:
+    ids = _write(db, (*OLD, CHANGE))
+
+    response = _search(db, response_format="compact")
+
+    (item,) = response["later_related"]
+    assert item == {
+        "id": ids[2],
+        "later_than": ids[1],
+        "kind": "fact",
+        "content": CHANGE,
+        "observed_at": "2026-05-04T08:02:00Z",
+    }
+    assert response["trust"]
+
+
+def test_times_in_one_response_can_be_compared(db: Path) -> None:
+    moments = (START, START, START + timedelta(milliseconds=400))
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        memory.remember_many(
+            [
+                MemoryWrite(
+                    content=text,
+                    kind=MemoryKind.FACT,
+                    confidence=1.0,
+                    observed_at=moment.isoformat(),
+                )
+                for text, moment in zip((*OLD, CHANGE), moments, strict=True)
+            ]
+        )
+
+    response = _search(db, response_format="compact")
+
+    assert [h["observed_at"] for h in response["results"]] == [
+        "2026-05-04T08:00:00.000Z"
+    ] * 2
+    (item,) = response["later_related"]
+    assert item["observed_at"] == "2026-05-04T08:00:00.400Z"
+
+
+@pytest.mark.parametrize("response_format", ["full", "compact"])
+def test_nothing_found_makes_no_claim(db: Path, response_format: str) -> None:
+    _write(db, OLD)
+
+    assert "later_related" not in _search(db, response_format=response_format)
+
+
+def test_results_are_the_same_with_and_without_the_hint(db: Path) -> None:
+    _write(db, (*OLD, CHANGE))
+
+    with_hint, without = _search(db), _search(db, later_related=0)
+
+    assert with_hint.pop("later_related")
+    assert with_hint.keys() == without.keys()
+    for one, other in zip(with_hint["results"], without["results"], strict=True):
+        # Scores fade with the age of a memory, so they differ between two calls.
+        assert one["score"] == pytest.approx(other["score"], abs=1e-3)
+        assert {**one, "score": 0} == {**other, "score": 0}
+
+
+def test_a_long_entry_is_cut_around_the_change(db: Path) -> None:
+    filler = "Nothing of interest happened during this step of the run. " * 80
+    ids = _write(db, (*OLD, f"{filler}Set the kiln from 1010 to 1040 now. {filler}"))
+
+    (item,) = _search(db, response_format="full")["later_related"]
+
+    assert item["id"] == ids[2]
+    assert "Set the kiln from 1010 to 1040 now." in item["content"]
+    assert len(item["content"]) <= 240
+    assert item["content_truncated"] is True
+    assert item["content_length"] > 9_000
+
+
+def test_a_long_entry_with_marked_letters_is_cut_around_the_change(db: Path) -> None:
+    change = "Bytt: gästnätet lösenordet blåbär till hallon."
+    _write(
+        db,
+        (
+            "Lösenordet för gästnätet är blåbär.",
+            "Kontrollerade gästnätet: lösenordet blåbär gäller för gästnätet.",
+            "Inget särskilt hände under den lugna timmen i verkstaden. " * 5 + change,
+        ),
+    )
+
+    (item,) = _search(db, arguments={"query": "gästnätet lösenordet"})["later_related"]
+
+    assert item["content_length"] > len(item["content"])
+    assert change in item["content"]
+
+
+def test_a_stale_derived_entry_keeps_its_warning(db: Path) -> None:
+    _write(db, OLD)
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        source = memory.remember("Glaze card says 1040.", kind=MemoryKind.FACT)
+        derived = memory.remember_derived(CHANGE, source_memory_ids=[source.id])
+        moved = memory.supersede(
+            source.id, "Glaze card says 1060.", effective_at=utc_now().isoformat()
+        )
+
+    (item,) = _search(db)["later_related"]
+
+    assert moved.id != derived.id == item["id"]
+    assert item["source_revised_since_derivation"] is True
+    assert item["stale_source_ids"] == [source.id]
+
+
+@pytest.mark.parametrize("response_format", ["full", "compact"])
+def test_an_entry_says_where_it_comes_from(db: Path, response_format: str) -> None:
+    ids = _write(db, OLD)
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        memory.remember_derived(
+            CHANGE, kind=MemoryKind.FACT, source_memory_ids=ids[:1], metadata={"x": 1}
+        )
+
+    (item,) = _search(db, response_format=response_format)["later_related"]
+
+    assert item["metadata"].keys() == {"provenance"}
+    assert item["metadata"]["provenance"]["derived_from"] == ids[:1]
+
+
+def test_the_whole_entry_can_be_fetched(db: Path) -> None:
+    _write(db, (*OLD, CHANGE))
+    (item,) = _search(db)["later_related"]
+
+    (record,) = _call(db, ("memory_get", {"memory_id": item["id"]}))
+
+    assert CHANGE in json.dumps(record, ensure_ascii=False)
+
+
+def test_hidden_kinds_stay_hidden(db: Path) -> None:
+    _write(db, (*OLD, CHANGE))
+
+    assert "later_related" in _search(db, arguments={"kind": "fact"})
+    assert "later_related" not in _search(db, arguments={"kind": "decision"})
+
+
+@pytest.mark.parametrize("value", [-1, 6, True, "2"])
+def test_the_number_is_validated(db: Path, value: Any) -> None:
+    with pytest.raises(ValueError, match="later_related"):
+        _search(db, later_related=value)
+
+
+def test_the_number_can_be_set_on_the_command_line() -> None:
+    parser = build_parser()
+
+    assert parser.parse_args(["--db", "m.db"]).later_related == 2
+    assert (
+        parser.parse_args(["--db", "m.db", "--later-related", "0"]).later_related == 0
+    )
+
+
+def test_the_tool_says_that_absence_proves_nothing(db: Path) -> None:
+    async def describe() -> str:
+        server = await V3StdioMCPServer.open(db, scope=SCOPE)
+        try:
+            tools = {tool["name"]: tool for tool in server.list_tools()}
+        finally:
+            await server.close()
+        return str(tools["memory_search"]["description"])
+
+    text = asyncio.run(describe())
+
+    assert "later_related" in text
+    assert "proves nothing" in text

@@ -233,7 +233,7 @@ def test_cli_mcp_subcommand_delegates_to_v3_stdio(tmp_path: Path) -> None:
     mcp_out_ro = io.BytesIO()
     assert (
         main(
-            ["mcp", "--db", str(db_path), "--workspace", "w1"],
+            ["mcp", "--db", str(db_path), "--tools", "all", "--workspace", "w1"],
             mcp_stdin=io.BytesIO(req),
             mcp_stdout=mcp_out_ro,
         )
@@ -260,7 +260,16 @@ def test_cli_mcp_subcommand_delegates_to_v3_stdio(tmp_path: Path) -> None:
     mcp_out_rw = io.BytesIO()
     assert (
         main(
-            ["mcp", "--db", str(db_path), "--workspace", "w1", "--allow-write"],
+            [
+                "mcp",
+                "--db",
+                str(db_path),
+                "--tools",
+                "all",
+                "--workspace",
+                "w1",
+                "--allow-write",
+            ],
             mcp_stdin=io.BytesIO(req),
             mcp_stdout=mcp_out_rw,
         )

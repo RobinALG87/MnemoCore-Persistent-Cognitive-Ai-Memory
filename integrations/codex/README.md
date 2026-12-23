@@ -59,3 +59,22 @@ To keep assisted memory review strictly bounded:
 1. Set `--memory-review off` (or remove the `[mcp_servers.mnemocore_review]` block from `.codex/config.toml`).
 2. Optionally remove `.codex/agents/memory-reviewer.toml`.
 3. Start a new Codex session so the review MCP endpoint is no longer loaded.
+
+## Automatic Recall
+
+[`recall-hook.example.json`](recall-hook.example.json) makes Codex search the memory for each prompt and give the matches to the model before it starts. It is separate from the review above, and off until you add it.
+
+1. Install MnemoCore 8.0.0 or later so that `mnemocore-v3` is on `PATH`. **An older version does not know the command and ends with exit code 2, which makes Codex reject every prompt.**
+2. Merge the example into `.codex/hooks.json` in a trusted project, or into `~/.codex/hooks.json` for all projects.
+3. Set `--db` to your database. A relative path is read from the directory the hook runs in, so an absolute path is safer.
+4. Start Codex, review the new hook with `/hooks` and trust it. Codex skips new and changed hooks until you do.
+
+`timeout` is in seconds. Codex replaces hook output above about 2,500 tokens with a preview. The example therefore sets `--max-chars 6000`; lower it if you still see previews.
+
+- **Use the same scope as your MCP server.** `--db`, `--tenant`, `--user`, `--agent` and `--workspace` must match, or nothing is found.
+- **It costs tokens:** up to about 1,500-2,000 for each prompt, and the text stays in the conversation. `--max-chars` and `--limit` lower it.
+- **Stored text enters the conversation without the agent asking for it.** It is marked as untrusted data, but do not use the hook with a scope that untrusted sources write to.
+- **It never stops a prompt.** If something fails, the prompt is sent without memories.
+- **The memory tools still work.** The hook shows what matches the prompt; the agent can search for more.
+
+To turn it off, remove the `UserPromptSubmit` entry from `hooks.json`. All options are in the [CLI reference](../../docs/CLI.md#recall-hook).

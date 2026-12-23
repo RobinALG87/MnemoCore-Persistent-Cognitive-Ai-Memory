@@ -258,6 +258,7 @@ def test_protocol_versions_annotations_and_instructions(tmp_path: Path) -> None:
             {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
         ],
         "--allow-write",
+        "--tools=all",
     )
     assert "memory_supersede" in replies[0]["result"]["instructions"]
     tools = {tool["name"]: tool for tool in replies[1]["result"]["tools"]}

@@ -127,6 +127,11 @@ class TestBitParallelBinaryHDV:
         # Verify feature hash LRU cache is actively hit.
         assert _hash_hdv_feature.cache_info().hits > 0
 
+    def test_votes_do_not_spill_over_between_bits_in_very_long_texts(self) -> None:
+        # Repeating a text multiplies every vote and must leave the majority as is.
+        for text in ("kiln", "kiln temperature", "a b c d"):
+            assert BinaryHDV.encode(f"{text} " * 150_000) == BinaryHDV.encode(text)
+
     def test_bit_parallel_encode_is_fast_and_beats_naive_loop(self) -> None:
         samples = [
             f"Service cluster {i} deployed PostgreSQL read replica in eu-north-1 "

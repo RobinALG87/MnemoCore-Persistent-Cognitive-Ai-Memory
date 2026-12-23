@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The defaults of the MCP server change, so this is a major release (8.0.0). `--tools all --response-format full --max-total-chars 0 --later-related 0` brings back whole texts, every field and the whole tool list; `max_chars: 0` returns whole texts from `memory_get`. The CLI, REST and the database are not affected. In the Python API the order and the fused scores of `recall_multi_query()` results change.
+
+### Changed
+
+- **Breaking: `memory_search` answers are short by default.** They held every matched text whole, so one search could cost a model more than 50,000 tokens. The stored text of one response is now limited to 8,000 characters, shared by its results: long texts are cut to the passages that match best, never inside a number or word of up to 64 characters, and say so with `content_length`. `later_related`, below, can add up to 480. When a search asks several things in `queries`, each gets room. If everything fits, nothing is cut.
+- **Breaking: compact response format.** Values at their default, component scores, metadata other than provenance and repeated trust tags are left out. Every deviation is still there: a superseded status, a lower confidence, changed or unavailable sources. `response_format: "full"` or `--response-format full` has every field.
+- **Breaking: the server lists the tools a model needs.** `memory_search`, `memory_get`, `memory_history`, and with `--allow-write` also `memory_remember`, `memory_supersede` and `memory_forget`. The other definitions were sent with every request of a client that never used them. `--tools all` lists them; programs can call them either way.
+- **Breaking: `memory_get` returns long texts in parts** of up to 12,000 characters, with `next_offset` to read on.
+- **Breaking: `max_chars` in `memory_search` keeps the passages around the match.** It used to keep the first characters of a text, whether or not they had to do with the question.
+- Shorter tool descriptions.
+- **Faster first search with long memories.** Vectors are computed at the first search of a process; for 155 source files that search now takes about 2.7 s instead of 4.3 s. The vectors are the same, bit for bit.
+- **Searches with `queries` rank differently.** The lists were merged with a constant meant for lists of a thousand, which made places 1 and 20 nearly equal: a record that was middling for every query came before the best answer to one of them. That hid answers when one search asked for several things, or when only one wording matched. See [PERFORMANCE.md](docs/PERFORMANCE.md#merging-several-queries). Searches without `queries` are unchanged.
+
+### Added
+
+- **`later_related` in `memory_search`.** When a value was changed several times within hours, the last change is often a short note that ranks below older, longer texts. The response now points to up to two newer memories that reuse the words around the value shown. Results and ranking are unchanged. It is found by shared words, so its absence proves nothing. `HybridMemoryRuntime.find_later()` offers the same in Python.
+- **Automatic recall, off by default.** `mnemocore-v3 recall-hook` searches for the prompt a user just sent and gives the model the matches before it starts, in clients that run a command for each prompt. It only reads, never stops a prompt, says nothing when no memory matches, and keeps its whole output within `--max-chars` (default 8,000). An older MnemoCore does not know the command, and the client then rejects every prompt, so upgrade before you add it. Example configurations for Claude Code and Codex are in `integrations/`.
+- `benchmarks/changed_values_eval.py` measures how often a search shows or points to the latest of several changes, and `benchmarks/compact_search_eval.py` what a shortened text retains.
+
+### Fixed
+
+- **Stored text could stall the escaping of untrusted content.** A memory with a delimiter cut short by a long run of blanks, with thousands of unclosed `<memory_block` tags, or with thousands of accents on one letter, took time that grew with the square of its length: seconds to minutes for 100,000 characters. It now grows in proportion. Fillers and reserved characters that show nothing are removed as well, so they cannot split a delimiter.
+- **Opening an up-to-date database no longer writes to it.** Every start of the CLI or the MCP server changed two bytes of the file. The schema is still validated in full. The first start after `erase()` still sets the journal mode, and MnemoCore processes still take turns on one database.
+- **Nordic search finds letters written with a separate mark.** `möte` typed on a system that stores `o` and the dots as two characters was split into two words. A saved Nordic index is built again once.
+- **`~` in `--db`.** The CLI looked for a directory of that name when it checked whether the database exists.
+
 ## [7.5.0] - 2026-12-22
 
 ### Added

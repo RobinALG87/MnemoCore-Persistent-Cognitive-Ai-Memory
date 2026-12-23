@@ -2,7 +2,7 @@
 
 This guide configures an **opt-in, explicit, proposal-only** memory review subagent inside a single project repository using `mnemocore-mcp --memory-review assisted`.
 
-> **Config note:** [`integrations/claude_code/mcp_config.json`](mcp_config.json) is the standard read-only `mnemocore-mcp` config. For assisted review, add [`mcp.review.example.json`](mcp.review.example.json) as a separate server entry. Do **not** use global `~/.claude/` hooks for assisted memory review.
+> **Config note:** [`integrations/claude_code/mcp_config.json`](mcp_config.json) is the standard read-only `mnemocore-mcp` config. For assisted review, add [`mcp.review.example.json`](mcp.review.example.json) as a separate server entry. Do **not** use global `~/.claude/` hooks for assisted memory review. The optional hook under [Automatic Recall](#automatic-recall) only reads and has nothing to do with the review.
 
 ## What Assisted Review Does
 
@@ -68,3 +68,21 @@ This guide configures an **opt-in, explicit, proposal-only** memory review subag
 1. Set `--memory-review off` (or remove `--memory-review`) or delete the `mnemocore_review` entry from the project `.mcp.json`.
 2. Optionally remove `.claude/agents/memory-reviewer.md`.
 3. Restart Claude Code so MCP servers reload without the review tools.
+
+## Automatic Recall
+
+[`recall-hook.example.json`](recall-hook.example.json) makes Claude Code search the memory for each prompt and give the matches to the model before it starts. It is separate from the review above, and off until you add it.
+
+1. Install MnemoCore 8.0.0 or later so that `mnemocore-v3` is on `PATH`. **An older version does not know the command and ends with exit code 2, which makes Claude Code reject every prompt.** This also holds for everyone who shares your `.claude/settings.json`. The example starts the program directly, without a shell. On Windows that needs the `mnemocore-v3.exe` that `pip` installs, not a `.cmd` or `.bat` file.
+2. Merge the example into `.claude/settings.json` in your project, or `.claude/settings.local.json` to keep it to yourself.
+3. Set `--db` to your database. `${CLAUDE_PROJECT_DIR}` is the root of the project; a relative path would be read from the directory Claude Code is in at the moment.
+
+`timeout` is in seconds. If the search takes longer, the prompt is sent without memories. Claude Code shows the model at most 10,000 characters from a hook and replaces longer output with a preview; `--max-chars` cannot be set above that.
+
+- **Use the same scope as your MCP server.** `--db`, `--tenant`, `--user`, `--agent` and `--workspace` must match, or nothing is found.
+- **It costs tokens:** up to about 2,000-2,500 for each prompt, and the text stays in the conversation. Claude Code also runs it for turns it starts itself, such as `/loop`, scheduled tasks and reports from background agents. `--max-chars` and `--limit` lower the cost.
+- **Stored text enters the conversation without the agent asking for it.** It is marked as untrusted data, but do not use the hook with a scope that untrusted sources write to.
+- **It never stops a prompt.** If something fails, the prompt is sent without memories.
+- **The memory tools still work.** The hook shows what matches the prompt; the agent can search for more.
+
+To turn it off, remove the `UserPromptSubmit` entry from the settings file. All options are in the [CLI reference](../../docs/CLI.md#recall-hook).

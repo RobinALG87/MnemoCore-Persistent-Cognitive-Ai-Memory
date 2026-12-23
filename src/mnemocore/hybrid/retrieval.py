@@ -141,15 +141,18 @@ def _hdv_features(text: str) -> tuple[str, ...]:
     has no candidate.  Feature prefixes keep token and character namespaces
     distinct.
     """
-    features: list[str] = []
-    for token in _tokens(text):
-        features.append(f"token:{token}")
-        padded = f"^{token}$"
-        features.extend(
+    return tuple(f for token in _tokens(text) for f in _token_features(token))
+
+
+def _token_features(token: str) -> list[str]:
+    padded = f"^{token}$"
+    return [
+        f"token:{token}",
+        *(
             f"gram:{padded[index : index + 3]}"
             for index in range(max(1, len(padded) - 2))
-        )
-    return tuple(features)
+        ),
+    ]
 
 
 def _token_set(text: str) -> frozenset[str]:
@@ -238,6 +241,29 @@ def _hash_hdv_feature(feature: str) -> int:
     return int.from_bytes(hashlib.sha256(feature.encode("utf-8")).digest(), "big")
 
 
+# Votes are counted in one integer that holds a 32-bit counter per vector bit, so
+# that adding two integers adds all 256 counters.
+_COUNTER_BYTES = 4
+_EVERY_COUNTER = int.from_bytes(b"\1\0\0\0" * _HDV_BITS, "little")
+_SPREAD_BYTE = tuple(
+    b"".join(bytes((byte >> bit & 1, 0, 0, 0)) for bit in range(8))
+    for byte in range(256)
+)
+_TOP_BIT_AS_DIGIT = b"0" * 128 + b"1" * 128
+
+
+@functools.lru_cache(maxsize=8192)
+def _token_votes(token: str) -> tuple[int, int]:
+    """Return how many features *token* has, and their votes for each bit."""
+    features = _token_features(token)
+    votes = 0
+    for feature, count in Counter(features).items():
+        digest = _hash_hdv_feature(feature).to_bytes(_HDV_BITS // 8, "little")
+        spread = b"".join(map(_SPREAD_BYTE.__getitem__, digest))
+        votes += count * int.from_bytes(spread, "little")
+    return len(features), votes
+
+
 class BinaryHDV:
     """A local deterministic binary hypervector encoder with no external model."""
 
@@ -247,55 +273,24 @@ class BinaryHDV:
     def encode(cls, text: str) -> int:
         """Bundle token hashes into one fixed-width binary hypervector.
 
-        Uses a bit-parallel ripple binary counter over Python arbitrary-precision
-        integers and an ``O(log n_features)`` bit-parallel threshold comparison,
-        producing outputs 100% bit-for-bit identical to per-bit majority voting
-        (with ties resolved to ``1``).
+        The output is bit-for-bit that of a majority vote per bit, with ties
+        resolved to ``1``.  A token's votes are the same wherever it occurs, so
+        they are worked out once and added with the token's multiplicity.
         """
-        features = _hdv_features(text)
-        n_features = len(features)
-        full_mask = (1 << cls.bits) - 1
+        n_features = 0
+        once: dict[int, int] = {}
+        for token, count in Counter(_tokens(text)).items():
+            size, token_votes = _token_votes(token)
+            n_features += count * size
+            once[count] = once.get(count, 0) + token_votes
         if n_features == 0:
-            return full_mask
-
-        # Long texts repeat the same tokens and trigrams many times.  Hash each
-        # distinct feature once and add it with its multiplicity: for every set
-        # bit ``j`` of the count, ripple-add the hash starting at plane ``j``
-        # (adding ``2**j`` to each selected per-bit counter).  The resulting
-        # counters, and therefore the majority vote, are identical to adding
-        # the feature ``count`` times.
-        hash_feature = _hash_hdv_feature
-        planes: list[int] = []
-        for feature, count in Counter(features).items():
-            value = hash_feature(feature)
-            start = 0
-            while count:
-                if count & 1:
-                    while len(planes) < start:
-                        planes.append(0)
-                    carry = value
-                    idx = start
-                    while carry:
-                        if idx == len(planes):
-                            planes.append(carry)
-                            break
-                        plane = planes[idx]
-                        planes[idx] = plane ^ carry
-                        carry = plane & carry
-                        idx += 1
-                count >>= 1
-                start += 1
-
+            return (1 << cls.bits) - 1
+        # Sets a counter's top bit exactly when it reached the threshold.
         threshold = (n_features + 1) // 2
-        num_planes = max(len(planes), threshold.bit_length())
-        ge_mask = full_mask
-        for idx in range(num_planes):
-            plane = planes[idx] if idx < len(planes) else 0
-            if (threshold >> idx) & 1:
-                ge_mask &= plane
-            else:
-                ge_mask |= plane
-        return ge_mask & full_mask
+        votes = sum(count * total for count, total in once.items())
+        votes += _EVERY_COUNTER * ((1 << 31) - threshold)
+        tops = votes.to_bytes(cls.bits * _COUNTER_BYTES, "little")[3::_COUNTER_BYTES]
+        return int(tops.translate(_TOP_BIT_AS_DIGIT)[::-1], 2)
 
     @classmethod
     def similarity_from_vectors(cls, left: int, right: int) -> float:

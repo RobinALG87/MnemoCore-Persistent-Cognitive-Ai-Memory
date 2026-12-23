@@ -200,6 +200,22 @@ Same dataset file (SHA-256 checked), all 500 questions, no embedder, `candidate_
 
 \*On `v7.1.0` without keywords, 1 of 48 pairs ties on exact RRF score with a distractor and breaks ties on generated UUID `memory.id`, yielding `30/48` (`62.5%`) or `31/48` (`64.6%`) across runs.
 
+### Merging Several Queries
+
+A search with `queries` ranks each query on its own and merges the lists by reciprocal rank, `1 / (k + place)`. The usual `k = 60` is meant for lists of about a thousand. Here a list has at most 100 places, and with 60 a record at place 20 for every query came before the best answer to one of them. After `v7.5.0` the constant is 2.
+
+Same code, databases and cached answer-blind reformulations; only the constant differs (`hybrid_fts5`, no embedder, retrieval-only, not QA accuracy). With 60 the LongMemEval-S row above is reproduced exactly.
+
+| Test | Constant | `any@1` | `any@5` | `any@10` | `all@10` | nDCG@10 | `turn@5` | `turn@10` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| LongMemEval-S, `turn`, 500 questions | 60 | 90.4% | 99.4% | 99.6% | 95.2% | 93.6 | 75.0% | 85.4% |
+| LongMemEval-S, `turn`, 500 questions | 2 | 92.0% | 99.2% | 99.6% | 94.8% | 94.5 | 81.8% | 89.2% |
+
+- **Better:** the turn that holds the answer is among the first five for 46 more questions and lost for 12 (sign test, p < 0.001), and among the first ten for 22 more against 3. The differences in the session measures (`any`, `all@10`, nDCG) can be chance.
+- **Zero-overlap pairs:** the right fact comes first for 58.3% instead of 29.2%, and among the first five for 85.4% instead of 64.6%. With `recall_keywords` it comes first for 93.8% instead of 79.2%; the first five are unchanged at 95.8%.
+- **Several questions in one search:** with three unrelated questions about commit messages, the right message is among ten results for 85-92% of the questions, up from 61-74%.
+- **Cost:** when every query is an equally good wording of one question, agreement between the lists is worth more. In 2,597 such searches in source code, with two extra wordings, the right file was among twenty results for 92.9% instead of 93.6%.
+
 ---
 
 ## 7. End-to-End QA Benchmarks (pending)

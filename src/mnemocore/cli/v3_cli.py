@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
+import difflib
 import hashlib
 import json
 import os
@@ -55,6 +57,7 @@ from mnemocore.agent_memory.context import (
 from mnemocore.agent_memory.models import SourceRevision
 from mnemocore.agent_memory.portable import restrict_bundle_file_permissions
 from mnemocore.agent_memory.untrusted import strip_invisible
+from mnemocore.cli import recall_hook
 from mnemocore.hybrid import (
     DecayConfig,
     DreamError,
@@ -68,6 +71,7 @@ from mnemocore.mcp.v3_stdio import DEFAULT_DB_PATH
 _MAX_IMPORT_BUNDLE_BYTES = 100 * 1024 * 1024
 _MAX_ONBOARD_ANSWERS_BYTES = 256 * 1024
 _MAX_LIMIT = 1000
+_MAX_HOOK_LIMIT = 100
 
 
 def _read_bounded_answers_text(answers_arg: str) -> str:
@@ -339,6 +343,37 @@ def build_parser() -> argparse.ArgumentParser:
             f"Maximum derivation lineage depth for revision verdicts "
             f"(1..{MAX_LINEAGE_DEPTH}, default: {DEFAULT_MAX_LINEAGE_DEPTH})."
         ),
+    )
+
+    p_hook = subparsers.add_parser(
+        "recall-hook",
+        help=(
+            "Print the memories that answer a prompt, for a coding client's "
+            "UserPromptSubmit hook (event as JSON on stdin)."
+        ),
+    )
+    _add_common_options(p_hook, suppress_defaults=True)
+    _add_language_option(p_hook)
+    p_hook.add_argument(
+        "--limit",
+        type=int,
+        default=10,
+        help=f"Maximum memories (1..{_MAX_HOOK_LIMIT}, default: 10).",
+    )
+    p_hook.add_argument(
+        "--max-chars",
+        type=int,
+        default=recall_hook.DEFAULT_OUTPUT_CHARS,
+        help=(
+            "Maximum characters of the whole output "
+            f"({recall_hook.MIN_OUTPUT_CHARS}..{recall_hook.MAX_OUTPUT_CHARS}, "
+            f"default: {recall_hook.DEFAULT_OUTPUT_CHARS})."
+        ),
+    )
+    p_hook.add_argument(
+        "--model",
+        default=None,
+        help="Optional caller model ID; records hidden for it are excluded.",
     )
 
     p_history = subparsers.add_parser(
@@ -746,8 +781,24 @@ _EXISTING_DB_REQUIRED_COMMANDS = frozenset(
         "verify",
     }
 )
+_HOOK_COMMAND = "recall-hook"
 # These answer from an empty store on first use, and say so on stderr.
 _EMPTY_DB_NOTICE_COMMANDS = frozenset({"compile-context", "dream", "recall", "stats"})
+
+
+def _names_the_hook(words: Sequence[str]) -> bool:
+    """Whether *words* were meant to run the hook, misspelled or in one piece."""
+    first = {word.split()[0].lower() for word in words if word.strip()}
+    return any("hook" in word for word in first) or bool(
+        difflib.get_close_matches(_HOOK_COMMAND, first, cutoff=0.8)
+    )
+
+
+def _use_client_utf8(stream: Any) -> None:
+    """Write what a hook's client reads: UTF-8, and one character for a line break."""
+    reconfigure = getattr(stream, "reconfigure", None)
+    if callable(reconfigure):
+        reconfigure(encoding="utf-8", errors="replace", newline="\n")
 
 
 def _use_utf8(stream: Any) -> None:
@@ -773,7 +824,7 @@ def _parse_metadata_option(raw: str | None) -> dict[str, Any] | None:
 
 
 def _resolve_common(args: argparse.Namespace) -> tuple[str, MemoryScope, bool]:
-    db_path = args.db if args.db is not None else DEFAULT_DB_PATH
+    db_path = os.path.expanduser(args.db if args.db is not None else DEFAULT_DB_PATH)
     if db_path == ":memory:":
         raise ValueError(
             "--db ':memory:' is not supported; provide a persistent SQLite file path"
@@ -909,6 +960,21 @@ def _emit(
     out.flush()
 
 
+def _parse_arguments(
+    parser: argparse.ArgumentParser, words: list[str]
+) -> tuple[argparse.Namespace, list[str]]:
+    try:
+        args, forwarded = parser.parse_known_args(words)
+        if forwarded and args.command != "mcp":
+            parser.error(f"unrecognized arguments: {' '.join(forwarded)}")
+    except SystemExit as stop:
+        # A client takes 2 from a hook as "reject what the user wrote".
+        if stop.code == 2 and _names_the_hook(words):
+            raise SystemExit(1) from None
+        raise
+    return args, forwarded
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -916,6 +982,7 @@ def main(
     stderr: TextIO | None = None,
     mcp_stdin: BinaryIO | None = None,
     mcp_stdout: BinaryIO | None = None,
+    stdin: BinaryIO | None = None,
 ) -> int:
     if stdout is None:
         _use_utf8(sys.stdout)
@@ -925,11 +992,8 @@ def main(
     err = stderr if stderr is not None else sys.stderr
 
     parser = build_parser()
-    args, forwarded_args = parser.parse_known_args(
-        list(argv) if argv is not None else None
-    )
-    if forwarded_args and args.command != "mcp":
-        parser.error(f"unrecognized arguments: {' '.join(forwarded_args)}")
+    words = list(argv) if argv is not None else sys.argv[1:]
+    args, forwarded_args = _parse_arguments(parser, words)
 
     try:
         db_path, scope, as_json = _resolve_common(args)
@@ -1070,6 +1134,40 @@ def main(
                 else ["No matching memories found."]
             )
             _emit(out, payload, as_json=as_json, text_lines=lines)
+            return 0
+
+        if args.command == _HOOK_COMMAND:
+            if not 1 <= args.limit <= _MAX_HOOK_LIMIT:
+                raise ValueError(f"--limit must be between 1 and {_MAX_HOOK_LIMIT}")
+            low, high = recall_hook.MIN_OUTPUT_CHARS, recall_hook.MAX_OUTPUT_CHARS
+            if not low <= args.max_chars <= high:
+                raise ValueError(f"--max-chars must be between {low} and {high}")
+            source = stdin if stdin is not None else sys.stdin.buffer
+            prompt = recall_hook.read_prompt(source.read())
+            if not Path(db_path).is_file():
+                err.write(f"Note: no database at {db_path}; nothing to recall.\n")
+                return 0
+            if not recall_hook.is_ready(db_path):
+                raise ValueError(
+                    f"{db_path} is not a current MnemoCore database, and a hook leaves "
+                    "it as it is. `mnemocore-v3 stats` upgrades one of an older version."
+                )
+            if stdout is None:
+                _use_client_utf8(out)
+            out.write(
+                asyncio.run(
+                    recall_hook.recall_for_prompt(
+                        db_path,
+                        scope,
+                        prompt,
+                        limit=args.limit,
+                        max_chars=args.max_chars,
+                        language=args.language,
+                        model_id=args.model,
+                    )
+                )
+            )
+            out.flush()
             return 0
 
         if args.command == "history":

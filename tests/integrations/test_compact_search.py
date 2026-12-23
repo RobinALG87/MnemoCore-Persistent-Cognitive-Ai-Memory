@@ -88,8 +88,8 @@ def test_compact_hits_carry_every_deviation_that_full_hits_carry(
 ) -> None:
     db = tmp_path / "chains.db"
     _seed_chains(db)
-    query = {"query": "Atlas port", "limit": 50}
-    full, compact = _search(db, query, {**query, "response_format": "compact"})
+    query = {"query": "Atlas port", "limit": 50, "max_total_chars": 0}
+    full, compact = _search(db, {**query, "response_format": "full"}, query)
 
     assert [h["id"] for h in full["results"]] == [h["id"] for h in compact["results"]]
     seen: set[str] = set()
@@ -187,7 +187,7 @@ def test_abstaining_and_an_unchecked_verdict_are_said_out_loud(tmp_path: Path) -
     assert answer["abstained"] is True
     assert answer["abstention_reason"]
 
-    [full] = _search(db, {"query": "Atlas port"})
+    [full] = _search(db, {"query": "Atlas port", "response_format": "full"})
     unchecked = {
         key: value
         for key, value in full["results"][0].items()
@@ -197,13 +197,13 @@ def test_abstaining_and_an_unchecked_verdict_are_said_out_loud(tmp_path: Path) -
     assert hit["source_revision_checked"] is False
 
 
-def test_unknown_keys_and_provenance_survive_and_metadata_is_bounded(
+def test_unknown_keys_and_provenance_survive_and_other_metadata_is_left_to_get(
     tmp_path: Path,
 ) -> None:
     db = tmp_path / "keys.db"
     with SyncAgentMemory.open(db, scope=SCOPE) as memory:
         memory.remember("Atlas port.", metadata={"path": "a.py", "blob": "x" * 900})
-    [full] = _search(db, {"query": "Atlas port"})
+    [full] = _search(db, {"query": "Atlas port", "response_format": "full"})
     payload = {**full["results"][0], "a_future_warning": True}
     payload["metadata"] = {
         **payload["metadata"],
@@ -212,29 +212,100 @@ def test_unknown_keys_and_provenance_survive_and_metadata_is_bounded(
     }
     [hit] = _surface.compact_recall_hits([payload])
     assert hit["a_future_warning"] is True
-    assert hit["metadata"] == {
-        "path": "a.py",
-        "provenance": {"caveats": ["c" * 600]},
-    }
-    assert hit["metadata_truncated"] is True
+    assert hit["metadata"] == {"provenance": {"caveats": ["c" * 600]}}
+    [plain] = _surface.compact_recall_hits([full["results"][0]])
+    assert "metadata" not in plain
 
 
-def test_times_within_one_second_stay_apart() -> None:
-    base = {
+def _hit(**values: Any) -> dict[str, Any]:
+    moment = "2026-01-01T10:00:00+00:00"
+    return {
         "id": "a",
         "kind": "fact",
         "content": "x",
         "trust": "t",
         "score": 0.5,
+        "confidence": 1.0,
         "metadata": {},
-        "created_at": "2026-01-01T10:00:00.100000+00:00",
+        "observed_at": moment,
+        "valid_from": None,
+        "created_at": moment,
+        **values,
     }
-    early = {**base, "observed_at": "2026-01-01T10:00:00.100000+00:00"}
-    late = {**base, "observed_at": "2026-01-01T10:00:00.900000+00:00"}
-    first, second = _surface.compact_recall_hits([early, late])
+
+
+@pytest.mark.parametrize(
+    ("fractions", "shown"),
+    [
+        (("", ""), ("10:00:00Z", "10:00:00Z")),
+        ((".100000", ".900000"), ("10:00:00.100Z", "10:00:00.900Z")),
+        (
+            (".100001", ".100002"),
+            ("10:00:00.100001+00:00", "10:00:00.100002+00:00"),
+        ),
+    ],
+)
+def test_times_are_as_short_as_they_can_be_and_stay_apart(
+    fractions: tuple[str, str], shown: tuple[str, str]
+) -> None:
+    hits = compact_recall_hits(
+        [_hit(observed_at=f"2026-01-01T10:00:00{f}+00:00") for f in fractions]
+    )
+    assert tuple(hit["observed_at"] for hit in hits) == tuple(
+        f"2026-01-01T{time}" for time in shown
+    )
+
+
+def test_the_write_time_is_given_where_the_observation_time_does_not_order() -> None:
+    first, second, other = compact_recall_hits(
+        [
+            _hit(created_at="2026-01-02T08:00:00.500000+00:00"),
+            _hit(created_at="2026-01-02T08:00:00.400000+00:00"),
+            _hit(observed_at="2026-01-03T00:00:00+00:00"),
+        ]
+    )
+    assert first["created_at"] > second["created_at"]
+    assert "created_at" not in other
+
+
+def test_two_entries_seen_in_one_second_keep_the_order_they_were_seen_in() -> None:
+    """Whole seconds must not hide which of two entries is the newer one."""
+    first, second = compact_recall_hits(
+        [
+            _hit(
+                observed_at="2026-01-01T10:00:00.100000+00:00",
+                created_at="2026-01-01T10:00:00.900000+00:00",
+            ),
+            _hit(
+                observed_at="2026-01-01T10:00:00.200000+00:00",
+                created_at="2026-01-01T10:00:00.800000+00:00",
+            ),
+        ]
+    )
     assert first["observed_at"] < second["observed_at"]
-    [alone] = _surface.compact_recall_hits([early])
-    assert alone["observed_at"] == "2026-01-01T10:00:00Z"
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("confidence", True), ("revalidated", 0), ("valid_to", 0), ("metadata", [])],
+)
+def test_only_the_exact_default_is_left_out(key: str, value: Any) -> None:
+    """``True == 1.0`` in Python, but it is not the value a reader would assume."""
+    payload = {**_hit(), key: value}
+    _surface._drop_silent_values(payload)
+    assert payload[key] is value
+
+
+def test_a_cut_text_is_marked_by_its_length_and_the_common_kind_is_silent() -> None:
+    cut, whole = compact_recall_hits(
+        [
+            _hit(kind="observation", content_truncated=True, content_length=900),
+            _hit(kind="decision"),
+        ]
+    )
+    assert cut["content_length"] == 900 and "content_truncated" not in cut
+    assert "kind" not in cut and whole["kind"] == "decision"
+    assert "content_length" not in whole
 
 
 def test_the_shared_budget_only_touches_responses_that_exceed_it(
@@ -250,11 +321,15 @@ def test_the_shared_budget_only_touches_responses_that_exceed_it(
             )
     query = {"query": "Atlas port"}
     default, whole, tight = _search(
-        db, query, {**query, "max_total_chars": 0}, {**query, "max_total_chars": 2_000}
+        db,
+        query,
+        {**query, "max_total_chars": 0},
+        {**query, "max_total_chars": 2_000},
+        response_format="full",
     )
     assert sum(len(h["content"]) for h in whole["results"]) > 150_000
     assert not any("content_truncated" in hit for hit in whole["results"])
-    for answer, budget in ((default, 12_000), (tight, 2_000)):
+    for answer, budget in ((default, 8_000), (tight, 2_000)):
         assert sum(len(h["content"]) for h in answer["results"]) <= budget
         assert [h["id"] for h in answer["results"]] == [
             h["id"] for h in whole["results"]
@@ -289,19 +364,14 @@ def test_bad_options_are_refused(tmp_path: Path, arguments: dict[str, Any]) -> N
         _search(db, {"query": "x", **arguments})
 
 
-def test_an_absent_valid_from_always_means_unknown() -> None:
-    """A known start is reported, also when it equals the observation time."""
-    moment = "2026-01-01T00:00:00+00:00"
-    hit = {
-        "id": "a",
-        "content": "x",
-        "metadata": {},
-        "score": 1 / 61,
-        "observed_at": moment,
-        "created_at": moment,
-    }
-    known, unknown = compact_recall_hits(
-        [{**hit, "valid_from": moment}, {**hit, "valid_from": None, "score": 1 / 62}]
+def test_valid_from_is_given_when_it_says_something_else_than_observed_at() -> None:
+    same, earlier, unknown = compact_recall_hits(
+        [
+            _hit(valid_from="2026-01-01T10:00:00+00:00", score=1 / 61),
+            _hit(valid_from="2025-06-01T00:00:00+00:00", score=1 / 62),
+            _hit(score=1 / 63),
+        ]
     )
-    assert known["valid_from"] == moment and "valid_from" not in unknown
-    assert known["score"] > unknown["score"]  # fused scores stay apart
+    assert earlier["valid_from"].startswith("2025-06-01")
+    assert "valid_from" not in same and "valid_from" not in unknown
+    assert same["score"] > earlier["score"] > unknown["score"]

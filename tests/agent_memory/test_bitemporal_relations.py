@@ -230,7 +230,7 @@ def test_bitemporal_relations_cli_and_mcp_surfaces(
         try:
             amem = AgentMemory(store, scope)
             rt = HybridMemoryRuntime(amem, scope=scope)
-            ro = V3StdioMCPServer(amem, rt, scope=scope, allow_write=False)
+            ro = V3StdioMCPServer(amem, rt, scope=scope, allow_write=False, tools="all")
             ro_tools = await ro.handle_message(
                 {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
             )
@@ -256,7 +256,7 @@ def test_bitemporal_relations_cli_and_mcp_surfaces(
             assert tl_resp is not None and not tl_resp["result"].get("isError")
 
             # Write-enabled server supports add/invalidate/supersede
-            rw = V3StdioMCPServer(amem, rt, scope=scope, allow_write=True)
+            rw = V3StdioMCPServer(amem, rt, scope=scope, allow_write=True, tools="all")
             rw_tools = await rw.handle_message(
                 {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}}
             )

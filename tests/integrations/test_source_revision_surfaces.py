@@ -115,7 +115,18 @@ def _run_mcp(
     stdout = io.BytesIO()
     assert (
         v3_stdio.main(
-            ["--db", str(db), *SCOPE_ARGS, *flags], stdin=stdin, stdout=stdout
+            [
+                "--db",
+                str(db),
+                "--tools",
+                "all",
+                "--response-format",
+                "full",
+                *SCOPE_ARGS,
+                *flags,
+            ],
+            stdin=stdin,
+            stdout=stdout,
         )
         == 0
     )
@@ -547,7 +558,18 @@ def _run_mcp_content_length(
     stdout = io.BytesIO()
     assert (
         v3_stdio.main(
-            ["--db", str(db), *SCOPE_ARGS, *flags], stdin=stdin, stdout=stdout
+            [
+                "--db",
+                str(db),
+                "--tools",
+                "all",
+                "--response-format",
+                "full",
+                *SCOPE_ARGS,
+                *flags,
+            ],
+            stdin=stdin,
+            stdout=stdout,
         )
         == 0
     )

@@ -25,12 +25,16 @@ MnemoCore integrates cleanly with coding agents and web services through a **zer
 | `--review-max-notes` / `--review-max-input-tokens` / `--review-max-output-tokens` / `--review-max-per-session` | `30` / `6000` / `1200` / `2` | Server-side assisted review budget ceilings. |
 | `--candidate-budget <int>` | `5000` | Newest active records kept ready in memory for ranking. Older records are looked up in the database, so they are still found. |
 | `--language <name>` | `default` | Search profile: `default`, `en`, `nordic`, `sv` or `no`. The last three are the same profile and link Swedish and Norwegian word forms. |
+| `--tools core\|all` | `core` | Tools listed to the client. `core`: `memory_search`, `memory_get`, `memory_history`, and with `--allow-write` also `memory_remember`, `memory_supersede`, `memory_forget`, with `--allow-export` also `memory_export`. `all` adds the tools for operators and integrations. The flag shortens the list and is no access control: an unlisted tool can still be called if the other flags permit it. |
+| `--response-format full\|compact` | `compact` | Default `memory_search` payload. `compact` leaves out values at their default, component scores and metadata other than provenance. |
+| `--max-total-chars <int>` | `8000` | Characters of stored text in one `memory_search` response, shared by its results. Longer texts are cut to the passages that match best. `0`: no limit. |
+| `--later-related <int>` | `2` | How many newer memories (0 to 5) `memory_search` may point to in `later_related`, on top of the limit above (at most 240 characters each). |
 | `--max-payload-bytes <int>` | `1048576` | Maximum JSON-RPC message body size. |
 
 ### Safety Invariants in MCP
 - **Read-only by default**: Without `--allow-write` or `--allow-export`, only read-only tools are advertised and dispatchable.
-- **Untrusted content framing**: Every returned record, recall hit, history entry, and review item carries `"trust": "untrusted-stored-content"` (and delimiter-wrapped `framed_text` in assisted review).
-- **Source-revision markers without writes**: `memory_search` and `memory_get` return `source_revised_since_derivation`, `stale_source_ids` and `revalidated` for each record, and `memory_compile_cache_context` marks stale derived records `[SOURCE REVISED SINCE DERIVATION]` and reports budget drops in `skipped_count` / `skipped_ids` (capped at 100). These verdicts are computed on read, so they work in the default read-only mode. Clearing one with `memory_revalidate` is a write tool, served only with `--allow-write` and never in `--memory-review assisted` mode.
+- **Untrusted content framing**: Every response with stored text carries `"trust": "untrusted-stored-content"`; single records, history entries, review items and the hits of a `full` search response carry it as well (and delimiter-wrapped `framed_text` in assisted review).
+- **Source-revision markers without writes**: `memory_search` and `memory_get` return `source_revised_since_derivation`, `stale_source_ids` and `revalidated` (a `compact` search response only where they differ from their default, and `source_revision_checked: false` if a memory was not checked), and `memory_compile_cache_context` marks stale derived records `[SOURCE REVISED SINCE DERIVATION]` and reports budget drops in `skipped_count` / `skipped_ids` (capped at 100). These verdicts are computed on read, so they work in the default read-only mode. Clearing one with `memory_revalidate` is a write tool, served only with `--allow-write` and never in `--memory-review assisted` mode.
 - **Online-only MCP outcomes**: `memory_record_outcome` accepts only `source="online"` (explicitly rejecting `counterfactual` or `verified_check` without recording) so untrusted MCP calls can never manipulate utility rankings, hiding, or retirement.
 - **Isolated assisted review mode (`--memory-review assisted`)**:
   - Exposes **only** the 3 review tools (`memory_maintenance_status`, `memory_review_next`, `memory_review_submit`) — general memory, write, and export tools are completely hidden and rejected on direct JSON-RPC calls.
@@ -47,6 +51,7 @@ Project-scoped Claude Code templates live in [`integrations/claude_code/`](../in
 - **Standard MCP config**: [`integrations/claude_code/mcp_config.json`](../integrations/claude_code/mcp_config.json)
 - **Dedicated Assisted-Review MCP config**: [`integrations/claude_code/mcp.review.example.json`](../integrations/claude_code/mcp.review.example.json)
 - **Project-scoped reviewer subagent**: [`integrations/claude_code/memory-reviewer.md`](../integrations/claude_code/memory-reviewer.md)
+- **Automatic recall for each prompt (opt-in)**: [`integrations/claude_code/recall-hook.example.json`](../integrations/claude_code/recall-hook.example.json)
 
 Minimal read-only `.mcp.json` example:
 
@@ -69,6 +74,12 @@ Minimal read-only `.mcp.json` example:
 
 Add `--allow-write --admission strict` only when you want the agent to persist new memories. For explicit, on-demand, proposals-only review, use a **separate** MCP entry pointing at `mnemocore-mcp --memory-review assisted --workspace my-project --review-approved-file .mnemocore/review-approved-ids.txt`.
 
+### Automatic recall
+
+With the MCP server alone, the agent decides when to search. [`mnemocore-v3 recall-hook`](CLI.md#recall-hook) searches for every prompt and gives the model the matches before it starts. It works in Claude Code and Codex, changes no memory, and is off unless you add it to the client's configuration. It needs MnemoCore 8.0.0: with an older version, the client rejects every prompt.
+
+It costs up to about 2,000-2,500 tokens for each prompt, and stored text reaches the model without the agent asking for it. The text is marked as untrusted data, but do not use the hook with a scope that untrusted sources write to.
+
 ---
 
 ## 3. OpenAI Codex Integration
@@ -77,6 +88,7 @@ Project-scoped OpenAI Codex templates live in [`integrations/codex/`](../integra
 
 - **Setup & Host Tool-Inheritance Notes**: [`integrations/codex/README.md`](../integrations/codex/README.md)
 - **Subagent & MCP TOML example**: [`integrations/codex/memory-reviewer.toml`](../integrations/codex/memory-reviewer.toml)
+- **Automatic recall for each prompt (opt-in)**: [`integrations/codex/recall-hook.example.json`](../integrations/codex/recall-hook.example.json)
 
 Because some hosts inherit parent MCP server tools into subagents, keep the assisted-review server on a dedicated `--memory-review assisted` endpoint and follow the isolation checklist in [`integrations/codex/README.md`](../integrations/codex/README.md).
 

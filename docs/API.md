@@ -114,10 +114,12 @@ Bounded, proposals-only memory consolidation; full contract and agent procedure 
 
 ## 2. Stdio MCP JSON-RPC Tools (`mnemocore-mcp`)
 
+A client is given the tools a model needs: `memory_search`, `memory_get`, `memory_history`, and with `--allow-write` also `memory_remember`, `memory_supersede` and `memory_forget`, with `--allow-export` also `memory_export`. Start the server with `--tools all` to list every tool below. Unlisted tools can still be called if the other flags permit it.
+
 | Mode / Flag | Tool Name | Behavior |
 | --- | --- | --- |
-| **Read-only** *(default)* | `memory_search` | Hybrid recall in bound scope with pre-truncation `hidden_memory_ids`, optional `kind` filter and optional `max_depth` (1 to 256, default 16). Each result carries `source_revised_since_derivation`, `stale_source_ids`, `unavailable_source_ids`, `revalidated`, `eligibility_changed_since_review` and `review_current`. Optional `queries` (up to 6 caller-written reformulations, 500 characters each, 2,000 in total) are fused with the primary query by reciprocal rank fusion (`score_kind: "rrf_normalized"`; abstains only if every query abstains). Optional `max_chars` (80-4,000) truncates each returned content (`content_truncated: true`). |
-| **Read-only** | `memory_get` | Fetch one record by `memory_id` (supports `include_forgotten`, `include_quarantined`, `max_depth`), with the same source-revision keys as `memory_search`. |
+| **Read-only** *(default)* | `memory_search` | Hybrid recall in bound scope with pre-truncation `hidden_memory_ids`, optional `limit` (1 to 100, default 10), `kind` filter and `max_depth` (1 to 256, default 16). Optional `queries` (up to 6 caller-written reformulations, 500 characters each, 2,000 in total) are fused with the primary query by reciprocal rank fusion, which favours the best hit of each query over one that is middling for all (`score_kind: "rrf_normalized"`; abstains only if every query abstains). Stored text is limited to `max_total_chars` for all results together (default 8,000; at least 1,000, or 0 for no limit) and optionally to `max_chars` for each (80-4,000); see [Search responses](#search-responses). |
+| **Read-only** | `memory_get` | Fetch one record by `memory_id` with all its fields and the source-revision keys (supports `include_forgotten`, `include_quarantined`, `max_depth`). A text longer than `max_chars` (default 12,000; at least 80, or 0 for no limit) comes in parts with `content_offset`, `content_length` and, until the last part, `next_offset` to pass as `offset`. No part ends inside a number or word of up to 64 characters. |
 | **Read-only** | `memory_history` | Return immutable audit history entries for `memory_id`. |
 | **Read-only** | `memory_stats` | Return counts by status and active kind for the bound scope. |
 | **Read-only** | `memory_blocks_list` | List pinned core memory blocks in the bound scope. |
@@ -145,6 +147,17 @@ Bounded, proposals-only memory consolidation; full contract and agent procedure 
 | **`--memory-review assisted`** *(isolated)* | `memory_review_submit` | Validate proposals-only findings with live revision re-checks and zero DB mutations. |
 
 ---
+
+### Search responses
+
+`memory_search` answers in one of two forms, chosen with `response_format` or, for the whole server, `--response-format`.
+
+- **`compact`** (default) leaves out what is at its default, so what is there says something. A missing `status` means `active`, a missing `confidence` 1.0, a missing `kind` `observation`, and a missing source-revision key that the check found nothing. A memory that was not checked says `source_revision_checked: false`. `valid_from` is given where it differs from `observed_at`, and `created_at` where several results have the same `observed_at`. Metadata other than `provenance` is read with `memory_get`. The trust tag stands once, on the response.
+- **`full`** has every field of every result, the scope and the `observability` block.
+
+Long texts are cut to the passages that match the question best, over all results together. Every result keeps at least one, so with very many results the limit can be exceeded. A passage counts for the one wording in `query` and `queries` it answers best, so several questions can share one search. A text is not cut to leave out less than a passage if there is room for it. Passages are verbatim and joined by `…`, and a cut splits no number or word of up to 64 characters. A path or address of up to 64 characters is also kept whole, unless `max_chars` leaves no room for it. `content_length` is then the length of the whole text (`full` also says `content_truncated: true`), and `memory_get` reads it.
+
+`later_related`, when present, lists up to two newer memories that are not among the results but reuse the words around the value shown, so the value may have changed since. `later_than` names the result. It is found by shared words: its absence does not mean that nothing changed. A search that is limited to a date, in `query` or `queries`, gets none; a date that the search does not recognise as one, such as "May 5", does not count. `--later-related 0` turns it off; in Python, `HybridMemoryRuntime.find_later()` returns the same as `LaterRelated` items.
 
 ### Recall keywords
 

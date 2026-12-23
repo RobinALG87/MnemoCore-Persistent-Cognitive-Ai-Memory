@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from typing import Literal
 
 DELIMITER_PLACEHOLDER = "[ESCAPED_CONTENT_DELIMITER]"
 MEMORY_BLOCK_PLACEHOLDER = "[ESCAPED_MEMORY_BLOCK_TAG]"
@@ -42,12 +43,15 @@ _EXTRA_LINE_SEPARATORS = (
 # separators, spaces between chevrons, and flexible ``:TAG`` suffixes.
 # Normalization/invisible-character removal happens first, so zero-width,
 # variation-selector, and full-width obfuscation is already collapsed.
+# Two blank-space runs never meet in these patterns: a separator is optional
+# together with the blanks after it. Stored text could otherwise make a match
+# attempt take quadratic time.
 _EMBEDDED_DELIMITER_RE = re.compile(
-    r"<\s*<\s*<\s*(?:E\s*N\s*D\s*[_-]?\s*)?"
-    r"U\s*N\s*T\s*R\s*U\s*S\s*T\s*E\s*D\s*[_-]?\s*"
-    r"S\s*T\s*O\s*R\s*E\s*D\s*[_-]?\s*"
-    r"C\s*O\s*N\s*T\s*E\s*N\s*T"
-    r"(?:\s*:\s*[^>\r\n]{1,64})?\s*>\s*>\s*>",
+    r"<\s*<\s*<\s*(?:E\s*N\s*D\s*(?:[_-]\s*)?)?"
+    r"U\s*N\s*T\s*R\s*U\s*S\s*T\s*E\s*D\s*(?:[_-]\s*)?"
+    r"S\s*T\s*O\s*R\s*E\s*D\s*(?:[_-]\s*)?"
+    r"C\s*O\s*N\s*T\s*E\s*N\s*T\s*"
+    r"(?::\s*(?:[^\s>][^>\r\n]{0,63}\s*)?)?>\s*>\s*>",
     re.IGNORECASE,
 )
 
@@ -62,7 +66,7 @@ _CLOSING_MEMORY_BLOCK_TAG_RE = re.compile(
 # Broad matcher for any opening, closing, letter-spaced, or attribute-bearing
 # ``memory_block`` tag (including ``< /memory_block>`` and ``</memory_block x>``).
 _MEMORY_BLOCK_TAG_RE = re.compile(
-    r"<\s*/?\s*M\s*E\s*M\s*O\s*R\s*Y\s*_?\s*B\s*L\s*O\s*C\s*K\b[^>]*>",
+    r"<\s*(?:/\s*)?M\s*E\s*M\s*O\s*R\s*Y\s*(?:_\s*)?B\s*L\s*O\s*C\s*K\b[^>]*>",
     re.IGNORECASE,
 )
 _CACHE_BREAKPOINT_RE = re.compile(
@@ -78,9 +82,59 @@ _MNEMOCORE_DIRECTIVE_RE = re.compile(
 )
 
 
+# Characters that show nothing although Unicode does not class them as format
+# characters: joiners, fillers, variation selectors and reserved code points.
+_IGNORABLE_RANGES = (
+    (0x034F, 0x034F),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x2065, 0x2065),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0xE0000, 0xE0FFF),
+)
+
+
+# Unicode puts the marks on one letter in order, which takes quadratic time for many
+# of them. No language has more than 30 (UAX #15), and U+034F ends such a run. A few
+# characters are no such marks themselves but are taken apart into them.
+_BECOME_MARKS = "\u0f73\u0f75\u0f81\uff9e\uff9f"
+_LONG_MARK_RUN_RE = re.compile(r"(?:[^\w\s\x00-\u02ff]|[\uff9e\uff9f]){31,}")
+_MARK_JOINER = "\u034f"
+
+
+def normalize_text(form: Literal["NFC", "NFD", "NFKC", "NFKD"], text: str) -> str:
+    """Return ``unicodedata.normalize(form, text)``, in linear time for any text.
+
+    Only runs of more than 30 marks can differ, in the order of the marks.
+    """
+    if text.isascii() or not _LONG_MARK_RUN_RE.search(text):
+        return unicodedata.normalize(form, text)
+
+    def _split(match: re.Match[str]) -> str:
+        parts: list[str] = []
+        marks = 0
+        for char in match.group():
+            is_mark = unicodedata.combining(char) or char in _BECOME_MARKS
+            marks = marks + 1 if is_mark else 0
+            if marks > 30:
+                parts.append(_MARK_JOINER)
+                marks = 1
+            parts.append(char)
+        return "".join(parts)
+
+    split = _LONG_MARK_RUN_RE.sub(_split, text)
+    return unicodedata.normalize(form, split).replace(_MARK_JOINER, "")
+
+
 def _is_invisible_or_control(ch: str, *, preserve_newlines: bool) -> bool:
     code = ord(ch)
-    if code == 0x034F or 0xFE00 <= code <= 0xFE0F or 0xE0100 <= code <= 0xE01EF:
+    if code < 0x80:
+        return not ch.isprintable() and not (preserve_newlines and ch in "\n\r\t")
+    if any(low <= code <= high for low, high in _IGNORABLE_RANGES):
         return True
     category = unicodedata.category(ch)
     if category in ("Cf", "Co", "Cs"):
@@ -95,15 +149,15 @@ def _is_invisible_or_control(ch: str, *, preserve_newlines: bool) -> bool:
 def strip_invisible(text: str, *, preserve_newlines: bool = True) -> str:
     """Apply NFKC normalization and remove invisible/control Unicode characters.
 
-    Strips ``Cf`` (format), ``Co`` (private use), ``Cs`` (surrogates),
-    ``U+034F`` (Combining Grapheme Joiner), Variation Selectors
-    (``U+FE00..U+FE0F`` and ``U+E0100..U+E01EF``), and ``Cc`` control
+    Strips ``Cf`` (format), ``Co`` (private use), ``Cs`` (surrogates), other
+    characters that show nothing (``U+034F``, fillers such as ``U+3164``,
+    variation selectors and reserved ``U+E0000..U+E0FFF``), and ``Cc`` control
     characters (preserving ``\\n``, ``\\r``, and ``\\t`` when
     ``preserve_newlines=True``, and stripping all ``Cc`` otherwise).
     """
     if not isinstance(text, str):
         raise TypeError("text must be a string")
-    normalized = unicodedata.normalize("NFKC", text)
+    normalized = normalize_text("NFKC", text)
     return "".join(
         ch
         for ch in normalized
@@ -143,6 +197,14 @@ def _neutralize_comment_markers(text: str) -> str:
     )
 
 
+def _neutralize_block_tags(text: str) -> str:
+    # Nothing after the last ">" can match, and looking there for the end of each
+    # of many unclosed tags would take quadratic time.
+    end = text.rfind(">") + 1
+    tags = _MEMORY_BLOCK_TAG_RE.sub(MEMORY_BLOCK_PLACEHOLDER, text[:end])
+    return tags + text[end:]
+
+
 def _normalize_extra_line_separators(text: str) -> str:
     for separator in _EXTRA_LINE_SEPARATORS:
         if separator in text:
@@ -173,8 +235,7 @@ def sanitize_block_text(text: str) -> str:
     cleaned = _neutralize_breakpoints(cleaned)
     cleaned = _neutralize_comment_markers(cleaned)
     cleaned = _CLOSING_MEMORY_BLOCK_TAG_RE.sub(r"<\\/memory_block\1", cleaned)
-    cleaned = _MEMORY_BLOCK_TAG_RE.sub(MEMORY_BLOCK_PLACEHOLDER, cleaned)
-    return cleaned
+    return _neutralize_block_tags(cleaned)
 
 
 def sanitize_block_description(text: str) -> str:
@@ -212,7 +273,7 @@ def escape_untrusted_line(text: str) -> str:
     prepared = _normalize_extra_line_separators(text)
     cleaned = neutralize_delimiters(prepared)
     cleaned = cleaned.replace(_EXACT_MEMORY_BLOCK_CLOSE, _ESCAPED_MEMORY_BLOCK_CLOSE)
-    cleaned = _MEMORY_BLOCK_TAG_RE.sub(MEMORY_BLOCK_PLACEHOLDER, cleaned)
+    cleaned = _neutralize_block_tags(cleaned)
     cleaned = _neutralize_breakpoints(cleaned)
     cleaned = _neutralize_comment_markers(cleaned)
     cleaned = _normalize_extra_line_separators(cleaned)
@@ -226,6 +287,7 @@ __all__ = [
     "MEMORY_BLOCK_PLACEHOLDER",
     "escape_untrusted_line",
     "neutralize_delimiters",
+    "normalize_text",
     "sanitize_block_description",
     "sanitize_block_text",
     "strip_invisible",
