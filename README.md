@@ -10,6 +10,7 @@
   <a href="https://registry.modelcontextprotocol.io/v0/servers?search=mnemocore"><img src="https://img.shields.io/badge/MCP%20Registry-io.github.RobinALG87%2Fmnemocore--mcp-111827?style=flat-square" alt="Official MCP Registry" /></a>
   <a href="https://glama.ai/mcp/servers/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory"><img src="https://glama.ai/mcp/servers/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory/badges/score.svg" alt="Glama MCP" /></a>
   <a href="https://huggingface.co/spaces/Granis87/MnemoCore-Demo"><img src="https://img.shields.io/badge/%F0%9F%A7%A0%20Live%20Demo-Hugging%20Face%20Space-FFD21E?style=flat-square" alt="Interactive Hugging Face Demo" /></a>
+  <a href="https://huggingface.co/spaces/memroi/memroi-leaderboard"><img src="https://img.shields.io/badge/MemROI%20v9-107.6%2F110%20(%231%20memory%20arm)-0f766e?style=flat-square" alt="MemROI Leaderboard" /></a>
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/Core%20Dependencies-Zero%20(stdlib)-2ea44f?style=flat-square" alt="Zero Core Dependencies" />
   <img src="https://img.shields.io/badge/Persistence-SQLite%20Bitemporal-003B57?style=flat-square" alt="SQLite Bitemporal" />
@@ -27,6 +28,17 @@ MnemoCore gives an AI agent durable memory in a single SQLite file. There is no 
 - **Hybrid retrieval without an LLM — boosted by your running agent (v7.x).** SQLite FTS5 BM25 plus 256-bit binary vectors, with optional agent-supplied search `queries` and write-time `keywords` fused locally via RRF (local ONNX embeddings are an optional extra).
 - **Auditable.** Hash-chained audit journal, content commitments, physical `erase()`, provenance tracking with quarantine, read-time flags on derived notes whose sources were revised, and portable hash-verified bundles.
 - **Three ways in.** A Python API, the `mnemocore-v3` CLI, and a stdio MCP server (`mnemocore-mcp`, read-only tools by default). An optional FastAPI app is available. "Read-only" gates the *tool surface*: the store file is still opened for reading, so point `--db` at an existing database if you need a read-only mount.
+
+Independent end-to-end benchmark ([MemROI `v9-season1`](https://huggingface.co/spaces/memroi/memroi-leaderboard), `mnemocore==7.5.0` as-shipped, 5 repeats, zero LLM/embedding calls, [dataset](https://huggingface.co/datasets/memroi/memroi-benchmark/tree/v9-season1)):
+
+| Metric | MnemoCore `v7.5.0` | Rank / Context |
+| --- | --- | --- |
+| Judged fields | **107.6 / 110** (`97.8%`) | **#1** of 14 memory arms (`raw_history`: `109.2`) |
+| Literal fields (no judge) | **100.2 / 110** | **#1** of 14 memory arms |
+| Manual audit | **107.2 / 110** (`W=2.8`, `U=0.0`) | **#2** of 14 memory arms (`claude_mem`: `107.8`) |
+| Build cost / MemROI Index (`λ=10, k=10`) | **$0.00** / **23.56** (`20.47–28.69`) | **#6 / 16** overall (`agent×=10.01`, un-truncated payloads; `sqlite_fts5`: `−3.10`) |
+
+> *Honest note:* `v7.5.0` `memory_search` defaults to un-truncated verbatim records (including large tool dumps), keeping `agent×` at `10.01×` `no_memory`. Response-budgeted, match-centered excerpts + opt-in compact MCP output are planned for `v7.6.0`.
 
 Offline retrieval-only replays (`v7.1.0`, `mode=hybrid_fts5`, `embedder=None` — **retrieval-only, not QA accuracy**; see [docs/PERFORMANCE.md](docs/PERFORMANCE.md)):
 
