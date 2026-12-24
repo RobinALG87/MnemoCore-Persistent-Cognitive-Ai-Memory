@@ -36,18 +36,18 @@ retrieval, abstention, and graph reasoning.
 
 | Channel | Status | Notes |
 | --- | --- | --- |
-| GitHub `main` | `8.0.0` | Pending release PR merge |
-| GitHub Release | `v8.0.0` | Pending publish after merge (`release-publish.yml`) |
-| PyPI (`mnemocore`) | `8.0.0` | Pending publish after release; `Development Status :: 5 - Production/Stable` |
-| Hugging Face Model (`Granis87/MnemoCore`) | `8.0.0` | Pending sync via `release-publish.yml` / `hf-sync.yml` |
-| Hugging Face Space (`Granis87/MnemoCore-Demo`) | `8.0.0` | Pending sync (`sdk: static`) |
-| Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`) | `8.0.0` | Pending publish via GitHub OIDC (`release-publish.yml`) |
+| GitHub `main` | `8.0.0` | Live (`c69b1b77`, CI green on Python 3.10–3.13) |
+| GitHub Release | `v8.0.0` | Published 2026-12-24 (`release-publish.yml` green) |
+| PyPI (`mnemocore`) | `8.0.0` | Live; `Development Status :: 5 - Production/Stable` |
+| Hugging Face Model (`Granis87/MnemoCore`) | `8.0.0` | Synced via `hf-sync.yml` (`_version.py` == `8.0.0`) |
+| Hugging Face Space (`Granis87/MnemoCore-Demo`) | `8.0.0` | Live (`sdk: static`, synced via `hf-sync.yml`) |
+| Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`) | `8.0.0` | Active (`isLatest: true`), published via GitHub OIDC |
 
 ### Planned for `v8.1`
 
 - **Removal of alternative experimental retriever and projections** (deferred from `v8.0.0`): `DeterministicHybridRetriever`, `MemoryTier`, `TierProjection`, `GraphProjection`, `rebuild_tier_projection`, and `rebuild_graph_projection` in `mnemocore.experimental` remain classified `remove` and are scheduled for removal in `v8.1` unless a benchmark demonstrates a capability not covered by `HybridRetriever` and `ScopedProjectionStore`.
 
-Evidence: local Windows verification (CPython 3.12) reports **2,750 collected / 2,748 passed, 0 failed, 2 skipped** in the CI `test-v3` selection (plus clean `ruff`, `mypy`, `bandit`, `check_links.py`, and `gen_reference.py --check`); Linux CI verifies Python 3.10–3.13 on the release PR. Prior baseline evidence on `v7.5.0` (`ed7af5e`) and `v7.1.0` (`2b63d0e`) is recorded in [TEST_LANES.md](TEST_LANES.md) and [PERFORMANCE.md](PERFORMANCE.md).
+Evidence: Linux CI (`test-v3`, Python 3.10–3.13) reports **2,750 collected / 2,745 passed, 0 failed, 5 skipped** (coverage `88.27%` / `88.26%`); local Windows verification (CPython 3.12) reports **2,750 collected / 2,748 passed, 0 failed, 2 skipped** (plus clean `ruff`, `mypy`, `bandit`, `check_links.py`, and `gen_reference.py --check`). Prior baseline evidence on `v7.5.0` (`ed7af5e`) and `v7.1.0` (`2b63d0e`) is recorded in [TEST_LANES.md](TEST_LANES.md) and [PERFORMANCE.md](PERFORMANCE.md).
 
 See [`CHANGELOG.md`](../CHANGELOG.md) for the per-release record,
 [`PERFORMANCE.md`](PERFORMANCE.md) for the single source of benchmark and latency
