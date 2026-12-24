@@ -1190,12 +1190,24 @@ class TestClientAndExportsHardening:
 
 
 def test_many_marks_on_one_letter_take_linear_time() -> None:
-    text = "a" + "\u0301\u0323" * 100_000
-    started = time.perf_counter()
-    for clean in (strip_invisible, sanitize_block_text, escape_untrusted_line):
-        shown = clean(text)
-        assert unicodedata.normalize("NFD", shown[:1])[0] == "a"
-    assert time.perf_counter() - started < 5
+    # Compare 4N vs N instead of a fixed wall-clock cap: O(n) scales ~4x and
+    # stays immune to slow CI runners and coverage line tracing, while O(n^2)
+    # scales ~16x and still fails decisively.
+    def _run(repeats: int) -> float:
+        text = "a" + "\u0301\u0323" * repeats
+        started = time.perf_counter()
+        for clean in (strip_invisible, sanitize_block_text, escape_untrusted_line):
+            shown = clean(text)
+            assert unicodedata.normalize("NFD", shown[:1])[0] == "a"
+        return time.perf_counter() - started
+
+    _run(200)
+    elapsed_small = _run(25_000)
+    elapsed_large = _run(100_000)
+    assert elapsed_large <= 8.0 * max(elapsed_small, 0.05), (
+        f"expected linear scaling (4N <= 8x N), got "
+        f"{elapsed_large:.3f}s vs {elapsed_small:.3f}s"
+    )
 
 
 @pytest.mark.parametrize("form", ["NFC", "NFD", "NFKC", "NFKD"])

@@ -761,13 +761,24 @@ def test_a_number_next_to_a_long_word_is_not_a_reason_to_cut_either(
 
 
 def test_a_long_word_that_grows_when_taken_apart_takes_little_time() -> None:
-    text = "kiln firing " + "\ufdfa" * 98_000
+    # Compare 4N vs N instead of a fixed wall-clock cap: O(n) scales ~4x and
+    # stays immune to slow CI runners and coverage line tracing, while O(n^2)
+    # scales ~16x and still fails decisively.
+    def _run(repeats: int) -> float:
+        text = "kiln firing " + "\ufdfa" * repeats
+        start = time.perf_counter()
+        found = shared_words(text, "the firing temperature of the kiln")
+        elapsed = time.perf_counter() - start
+        assert found == 2
+        return elapsed
 
-    start = time.perf_counter()
-    found = shared_words(text, "the firing temperature of the kiln")
-
-    assert found == 2
-    assert time.perf_counter() - start < 1.5
+    _run(200)
+    elapsed_small = _run(24_500)
+    elapsed_large = _run(98_000)
+    assert elapsed_large <= 8.0 * max(elapsed_small, 0.05), (
+        f"expected linear scaling (4N <= 8x N), got "
+        f"{elapsed_large:.3f}s vs {elapsed_small:.3f}s"
+    )
 
 
 def test_the_better_score_gets_the_room_that_is_left() -> None:
