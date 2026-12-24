@@ -1,0 +1,26 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "mnemocore-v3",
+            "args": [
+              "recall-hook",
+              "--db",
+              "${CLAUDE_PROJECT_DIR}/memory.db",
+              "--tenant",
+              "local",
+              "--user",
+              "default",
+              "--agent",
+              "default"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

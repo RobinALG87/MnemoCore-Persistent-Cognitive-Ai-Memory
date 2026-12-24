@@ -10,6 +10,7 @@ event loop of a :class:`SyncAgentMemory`.
 from __future__ import annotations
 
 import unicodedata
+from collections import Counter
 from collections.abc import (
     AsyncIterator,
     Callable,
@@ -18,7 +19,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import asdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from mnemocore.agent_memory import (
@@ -168,6 +169,116 @@ def serialize_recall_hit(
         "created_at": hit.memory.created_at.isoformat(),
     }
     return _with_source_revision(payload, hit.memory.id, source_revision)
+
+
+#: Values that say nothing. A compact hit leaves them out; anything else stays,
+#: also keys added later, so a new warning can never be hidden by accident.
+_SILENT_HIT_VALUES: Mapping[str, Any] = {
+    "kind": MemoryKind.OBSERVATION.value,
+    "confidence": 1.0,
+    "status": MemoryStatus.ACTIVE.value,
+    "metadata": {},
+    "valid_from": None,
+    "valid_to": None,
+    "source_revised_since_derivation": False,
+    "stale_source_ids": [],
+    "revalidated": False,
+    "unavailable_source_ids": [],
+    "eligibility_changed_since_review": False,
+}
+
+
+def _short_times(payloads: Sequence[dict[str, Any]], key: str) -> None:
+    """Write UTC times in whole seconds, or as finely as keeps them apart."""
+    times = {p[key]: datetime.fromisoformat(p[key]) for p in payloads if p.get(key)}
+    for unit in ("seconds", "milliseconds"):
+        short = {
+            text: moment.astimezone(timezone.utc)
+            .isoformat(timespec=unit)
+            .replace("+00:00", "Z")
+            for text, moment in times.items()
+        }
+        if len(set(short.values())) == len(set(times.values())):
+            for payload in payloads:
+                if payload.get(key):
+                    payload[key] = short[payload[key]]
+            return
+
+
+def _drop_silent_values(payload: dict[str, Any]) -> None:
+    """Leave out what says nothing; a verdict that was never read says so."""
+    if "source_revised_since_derivation" not in payload:
+        payload["source_revision_checked"] = False
+    elif not (payload["revalidated"] or payload["eligibility_changed_since_review"]):
+        # Never reviewed: there is no review that could be out of date.
+        payload.pop("review_current", None)
+    for key, silent in _SILENT_HIT_VALUES.items():
+        # ``True == 1.0`` and ``0 == False``, but a reader would not assume them.
+        if (
+            key in payload
+            and payload[key] == silent
+            and type(payload[key]) is type(silent)
+        ):
+            del payload[key]
+
+
+def _provenance_only(metadata: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in metadata.items() if key == "provenance"}
+
+
+def compact_recall_hits(
+    payloads: Sequence[Mapping[str, Any]],
+    pointers: Sequence[dict[str, Any]] = (),
+) -> list[dict[str, Any]]:
+    """Shorten :func:`serialize_recall_hit` payloads without hiding a deviation.
+
+    Left out: the per-hit trust tag (the response carries it once), component
+    scores, metadata other than provenance, and every value that is at its
+    default. An absent revision key thus means "checked, nothing to report"; a
+    hit that was not checked says so with ``source_revision_checked: false``.
+    ``valid_from`` is given where it differs from ``observed_at``, and
+    ``created_at`` where several hits have the same ``observed_at``.
+
+    The times of *pointers*, entries that point to later memories, are shortened
+    in place together with those of the hits, so that they can be compared.
+    """
+    hits = [dict(payload) for payload in payloads]
+    seen = Counter(hit["observed_at"] for hit in hits)
+    for hit in hits:
+        for key in ("trust", "lexical_score", "hdv_score", "content_truncated"):
+            hit.pop(key, None)
+        # Significant digits, not decimals: fused scores differ from 0.01 down.
+        hit["score"] = float(f"{hit['score']:.3g}")
+        hit["metadata"] = _provenance_only(hit["metadata"])
+        if hit.get("valid_from") == hit["observed_at"]:
+            del hit["valid_from"]
+        if seen[hit["observed_at"]] == 1:
+            hit.pop("created_at", None)
+        _drop_silent_values(hit)
+    for key in ("observed_at", "valid_from", "valid_to", "created_at"):
+        _short_times([*hits, *pointers], key)
+    return hits
+
+
+def serialize_later_related(
+    record: MemoryRecord,
+    *,
+    later_than: str,
+    source_revision: SourceRevision | None = None,
+) -> dict[str, Any]:
+    """Serialize a pointer to *record*: short, but with every deviation it has."""
+    payload = {
+        "id": record.id,
+        "later_than": later_than,
+        **serialize_record(record, source_revision=source_revision),
+    }
+    for key in ("scope", "created_at", "updated_at"):
+        del payload[key]
+    payload["metadata"] = _provenance_only(payload["metadata"])
+    if payload["valid_from"] == payload["observed_at"]:
+        del payload["valid_from"]
+    _drop_silent_values(payload)
+    return payload
 
 
 def serialize_history_entry(entry: MemoryHistoryEntry) -> dict[str, Any]:

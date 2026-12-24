@@ -219,6 +219,10 @@ Key subcommand flags:
 | `--review-max-notes`, `--review-max-input-tokens`, `--review-max-output-tokens`, `--review-max-per-session` | `30`, `6000`, `1200`, `2` | Hard resource budgets for assisted review. |
 | `--candidate-budget` | `5000` | Newest active records kept ready in memory for ranking. Older records are looked up in the database, so they are still found. |
 | `--language {default,en,nordic,no,sv}` | `default` | Search profile: `default`, `en`, `nordic`, `sv` or `no`. The last three are the same profile and link Swedish and Norwegian word forms. |
+| `--tools {core,all}` | `core` | Tools listed to the client. `core`: `memory_search`, `memory_get`, `memory_history`, and with `--allow-write` also `memory_remember`, `memory_supersede`, `memory_forget`, with `--allow-export` also `memory_export`. `all` adds the tools for operators and integrations. The flag shortens the list and is no access control: an unlisted tool can still be called if the other flags permit it. |
+| `--response-format {full,compact}` | `compact` | Default `memory_search` payload. `compact` leaves out values at their default, component scores and metadata other than provenance. |
+| `--max-total-chars` | `6000` | Characters of stored text in one `memory_search` response, shared by its results. Longer texts are cut to the passages that match best. `0`: no limit. |
+| `--later-related` | `2` | How many newer memories (0 to 5) `memory_search` may point to in `later_related`, on top of the limit above (at most 240 characters each). |
 | `--max-payload-bytes` | `1048576` | Maximum JSON-RPC message payload size in bytes (1 MiB). |
 
 See [CLI.md](CLI.md) and [AGENT_MEMORY_INTEGRATIONS.md](AGENT_MEMORY_INTEGRATIONS.md) for usage examples.

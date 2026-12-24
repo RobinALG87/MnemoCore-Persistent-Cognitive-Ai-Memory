@@ -403,7 +403,18 @@ def _run_mcp(
     stdin = io.BytesIO(b"".join(json.dumps(r).encode() + b"\n" for r in requests))
     stdout = io.BytesIO()
     exit_code = v3_stdio.main(
-        ["--db", str(db), *MCP_SCOPE_ARGS, *flags], stdin=stdin, stdout=stdout
+        [
+            "--db",
+            str(db),
+            "--tools",
+            "all",
+            "--response-format",
+            "full",
+            *MCP_SCOPE_ARGS,
+            *flags,
+        ],
+        stdin=stdin,
+        stdout=stdout,
     )
     assert exit_code == 0
     responses = [json.loads(line) for line in stdout.getvalue().splitlines() if line]

@@ -147,7 +147,16 @@ def test_stdio_mcp_lifecycle_and_read_only_default_content_length(
     stdin = io.BytesIO(_encode_content_length(requests))
     stdout = io.BytesIO()
     exit_code = main(
-        ["--db", str(db_path), "--workspace", "alpha"],
+        [
+            "--db",
+            str(db_path),
+            "--tools",
+            "all",
+            "--response-format",
+            "full",
+            "--workspace",
+            "alpha",
+        ],
         stdin=stdin,
         stdout=stdout,
     )
@@ -224,6 +233,10 @@ def test_stdio_mcp_allow_write_ndjson_lifecycle(tmp_path: Path) -> None:
             [
                 "--db",
                 str(db_path),
+                "--tools",
+                "all",
+                "--response-format",
+                "full",
                 "--tenant",
                 "acme",
                 "--user",
@@ -297,6 +310,10 @@ def test_stdio_mcp_allow_write_ndjson_lifecycle(tmp_path: Path) -> None:
             [
                 "--db",
                 str(db_path),
+                "--tools",
+                "all",
+                "--response-format",
+                "full",
                 "--tenant",
                 "acme",
                 "--user",
@@ -484,7 +501,7 @@ def test_stdio_mcp_trust_tags_protocol_negotiation_and_exit(tmp_path: Path) -> N
     stdout = io.BytesIO()
     assert (
         main(
-            ["--db", str(db_path)],
+            ["--db", str(db_path), "--tools", "all", "--response-format", "full"],
             stdin=io.BytesIO(_encode_ndjson(requests)),
             stdout=stdout,
         )
@@ -720,7 +737,7 @@ def test_stdio_mcp_v6_blocks_verify_manifest_export_model_and_stray_kwargs(
     out_ro = io.BytesIO()
     assert (
         main(
-            ["--db", str(db_path)],
+            ["--db", str(db_path), "--tools", "all", "--response-format", "full"],
             stdin=io.BytesIO(_encode_ndjson(reqs)),
             stdout=out_ro,
         )
@@ -800,6 +817,10 @@ def test_stdio_mcp_v6_blocks_verify_manifest_export_model_and_stray_kwargs(
             [
                 "--db",
                 str(db_path),
+                "--tools",
+                "all",
+                "--response-format",
+                "full",
                 "--allow-write",
                 "--allow-export",
                 "--model",
@@ -1502,6 +1523,10 @@ def test_stdio_mcp_p1b_online_only_outcome_and_verified_check_trust_boundary(
                 "mnemocore.mcp.v3_stdio",
                 "--db",
                 str(db_path),
+                "--tools",
+                "all",
+                "--response-format",
+                "full",
                 "--workspace",
                 "p1b-proj",
                 "--model",
@@ -2144,6 +2169,10 @@ def test_stdio_mcp_compile_cache_context_quarantine_restore_and_trace_downstream
                 [
                     "--db",
                     str(db_path),
+                    "--tools",
+                    "all",
+                    "--response-format",
+                    "full",
                     "--workspace",
                     "proj-v6-mcp",
                     *extra_args,
@@ -2496,7 +2525,7 @@ def test_stdio_mcp_intent_planned_search_and_opt_in_abstention(
     stdout = io.BytesIO()
     assert (
         main(
-            ["--db", str(db_path)],
+            ["--db", str(db_path), "--tools", "all", "--response-format", "full"],
             stdin=io.BytesIO(_encode_ndjson(reqs)),
             stdout=stdout,
         )
@@ -2832,7 +2861,7 @@ def _search_session(db_path: Path, calls: Sequence[Mapping[str, Any]]) -> list[d
     stdout = io.BytesIO()
     assert (
         main(
-            ["--db", str(db_path)],
+            ["--db", str(db_path), "--tools", "all", "--response-format", "full"],
             stdin=io.BytesIO(_encode_ndjson(requests)),
             stdout=stdout,
         )

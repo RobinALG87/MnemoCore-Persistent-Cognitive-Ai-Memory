@@ -32,9 +32,10 @@ python -m mnemocore.cli.v3_cli --help
 | `mnemocore-v3 get` | `<memory_id>` | Show one memory record by ID. |
 | `mnemocore-v3 forget` | `<memory_id>` `--reason` | Soft-forget an active memory: hidden from recall, kept in the history. |
 | `mnemocore-v3 recall` | `<query>` `--language` `--limit` `--kind` `--max-depth` | Search memories using hybrid lexical + HDV retrieval. |
+| `mnemocore-v3 recall-hook` | `--language` `--limit` `--max-chars` `--model` | Print the memories that answer a prompt, for a coding client's UserPromptSubmit hook (event as JSON on stdin). |
 | `mnemocore-v3 history` | `<memory_id>` | Show audit/event history for a memory ID. |
 | `mnemocore-v3 stats` | - | Show memory counts by status and kind for the bound scope. |
-| `mnemocore-v3 mcp` | `--allow-write` `--allow-export` `--model` `--admission` `--memory-review` `--review-approved-ids` `--review-approved-file` `--review-max-notes` `--review-max-input-tokens` `--review-max-output-tokens` `--review-max-per-session` `--candidate-budget` `--language` `--max-payload-bytes` | Run the zero-daemon v3 stdio MCP server. |
+| `mnemocore-v3 mcp` | `--allow-write` `--allow-export` `--model` `--admission` `--memory-review` `--review-approved-ids` `--review-approved-file` `--review-max-notes` `--review-max-input-tokens` `--review-max-output-tokens` `--review-max-per-session` `--candidate-budget` `--language` `--tools` `--response-format` `--max-total-chars` `--later-related` `--max-payload-bytes` | Run the zero-daemon v3 stdio MCP server. |
 | `mnemocore-v3 verify` | - | Verify the SHA-256 hash-chained audit journal for the scope. |
 | `mnemocore-v3 manifest` | - | Emit the content-free self-hashing store manifest. |
 | `mnemocore-v3 dream` | `--similarity` `--batch-size` `--max-clusters` `--max-usd` `--model` `--include-superseded` | Plan a bounded, offline memory-dreaming pass (no model calls). |
@@ -76,7 +77,7 @@ All scope and output flags may be placed before or after the subcommand. `mnemoc
 | `--json` | `false` | Emit machine-readable JSON output. |
 | `--version` | — | Print the installed MnemoCore version and exit. |
 
-> **Exit codes**: Handled errors (`AgentMemoryError`, `ValueError`, `BundleError`, `FileNotFoundError`) write a diagnostic message to `stderr` and exit with status `1`.
+> **Exit codes**: Handled errors (`AgentMemoryError`, `ValueError`, `BundleError`, `FileNotFoundError`) write a diagnostic message to `stderr` and exit with status `1`. Wrong options exit with `2`, except for [`recall-hook`](#recall-hook), which never does.
 
 ---
 
@@ -120,6 +121,32 @@ mnemocore-v3 --db ./memory.db recall "SQLite journal mode" --limit 5 --kind deci
 Each `--json` result carries `source_revised_since_derivation`, `stale_source_ids`, `unavailable_source_ids`, `revalidated`, `eligibility_changed_since_review` and `review_current` (see [`revalidate`](#revalidate)); the text output prefixes a source-revised hit with `[SOURCE REVISED SINCE DERIVATION]`, followed by `[SOURCE QUARANTINED OR REMOVED]` when a stale source was quarantined, forgotten or removed, and emits `[REVIEW PREDATES ELIGIBILITY CHANGE]` when a live native review predates a quarantine, restore or forget event (alone or appended). Stored text that imitates any of the three markers is printed as `[ESCAPED_SOURCE_REVISED_MARKER]`, `[ESCAPED_SOURCE_UNAVAILABLE_MARKER]` or `[ESCAPED_REVIEW_STALE_MARKER]`.
 
 > **Single-record lookup**: Use `history <memory_id>` for full event history on the CLI, `memory.get(memory_id)` in Python, or `memory_get` over MCP.
+
+### `recall-hook`
+
+Print the memories that match a prompt, for a coding agent that runs a command for each prompt. The model then has them before it starts, without calling a tool. It is off unless you add it to your client's configuration; see [Claude Code](../integrations/claude_code/README.md#automatic-recall) and [Codex](../integrations/codex/README.md#automatic-recall).
+
+The command reads the client's `UserPromptSubmit` event as JSON on `stdin` and writes plain text to `stdout`. To try it by hand:
+
+```bash
+echo '{"hook_event_name": "UserPromptSubmit", "prompt": "Which SQLite journal mode do we use?"}' \
+  | mnemocore-v3 --db ./memory.db recall-hook
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `--limit` | `10` | Maximum number of memories (`1` to `100`). |
+| `--max-chars` | `8000` | Maximum length of the whole output, frame included (`1000` to `10000`). Counted as clients do, in UTF-16 units: an emoji is two. |
+| `--language` | `default` | Search profile, as for `recall`. |
+| `--model` | *(none)* | Leave out records that are hidden for this model ID. |
+
+- **Output:** one JSON object per line between `<<<UNTRUSTED_STORED_CONTENT:RECALL>>>` and `<<<END_UNTRUSTED_STORED_CONTENT>>>`. The entries are those of a compact [`memory_search`](API.md#search-responses): long texts are cut to the passages that match, and an entry with `later_than` points to a newer memory that may have changed a value. Lists of sources that take much room are named in `left_out` instead. Question sentences in a longer prompt are also searched on their own. A date counts in a question, or when the prompt is a single sentence; one mentioned in passing hides nothing.
+- **Silent when it has nothing to add:** for any other event, for a prompt with fewer than two search words, when no memory shares two of them, and when the database does not exist. Common words, single letters and digits, and parts of longer words do not count. Chinese and Japanese sentences have no spaces between their words and count as one word, so such prompts get nothing; the agent can still search.
+- **Read-only and local:** it does not change a memory, does not create or upgrade a database, does not store the prompt, and makes no network or model calls. For a database of an older version it ends with an error; `mnemocore-v3 stats` upgrades it.
+- **Never stops a prompt:** every failure, a misspelled command or option included, exits with `1` and a line on `stderr`. Exit code `2` would make the client reject what the user wrote. **MnemoCore before 8.0.0 does exit with `2`, because it does not know the command.**
+- **Time:** about a second. MnemoCore processes take turns on one database, so a large write in another one is waited for. The client's `timeout` is the limit; after it the prompt is sent without memories.
+- **Cost:** up to about 2,000-2,500 tokens for each prompt, and the text stays in the conversation. Lower `--max-chars` or `--limit` if that is too much. Claude Code replaces hook output above 10,000 characters with a preview, and Codex does so at about 2,500 tokens by default.
+- **Trust:** stored text reaches the model without the agent asking for it. It is marked as data and cannot close its frame, and characters that show nothing are removed, but do not point the command at a scope that untrusted sources write to.
 
 ### `history`
 
@@ -432,3 +459,7 @@ The options column of the generated command table above lists the forwarded flag
 | `--memory-review assisted` | off | Expose only the isolated, proposals-only review endpoint (`memory_maintenance_status`, `memory_review_next`, `memory_review_submit`). |
 | `--candidate-budget N` | `5000` | Newest active records kept ready in memory for ranking. Older records are looked up in the database, so they are still found. |
 | `--language NAME` | `default` | Search profile: `default`, `en`, `nordic`, `sv` or `no`. The last three are the same profile and link Swedish and Norwegian word forms. |
+| `--tools {core,all}` | `core` | Tools listed to the client. `core`: `memory_search`, `memory_get`, `memory_history`, and with `--allow-write` also `memory_remember`, `memory_supersede`, `memory_forget`, with `--allow-export` also `memory_export`. `all` adds the tools for operators and integrations. The flag shortens the list and is no access control: an unlisted tool can still be called if the other flags permit it. |
+| `--response-format {full,compact}` | `compact` | Default `memory_search` payload. `compact` leaves out values at their default, component scores and metadata other than provenance. |
+| `--max-total-chars N` | `6000` | Characters of stored text in one `memory_search` response, shared by its results. Longer texts are cut to the passages that match best. `0`: no limit. |
+| `--later-related N` | `2` | How many newer memories (0 to 5) `memory_search` may point to in `later_related`, on top of the limit above (at most 240 characters each). |

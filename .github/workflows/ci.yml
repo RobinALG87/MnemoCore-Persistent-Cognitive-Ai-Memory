@@ -96,6 +96,8 @@ jobs:
             benchmarks/test_source_revision_eval.py \
             benchmarks/test_asi06_security_eval.py \
             benchmarks/test_wave2_evals.py \
+            benchmarks/test_aba_comparison_bench.py \
+            benchmarks/test_changed_values_eval.py \
             --cov=src/mnemocore \
             --cov-report=xml:coverage-v3.xml \
             --tb=short \

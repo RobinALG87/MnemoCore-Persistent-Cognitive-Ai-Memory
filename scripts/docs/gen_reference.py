@@ -143,6 +143,8 @@ def gen_mcp_tools() -> str:
             raise GenError(f"MCP tool {name!r} must be in exactly one access group")
         seen.add(name)
         mode, flag, _ = matches[0]
+        if mode != "review (proposals only)" and name not in m._CORE_TOOL_NAMES:
+            flag = "`--tools all`" + (f" and {flag}" if flag.startswith("`") else "")
         rows.append([f"`{name}`", mode, flag, _first_sentence(tool["description"])])
     declared = set().union(*(g[2] for g in groups))
     if declared != seen:
@@ -154,6 +156,7 @@ def gen_mcp_tools() -> str:
     lines = _table(["Tool", "Mode", "Enabled by", "Description"], rows)
     lines.append("")
     lines.append(
+        "`--tools all` only lists a tool; a program can call an unlisted one. "
         "In `--memory-review assisted` mode only the review tools are served; every other tool is disabled."
     )
     return "\n".join(lines)

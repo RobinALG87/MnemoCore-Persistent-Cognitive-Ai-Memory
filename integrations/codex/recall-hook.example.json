@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "mnemocore-v3 recall-hook --db ./memory.db --tenant local --user default --agent default --max-chars 6000",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -62,6 +62,7 @@ from .fts_index import (
     fts5_available,
 )
 from .graph_builder import ScopedGraphIndex, extract_entities, infer_associative_edges
+from .later import LaterRelated
 from .planner import (
     RetrievalIntent,
     RetrievalPlan,
@@ -159,6 +160,7 @@ __all__ = [
     "HybridRecallResult",
     "HybridRetrievalResponse",
     "HybridRetriever",
+    "LaterRelated",
     "ModelProfile",
     "NullDreamer",
     "OllamaDreamer",

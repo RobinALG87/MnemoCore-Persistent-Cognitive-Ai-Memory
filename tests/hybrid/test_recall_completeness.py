@@ -223,7 +223,10 @@ async def test_overflow_survives_queries_without_searchable_terms(tmp_path, quer
 
 async def test_mcp_search_finds_old_memories_and_reports_the_overflow(tmp_path):
     server = await V3StdioMCPServer.open(
-        tmp_path / "memory.db", scope=SCOPE, candidate_budget=BUDGET
+        tmp_path / "memory.db",
+        scope=SCOPE,
+        candidate_budget=BUDGET,
+        response_format="full",
     )
     try:
         await server._memory.remember(NEEDLE)

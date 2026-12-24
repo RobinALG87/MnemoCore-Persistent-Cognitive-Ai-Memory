@@ -24,6 +24,7 @@ from mnemocore.agent_memory import (
     MemoryStatus,
     MemoryWrite,
     SyncAgentMemory,
+    utc_now,
 )
 from mnemocore.agent_memory.sqlite_store import SQLiteMemoryStore
 from mnemocore.agent_memory.sqlite_writes import _connection_scope
@@ -41,6 +42,12 @@ from .contracts import (
 from .eligibility import newest_first
 from .fts_index import ScopedFTSIndex, is_nordic
 from .graph_builder import ScopedGraphIndex
+from .later import (
+    DEFAULT_LATER_RELATED,
+    LaterRelated,
+    find_later_related,
+    validate_later_limit,
+)
 from .multi_query import fuse_ranked_lists, normalize_reformulations
 from .planner import (
     RetrievalPlan,
@@ -1182,6 +1189,54 @@ class HybridMemoryRuntime:
         )
         return fused_response
 
+    async def find_later(
+        self,
+        scope: MemoryScope,
+        query: str,
+        response: PlannedRetrievalResponse,
+        *,
+        queries: Sequence[str] | None = None,
+        limit: int = DEFAULT_LATER_RELATED,
+        hidden_memory_ids: AbstractSet[str] | None = None,
+        kind: MemoryKind | None = None,
+    ) -> tuple[LaterRelated, ...]:
+        """Return later memories that may hold a newer value than *response* shows.
+
+        Pass the arguments that produced *response*. The hints come newest first
+        and are never part of the response. Finding none proves nothing. An
+        abstained response gets none, and neither does a search where the planner
+        finds a date in any query.
+        """
+        self._require_exact_scope(scope)
+        validate_later_limit(limit)
+        hidden = _normalize_hidden_ids(hidden_memory_ids)
+        kind_filter = _validate_optional_kind(kind)
+        extra = normalize_reformulations(query, queries)
+        temporal = self._enable_planning and any(
+            _has_temporal_filter(plan)
+            for plan in (response.plan, *(plan_retrieval(text) for text in extra))
+        )
+        if not limit or not response.results or temporal:
+            return ()
+        await self._refresh_cache_if_needed()
+        now = utc_now()
+
+        def eligible(record: MemoryRecord) -> bool:
+            return (
+                record.id not in hidden
+                and (kind_filter is None or record.kind == kind_filter)
+                and (record.valid_to is None or record.valid_to > now)
+            )
+
+        return find_later_related(
+            self._fts_index,
+            (query, *extra),
+            [hit.memory for hit in response.results],
+            self._cached_active_records,
+            limit=limit,
+            eligible=eligible,
+        )
+
     async def recall(
         self,
         scope: MemoryScope,
@@ -1471,6 +1526,30 @@ class SyncHybridMemoryRuntime:
                 kind=kind,
                 reference_time=reference_time,
                 abstention=abstention,
+            )
+        )
+
+    def find_later(
+        self,
+        scope: MemoryScope,
+        query: str,
+        response: PlannedRetrievalResponse,
+        *,
+        queries: Sequence[str] | None = None,
+        limit: int = DEFAULT_LATER_RELATED,
+        hidden_memory_ids: AbstractSet[str] | None = None,
+        kind: MemoryKind | None = None,
+    ) -> tuple[LaterRelated, ...]:
+        """Sync facade for :meth:`HybridMemoryRuntime.find_later`."""
+        return self._memory._run(
+            lambda: self._runtime.find_later(
+                scope,
+                query,
+                response,
+                queries=queries,
+                limit=limit,
+                hidden_memory_ids=hidden_memory_ids,
+                kind=kind,
             )
         )
 

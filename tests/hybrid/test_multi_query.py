@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import pytest
 
-from mnemocore.agent_memory import MemoryScope, SyncAgentMemory
+from mnemocore.agent_memory import MemoryRecord, MemoryScope, SyncAgentMemory
 from mnemocore.hybrid import ExactScopeError, SyncHybridMemoryRuntime
+from mnemocore.hybrid.contracts import HybridRecallResult
 from mnemocore.hybrid.multi_query import (
     MAX_REFORMULATION_CHARS,
     MAX_REFORMULATIONS,
     MAX_TOTAL_REFORMULATION_CHARS,
+    fuse_ranked_lists,
     normalize_reformulations,
 )
 from mnemocore.hybrid.retrieval import AbstentionConfig
@@ -197,3 +199,85 @@ def test_fuse_ranked_lists_breaks_equal_rrf_ties_by_score_not_uuid() -> None:
     ]
     fused = fuse_ranked_lists([list1, list2], limit=2)
     assert [h.memory.id for h in fused] == ["zzz_strong", "aaa_weak"]
+
+
+def test_the_best_answer_to_each_question_beats_a_middling_record_for_all() -> None:
+    """Agents ask for several things in one search. Each one must get its answer."""
+
+    def hit(name: str) -> HybridRecallResult:
+        memory = MemoryRecord(id=name, scope=_scope(), kind="fact", content=name)
+        return HybridRecallResult(
+            memory=memory, lexical_score=0.5, hdv_score=0.5, score=0.5
+        )
+
+    common = [hit(f"common-{i}") for i in range(6)]
+    lists = [
+        [hit(f"answer-{q}"), *(hit(f"other-{q}-{i}") for i in range(7)), *common]
+        for q in range(3)
+    ]
+
+    shown = [result.memory.id for result in fuse_ranked_lists(lists, limit=3)]
+
+    assert set(shown) == {"answer-0", "answer-1", "answer-2"}
+
+
+def test_equal_sums_of_places_are_a_tie_that_the_score_decides() -> None:
+    def hit(name: str, score: float) -> HybridRecallResult:
+        memory = MemoryRecord(id=name, scope=_scope(), kind="fact", content=name)
+        return HybridRecallResult(
+            memory=memory, lexical_score=score, hdv_score=score, score=score
+        )
+
+    # Places 1, 2, 3 and 2, 3, 1: rounding must not tell them apart.
+    good, poor = hit("good", 0.9), hit("poor", 0.2)
+    lists = [
+        [good, poor],
+        [hit("first", 0.5), good, poor],
+        [poor, hit("second", 0.5), good],
+    ]
+
+    for ranked in (lists, lists[::-1]):
+        shown = [r.memory.id for r in fuse_ranked_lists(ranked, limit=2)]
+        assert shown == ["good", "poor"]
+
+
+def test_a_record_that_is_good_for_every_wording_still_comes_first() -> None:
+    def hit(name: str) -> HybridRecallResult:
+        memory = MemoryRecord(id=name, scope=_scope(), kind="fact", content=name)
+        return HybridRecallResult(
+            memory=memory, lexical_score=0.5, hdv_score=0.5, score=0.5
+        )
+
+    lists = [[hit(f"once-{q}"), hit("every-wording")] for q in range(3)]
+
+    first = fuse_ranked_lists(lists, limit=1)[0]
+
+    assert first.memory.id == "every-wording"
+
+
+def test_several_questions_in_one_search_all_get_their_answer(tmp_path) -> None:
+    scope = _scope()
+    memory = SyncAgentMemory.open(tmp_path / "memory.db", scope=scope)
+    answers = {
+        "heating system boiler pressure": "The boiler runs at 1.8 bar pressure.",
+        "garden gate lock code": "The gate opens with the lock code 7741.",
+        "delivery van tyre size": "The van takes tyre size 215/65.",
+    }
+    for text in answers.values():
+        memory.remember(text)
+    parts = ("heating system", "boiler room", "garden", "gate", "delivery", "van")
+    for day in range(24):
+        first, second = parts[day % 6], parts[(day * 5 + 2) % 6]
+        memory.remember(f"Day {day}: checked the {first} and then the {second}.")
+    runtime = SyncHybridMemoryRuntime(memory, scope=scope)
+    try:
+        response = runtime.recall_multi_query(
+            scope,
+            "heating system, garden gate and delivery van",
+            queries=list(answers),
+        )
+        shown = {hit.memory.content for hit in response.results}
+        assert set(answers.values()) <= shown
+    finally:
+        runtime.close()
+        memory.close()

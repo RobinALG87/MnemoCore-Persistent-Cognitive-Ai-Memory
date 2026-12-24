@@ -13,6 +13,7 @@ from mnemocore.agent_memory import (
     MemoryKind,
     MemoryScope,
     MemoryStatus,
+    SyncAgentMemory,
     ValidationError,
 )
 from mnemocore.agent_memory.canonical import (
@@ -947,3 +948,34 @@ async def test_keyed_store_chain_stays_valid_across_provenance_paths(tmp_path):
         assert unkeyed_view.valid is False
     finally:
         await store.close()
+
+
+def test_opening_an_up_to_date_database_only_reads_it(tmp_path: Path) -> None:
+    path = tmp_path / "memory.db"
+    scope = MemoryScope(tenant_id="t", user_id="u", agent_id="a")
+    with SyncAgentMemory.open(path, scope=scope) as memory:
+        memory.remember("The kiln fires at 1010 C.")
+    before = path.read_bytes()
+
+    with closing(sqlite3.connect(path, isolation_level=None)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        with SyncAgentMemory.open(path, scope=scope) as memory:
+            assert len(memory.recall("kiln")) == 1
+
+    assert path.read_bytes() == before
+
+
+def test_a_missing_performance_index_is_built_when_opening(tmp_path: Path) -> None:
+    path = tmp_path / "memory.db"
+    scope = MemoryScope(tenant_id="t", user_id="u", agent_id="a")
+    SyncAgentMemory.open(path, scope=scope).close()
+    name = "ix_memory_history_event"
+    query = "SELECT COUNT(*) FROM sqlite_master WHERE name = ?"
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute(f"DROP INDEX {name}")
+        assert connection.execute(query, (name,)).fetchone() == (0,)
+
+    SyncAgentMemory.open(path, scope=scope).close()
+
+    with closing(sqlite3.connect(path)) as connection:
+        assert connection.execute(query, (name,)).fetchone() == (1,)

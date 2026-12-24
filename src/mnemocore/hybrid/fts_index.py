@@ -18,7 +18,7 @@ import re
 import sqlite3
 import threading
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -26,6 +26,7 @@ from pathlib import Path
 from mnemocore.agent_memory import MemoryRecord, MemoryScope
 from mnemocore.agent_memory.recall_keywords import recall_keywords_of
 from mnemocore.agent_memory.stopwords import DEFAULT_STOPWORDS, NORDIC_STOPWORDS
+from mnemocore.agent_memory.untrusted import normalize_text
 
 from .contracts import ExactScopeError
 from .eligibility import dedupe_latest_revisions, is_retrievable
@@ -60,9 +61,9 @@ _CREATE_FTS_MEMORIES_NO_DIACRITIC_FOLD = """
 #: ``en`` and ``default``.
 SEARCH_LANGUAGES = ("default", "en", "nordic", "no", "sv")
 _NORDIC_LANGUAGES = frozenset({"nordic", "sv", "no"})
-#: Raise when :func:`stem_nordic_token` gives other stems, so saved indexes are
-#: built again. Indexes from before this number existed count as 0.
-_NORDIC_STEMMER_VERSION = 3
+#: Raise when Nordic words are split or stemmed in another way, so saved indexes
+#: are built again. Indexes from before this number existed count as 0.
+_NORDIC_STEMMER_VERSION = 4
 
 
 # Words whose final -er belongs to the word itself. Without this list "filter" and
@@ -221,13 +222,23 @@ def fts5_available() -> bool:
     return _FTS5_AVAILABLE
 
 
+def _tokens(text: str, *, nordic: bool) -> list[str]:
+    """Return the lowercased words of *text*.
+
+    In a Nordic index ``o`` followed by a separate mark is the letter ``ö``.
+    """
+    if nordic:
+        text = normalize_text("NFC", text)
+    return _TOKEN_RE.findall(text.casefold())
+
+
 def _tokenize(
     text: str,
     stopwords: frozenset[str],
     *,
     stem_nordic: bool = False,
 ) -> tuple[str, ...]:
-    raw = tuple(_TOKEN_RE.findall(text.casefold()))
+    raw = tuple(_tokens(text, nordic=stem_nordic))
     if not raw:
         return ()
     filtered = tuple(tok for tok in raw if tok not in stopwords)
@@ -241,7 +252,7 @@ def _prepare_fts_text(text: str, *, stem_nordic: bool) -> str:
     """Return text prepared for FTS5 indexing (identity for default/English)."""
     if not stem_nordic or not text:
         return text
-    tokens = _TOKEN_RE.findall(text.casefold())
+    tokens = _tokens(text, nordic=True)
     if not tokens:
         return text
     return " ".join(stem_nordic_token(tok) for tok in tokens)
@@ -250,6 +261,12 @@ def _prepare_fts_text(text: str, *, stem_nordic: bool) -> str:
 def _keyword_text(record: MemoryRecord) -> str:
     """Indexed keyword text for *record* (empty when it has none or invalid ones)."""
     return " ".join(recall_keywords_of(record.metadata))
+
+
+def _any_of(words: Sequence[str]) -> str:
+    """Return an FTS5 expression for content with one of *words*, all quoted."""
+    quoted = " OR ".join('"' + word.replace('"', '""') + '"' for word in words)
+    return f"content : ({quoted})"
 
 
 def _calibrated_scores(magnitudes: list[float], top_score: float) -> list[float]:
@@ -667,7 +684,7 @@ class ScopedFTSIndex:
         """
         terms = (
             stem_nordic_token(token) if self._nordic else token
-            for token in _TOKEN_RE.findall(query.casefold())
+            for token in _tokens(query, nordic=self._nordic)
             if token not in self._stopwords
         )
         return tuple(dict.fromkeys(terms))[:_MAX_QUERY_TERMS]
@@ -682,7 +699,7 @@ class ScopedFTSIndex:
         """
         words = [
             token
-            for token in dict.fromkeys(_TOKEN_RE.findall(query.casefold()))
+            for token in dict.fromkeys(_tokens(query, nordic=self._nordic))
             if token not in self._stopwords
         ][:_MAX_QUERY_TERMS]
         beginnings: dict[str, None] = {}
@@ -695,6 +712,52 @@ class ScopedFTSIndex:
                 shared = shared[: len(stem) - 1]
             beginnings[shared if len(shared) >= 2 else token] = None
         return tuple(words), tuple(beginnings)
+
+    def words(self, text: str) -> tuple[str, ...]:
+        """Return every word of *text* in order, in the form this index compares.
+
+        A stop-word becomes an empty string, so that distances stay true.
+        """
+        return tuple(
+            ""
+            if token in self._stopwords
+            else stem_nordic_token(token)
+            if self._nordic
+            else token
+            for token in _tokens(text, nordic=self._nordic)
+        )
+
+    def document_counts(self, words: Sequence[str]) -> dict[str, int]:
+        """Return in how many records each of *words* occurs."""
+        with self._lock:
+            if not self._use_fts5:
+                return {
+                    word: sum(1 for doc in self._fallback_docs.values() if word in doc)
+                    for word in words
+                }
+            conn = self._require_open_conn()
+            sql = "SELECT COUNT(*) FROM fts_memories WHERE fts_memories MATCH ?"
+            return {
+                word: int(conn.execute(sql, (_any_of([word]),)).fetchone()[0])
+                for word in words
+            }
+
+    def documents_with(self, first: Sequence[str], second: Sequence[str]) -> set[str]:
+        """Return the ids of records with a word of *first* and one of *second*."""
+        if not first or not second:
+            return set()
+        with self._lock:
+            if not self._use_fts5:
+                return {
+                    key
+                    for key, doc in self._fallback_docs.items()
+                    if any(w in doc for w in first) and any(w in doc for w in second)
+                }
+            rows = self._require_open_conn().execute(
+                "SELECT memory_id FROM fts_memories WHERE fts_memories MATCH ?",
+                (f"{_any_of(first)} AND {_any_of(second)}",),
+            )
+            return {str(row[0]) for row in rows}
 
     @contextmanager
     def overlay(self, records: Iterable[MemoryRecord]) -> Iterator[None]:

@@ -21,7 +21,10 @@ from .eligibility import newest_first
 MAX_REFORMULATIONS = 6
 MAX_REFORMULATION_CHARS = 500
 MAX_TOTAL_REFORMULATION_CHARS = 2_000
-RRF_K = 60
+# How fast a place in a list loses value. The usual 60 is meant for lists of a
+# thousand. In lists of about thirty it makes places 1 and 20 nearly equal, so a
+# record that is middling for every query beats the best answer to one of them.
+RRF_K = 2
 RRF_SCORE_KIND = "rrf_normalized"
 
 _WHITESPACE = re.compile(r"\s+")
@@ -106,6 +109,8 @@ def fuse_ranked_lists(
             best_score[memory_id] = max(best_score.get(memory_id, 0.0), hit.score)
             lexical[memory_id] = max(lexical.get(memory_id, 0.0), hit.lexical_score)
             hdv[memory_id] = max(hdv.get(memory_id, 0.0), hit.hdv_score)
+    # Sums of the same places in another order differ in the last digits.
+    rrf = {memory_id: round(total, 12) for memory_id, total in rrf.items()}
     ceiling = len(ranked_lists) / (k + 1)
     order = sorted(
         rrf,

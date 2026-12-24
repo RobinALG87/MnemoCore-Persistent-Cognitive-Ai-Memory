@@ -8,10 +8,10 @@ SQLite file — no REST server, no API key, no Docker required:
 | Surface | Where it lives | What it is |
 | --- | --- | --- |
 | **Stdio MCP server** | `mnemocore.mcp` (`mnemocore-mcp` / `python -m mnemocore.mcp.v3_stdio`) | JSON-RPC 2.0 over stdio, read-only by default |
-| **v3 CLI** | `mnemocore.cli` (`mnemocore-v3`, also aliased as `mnemocore-cli`) | <!-- BEGIN GENERATED: cli-command-names -->`remember` / `supersede` / `get` / `forget` / `recall` / `history` / `stats` / `mcp` / `verify` / `manifest` / `dream` / `onboard` / `export` / `import` / `blocks` / `compile-context` / `quarantine` / `restore` / `revalidate` / `trace-downstream` / `observe-inputs` / `relation`<!-- END GENERATED: cli-command-names --> |
+| **v3 CLI** | `mnemocore.cli` (`mnemocore-v3`, also aliased as `mnemocore-cli`) | <!-- BEGIN GENERATED: cli-command-names -->`remember` / `supersede` / `get` / `forget` / `recall` / `recall-hook` / `history` / `stats` / `mcp` / `verify` / `manifest` / `dream` / `onboard` / `export` / `import` / `blocks` / `compile-context` / `quarantine` / `restore` / `revalidate` / `trace-downstream` / `observe-inputs` / `relation`<!-- END GENERATED: cli-command-names --> |
 | **Framework adapters** | `mnemocore.integrations` (`src/mnemocore/integrations/`) | `AgentMemoryBridge`, `LangGraphMemory`, `CrewAIMemoryTools`, `OpenClawMemory`, `MCPMemoryTools` |
 | **Optional HTTP API** | `mnemocore.api.v3_app.create_v3_app` (`mnemocore[server]`) | Scoped FastAPI `/v3/memories` routes with an injected `ScopeAuthorizer` |
-| **Client templates** | `integrations/claude_code/`, `integrations/codex/` (this directory) | Assisted memory-review subagent templates |
+| **Client templates** | `integrations/claude_code/`, `integrations/codex/` (this directory) | Assisted memory-review subagent templates and an opt-in [recall hook](../docs/CLI.md#recall-hook) |
 | **Dreamer template** | `integrations/dreamer/memory-dreamer.md` | Opt-in, proposal-only consolidation planner (planning only, never writes) |
 | **Onboarding template** | `integrations/onboarding/memory-onboarding.md` | Dry-run-first project memory setup (pinned blocks + approved seed facts) |
 
@@ -43,35 +43,35 @@ Read-only by default. Tools served and the flag that enables each:
 <!-- BEGIN GENERATED: mcp-tools -->
 | Tool | Mode | Enabled by | Description |
 | --- | --- | --- | --- |
-| `memory_blocks_list` | read-only | none (default) | List pinned core memory blocks in the bound scope. |
-| `memory_compile_cache_context` | read-only | none (default) | Compile a prompt-cache-stable context payload from pinned core blocks, append-only ACTIVE scope observations, and optional dynamic recall hits. |
-| `memory_get` | read-only | none (default) | Fetch a single memory record by ID from the bound scope. |
-| `memory_history` | read-only | none (default) | Retrieve the audit/event history for a memory record in the bound scope. |
-| `memory_manifest` | read-only | none (default) | Return the content-free self-hashing store manifest for the bound scope. |
-| `memory_observe_inputs` | read-only | none (default) | Read-only snapshot observation of one or more memory IDs and their transitive derivation inputs in the bound exact scope. |
-| `memory_relation_timeline` | read-only | none (default) | Query paginated bitemporal relations within the bound exact scope. |
-| `memory_search` | read-only | none (default) | Search active memories in the bound scope using intent-planned FTS5 BM25 + BinaryHDV + bitemporal PPR hybrid retrieval. |
-| `memory_stats` | read-only | none (default) | Return record counts by status and kind for the bound scope. |
-| `memory_trace_downstream` | read-only | none (default) | Trace all memories in the bound scope transitively derived from a root memory ID. |
-| `memory_verify` | read-only | none (default) | Verify the bound scope: the hash-chained audit journal and that stored contents still match their commitments. |
-| `memory_block_append` | write | `--allow-write` | Append text to an existing mutable pinned core memory block. |
-| `memory_block_replace` | write | `--allow-write` | Replace a substring in an existing mutable pinned core memory block. |
+| `memory_blocks_list` | read-only | `--tools all` | List pinned core memory blocks in the bound scope. |
+| `memory_compile_cache_context` | read-only | `--tools all` | Compile a prompt-cache-stable context payload from pinned core blocks, append-only ACTIVE scope observations, and optional dynamic recall hits. |
+| `memory_get` | read-only | none (default) | Read one memory by id, with its metadata. |
+| `memory_history` | read-only | none (default) | List the recorded events of one memory, such as saved, superseded or forgotten. |
+| `memory_manifest` | read-only | `--tools all` | Return the content-free self-hashing store manifest for the bound scope. |
+| `memory_observe_inputs` | read-only | `--tools all` | Read-only snapshot observation of one or more memory IDs and their transitive derivation inputs in the bound exact scope. |
+| `memory_relation_timeline` | read-only | `--tools all` | Query paginated bitemporal relations within the bound exact scope. |
+| `memory_search` | read-only | none (default) | Search long-term memory. |
+| `memory_stats` | read-only | `--tools all` | Return record counts by status and kind for the bound scope. |
+| `memory_trace_downstream` | read-only | `--tools all` | Trace all memories in the bound scope transitively derived from a root memory ID. |
+| `memory_verify` | read-only | `--tools all` | Verify the bound scope: the hash-chained audit journal and that stored contents still match their commitments. |
+| `memory_block_append` | write | `--tools all` and `--allow-write` | Append text to an existing mutable pinned core memory block. |
+| `memory_block_replace` | write | `--tools all` and `--allow-write` | Replace a substring in an existing mutable pinned core memory block. |
 | `memory_forget` | write | `--allow-write` | Soft-forget an active memory record by ID in the bound scope. |
-| `memory_quarantine` | write | `--allow-write` | Quarantine an active memory record in the bound scope, excluding it from default recall, search, export, and review. |
-| `memory_record_outcome` | write | `--allow-write` | Record an outcome observation for a memory in the bound scope. |
-| `memory_relation_add` | write | `--allow-write` | Idempotently add a bitemporal directed relation between two memories in the bound scope. |
-| `memory_relation_invalidate` | write | `--allow-write` | Close an active bitemporal relation at half-open boundary effective_at. |
-| `memory_relation_supersede` | write | `--allow-write` | Atomically close an active relation at effective_at and open its replacement. |
+| `memory_quarantine` | write | `--tools all` and `--allow-write` | Quarantine an active memory record in the bound scope, excluding it from default recall, search, export, and review. |
+| `memory_record_outcome` | write | `--tools all` and `--allow-write` | Record an outcome observation for a memory in the bound scope. |
+| `memory_relation_add` | write | `--tools all` and `--allow-write` | Idempotently add a bitemporal directed relation between two memories in the bound scope. |
+| `memory_relation_invalidate` | write | `--tools all` and `--allow-write` | Close an active bitemporal relation at half-open boundary effective_at. |
+| `memory_relation_supersede` | write | `--tools all` and `--allow-write` | Atomically close an active relation at effective_at and open its replacement. |
 | `memory_remember` | write | `--allow-write` | Persist a new memory record in the bound scope. |
-| `memory_restore` | write | `--allow-write` | Restore a previously quarantined memory record back to active status. |
-| `memory_revalidate` | write | `--allow-write` | Re-affirm one active derived memory against the current revisions of its sources, clearing its source_revised_since_derivation flag until a source is revised again, and returning eligibility_changed_since_review and review_current. |
+| `memory_restore` | write | `--tools all` and `--allow-write` | Restore a previously quarantined memory record back to active status. |
+| `memory_revalidate` | write | `--tools all` and `--allow-write` | Re-affirm one active derived memory against the current revisions of its sources, clearing its source_revised_since_derivation flag until a source is revised again, and returning eligibility_changed_since_review and review_current. |
 | `memory_supersede` | write | `--allow-write` | Replace an active fact whose value changed. |
 | `memory_export` | export | `--allow-export` | Export a portable hash-verified JSON memory bundle for the bound scope. |
 | `memory_maintenance_status` | review (proposals only) | `--memory-review assisted` (requires `--workspace`) | Return metadata-only assisted memory review eligibility, pending approved count, and session budget limits without exposing any stored note text. |
 | `memory_review_next` | review (proposals only) | `--memory-review assisted` (requires `--workspace`) | Fetch the next bounded, expiring batch of explicitly approved memories for proposals-only review. |
 | `memory_review_submit` | review (proposals only) | `--memory-review assisted` (requires `--workspace`) | Submit validated proposals-only review findings for an issued review batch. |
 
-In `--memory-review assisted` mode only the review tools are served; every other tool is disabled.
+`--tools all` only lists a tool; a program can call an unlisted one. In `--memory-review assisted` mode only the review tools are served; every other tool is disabled.
 <!-- END GENERATED: mcp-tools -->
 
 Add `--admission strict` for the pre-write admission gate. Without
@@ -94,9 +94,10 @@ mnemocore-v3 --db ./memory.db --tenant local --user default --agent default stat
 | `mnemocore-v3 get` | `<memory_id>` | Show one memory record by ID. |
 | `mnemocore-v3 forget` | `<memory_id>` `--reason` | Soft-forget an active memory: hidden from recall, kept in the history. |
 | `mnemocore-v3 recall` | `<query>` `--language` `--limit` `--kind` `--max-depth` | Search memories using hybrid lexical + HDV retrieval. |
+| `mnemocore-v3 recall-hook` | `--language` `--limit` `--max-chars` `--model` | Print the memories that answer a prompt, for a coding client's UserPromptSubmit hook (event as JSON on stdin). |
 | `mnemocore-v3 history` | `<memory_id>` | Show audit/event history for a memory ID. |
 | `mnemocore-v3 stats` | - | Show memory counts by status and kind for the bound scope. |
-| `mnemocore-v3 mcp` | `--allow-write` `--allow-export` `--model` `--admission` `--memory-review` `--review-approved-ids` `--review-approved-file` `--review-max-notes` `--review-max-input-tokens` `--review-max-output-tokens` `--review-max-per-session` `--candidate-budget` `--language` `--max-payload-bytes` | Run the zero-daemon v3 stdio MCP server. |
+| `mnemocore-v3 mcp` | `--allow-write` `--allow-export` `--model` `--admission` `--memory-review` `--review-approved-ids` `--review-approved-file` `--review-max-notes` `--review-max-input-tokens` `--review-max-output-tokens` `--review-max-per-session` `--candidate-budget` `--language` `--tools` `--response-format` `--max-total-chars` `--later-related` `--max-payload-bytes` | Run the zero-daemon v3 stdio MCP server. |
 | `mnemocore-v3 verify` | - | Verify the SHA-256 hash-chained audit journal for the scope. |
 | `mnemocore-v3 manifest` | - | Emit the content-free self-hashing store manifest. |
 | `mnemocore-v3 dream` | `--similarity` `--batch-size` `--max-clusters` `--max-usd` `--model` `--include-superseded` | Plan a bounded, offline memory-dreaming pass (no model calls). |
@@ -198,5 +199,7 @@ module-level `app`. See [docs/API.md](../docs/API.md) for route schemas.
 
 - **Claude Code**: [claude_code/README.md](claude_code/README.md) — project-scoped
   stdio config (`mcp_config.json`) and assisted-review subagent
-  (`memory-reviewer.md`, `mcp.review.example.json`)
-- **OpenAI Codex**: [codex/README.md](codex/README.md) — `memory-reviewer.toml`
+  (`memory-reviewer.md`, `mcp.review.example.json`), and automatic recall
+  (`recall-hook.example.json`)
+- **OpenAI Codex**: [codex/README.md](codex/README.md) — `memory-reviewer.toml` and
+  `recall-hook.example.json`

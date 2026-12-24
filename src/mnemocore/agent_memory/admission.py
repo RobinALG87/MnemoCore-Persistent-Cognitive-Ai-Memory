@@ -23,6 +23,7 @@ from .client import AgentMemory
 from .conflicts import ContradictionConfig, detect_contradictions, find_contradictions
 from .errors import MemoryConflictError, ScopeError, ValidationError
 from .models import MemoryKind, MemoryRecord, MemoryScope, MemoryStatus, utc_now
+from .untrusted import normalize_text
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _TRAILING_PUNCT_RE = re.compile(r"^[\s.,!?;:\-–—'\"()\[\]]+|[\s.,!?;:\-–—'\"()\[\]]+$")
@@ -474,7 +475,7 @@ def _normalize_text(text: str) -> str:
 
 def _sanitize_for_secret_scan(text: str) -> str:
     """Normalize NFKC and strip Unicode evasion characters (preserving newlines/tabs)."""
-    normalized = unicodedata.normalize("NFKC", text)
+    normalized = normalize_text("NFKC", text)
     chars: list[str] = []
     for ch in normalized:
         code = ord(ch)
