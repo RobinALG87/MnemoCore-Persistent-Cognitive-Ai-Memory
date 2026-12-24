@@ -2,7 +2,7 @@
 
 **Local-first, zero-dependency, bitemporal SQLite memory engine for AI agents**
 
-Version: 7.5.0 (published) · 8.0.0 (in hardening, not yet released) · License: MIT · **This file is the single canonical roadmap.**
+Version: 8.0.0 · License: MIT · **This file is the single canonical roadmap.**
 
 ---
 
@@ -15,66 +15,39 @@ retrieval, abstention, and graph reasoning.
 
 ---
 
-## Upcoming: `v8.0.0` (hardening complete — awaiting release decision)
+## Current Status (`v8.0.0`)
 
-**Status: `pending`** — Opus hardening complete (GO for code, 2026-12-24). Mistral release prep done. Nothing committed, pushed, or tagged. All release channels remain at `v7.5.0`.
+**Breaking MCP default changes in `v8.0.0`:** use `--tools all --response-format full --max-total-chars 0 --later-related 0` to restore whole texts, all fields, and the full tool list (`max_chars: 0` returns whole texts from `memory_get`).
 
-### What changes in v8.0.0 (MCP server defaults — breaking)
+### What changed in `v8.0.0`
 
-- **Short search answers by default.** `memory_search` limits stored text to `max_total_chars=6_000` (was unbounded, then 8,000), shared across results, with `guarantee_top=5` ensuring the top-5 ranked hits always get a passage. The 6,000 limit applies to both `compact` and `response_format="full"`. Validated on independent LongMemEval data (170+170 questions, zero MemROI data): at 6,000/gt=5, **93.5%** of answers visible in whole conversations / **85.8%** in individual messages, vs 94.1%/85.8% at 8,000/gt=5 (8,000 gives only +0.6pp).
-- **Plain-text `render_search_text()`** for compact responses — frame-protected, original characters preserved (e.g. `"10²"` stays `"10²"`), spoofed frames recognised even with fullwidth/combining/invisible characters. Not loss-free, but `structuredContent` and `response_format="full"` remain exact JSON.
-- **Fail-closed `omitted_tail`** — budget-emptied tail hits are omitted only when every key is in the `_SAFE_OMIT_HIT_KEYS` allowlist; any warning/revision/quarantine/provenance signal keeps the hit. `content=None` is never treated as an empty omit-able hit.
+- **Short search answers by default.** `memory_search` limits stored text to `max_total_chars=6_000`, shared across results, with the first five results always showing a passage. The 6,000 limit applies to both `compact` and `response_format="full"`. Validated on independent LongMemEval data (170+170 questions): with a 6,000-character budget and the first five results always showing a passage, **93.5%** of answers are visible in whole conversations and **85.8%** in individual messages, vs 94.1% / 85.8% at 8,000 (8,000 adds only +0.6 pp).
+- **Plain-text `render_search_text()`** for compact responses — frame-protected, original characters preserved (e.g. `"10²"` stays `"10²"`), spoofed frames recognised even with fullwidth, combining, and invisible characters. Not loss-free, but `structuredContent` and `response_format="full"` remain exact JSON.
+- **Fail-closed `omitted_tail`** — budget-emptied tail hits are omitted only when every key is in the `_SAFE_OMIT_HIT_KEYS` allowlist; any warning, revision flag, quarantine, provenance, confidence, expiry, `later_related` target, or unknown key keeps the hit. `content=None` is never treated as an empty omittable hit.
 - **Compact response format is the default** — default-valued fields, component scores, and repeated trust tags are omitted; every deviation is preserved.
 - **Reduced tool surface by default** — only the tools a model needs are listed; `--tools all` restores the full list.
 - **`later_related` per sub-query** — each sub-query in `queries` selects its own anchor independently with fair level-wise merge. **If any question in the search is dated, no references are given at all** (simple rule preventing future-dated leaks).
-- **Recall-hook hardening** — `is_ready()` check is read-only (zero byte changes across 1,749 damaged/unusual databases; normal opening after can still change journal mode), `_TAG_START` hardened against `<|…`, `invoke`, mixed ASCII/fullwidth, bounded `stdin`, locked database reports "database is locked".
-- **Snippet extraction hardened** — `share_passages()` fixes (`ZeroDivisionError`, infinite loop), Indian vowel mark handling, grouped numbers (`1 250 000`) never cut mid-value, `scores` with `inf`/`nan`/negatives/`bool` produce no errors, character folding now linear. (Earlier `_canon()` dedup, spillover rules and `_tighten_span()` were removed after review — they cut off values on the line after their heading.)
+- **Recall-hook hardening** — `is_ready()` check is read-only (zero byte changes across 1,749 damaged/unusual databases; normal opening afterwards can still change journal mode), `_TAG_START` hardened against `<|…`, `invoke`, and mixed ASCII/fullwidth tags, bounded `stdin`, and a locked database reports "database is locked".
+- **Snippet extraction hardened** — `share_passages()` fixes (`ZeroDivisionError`, infinite loop), Indian vowel mark handling, grouped numbers (`1 250 000`) kept whole except when attached to a very long word (over 64 characters) or a URL, `scores` with `inf`/`nan`/negatives/`bool` produce no errors, and character folding is linear.
 - **Zero dependencies** (`dependencies = []`) and **schema v3** (`SCHEMA_VERSION == 3`) preserved.
+- **MemROI benchmark (`v7.5.0`, as of 2026-12-23):** Published `v7.5.0` sits at **rank 7 of 15** memory arms with index **23.56** (`W=2.8` incorrect fields per run, `agent×=10.01`, `sqlite_fts5`: `−6.13` rank 13 of 15; `kyb_journal` entered on 2026-12-23 at `39.95`). No live MemROI measurement of `v8.0.0` exists yet; no estimated index is published.
 
-### Release channel status for v8.0.0
+### Release channel status (`v8.0.0`)
 
-| Channel | Published version | v8.0.0 status |
+| Channel | Status | Notes |
 | --- | --- | --- |
-| GitHub `main` | `7.5.0` | `pending` — awaiting Robin's go-ahead |
-| GitHub Release | `v7.5.0` | `pending` |
-| PyPI (`mnemocore`) | `7.5.0` | `pending` |
-| Hugging Face Model (`Granis87/MnemoCore`) | `7.5.0` | `pending` |
-| Hugging Face Space (`Granis87/MnemoCore-Demo`) | `7.5.0` | `pending` |
-| Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`) | `7.5.0` | `pending` — requires Linux/GitHub Actions OIDC (Windows App Control blocks unsigned `mcp-publisher.exe`) |
+| GitHub `main` | `8.0.0` | Pending release PR merge |
+| GitHub Release | `v8.0.0` | Pending publish after merge (`release-publish.yml`) |
+| PyPI (`mnemocore`) | `8.0.0` | Pending publish after release; `Development Status :: 5 - Production/Stable` |
+| Hugging Face Model (`Granis87/MnemoCore`) | `8.0.0` | Pending sync via `release-publish.yml` / `hf-sync.yml` |
+| Hugging Face Space (`Granis87/MnemoCore-Demo`) | `8.0.0` | Pending sync (`sdk: static`) |
+| Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`) | `8.0.0` | Pending publish via GitHub OIDC (`release-publish.yml`) |
 
-### Open decisions for Robin
+### Planned for `v8.1`
 
-- **`docs/FEATURES.md` line 89:** "Alternative retriever and projections" (`DeterministicHybridRetriever`, `MemoryTier`, `TierProjection`, `GraphProjection`, `rebuild_tier_projection`, `rebuild_graph_projection` in `mnemocore.experimental`) is marked `remove` / "Scheduled for removal in v8.0". **Decision needed: `remove` in v8.0.0 or `defer to v8.1`?** No Python code has been deleted.
-- **`_version.py` and `server.json`:** not yet updated (still `7.5.0`). Patch proposals are in the Mistral release-prep report.
-- **MemROI live measurement:** Official standing is still **rank 6 of 14 with index 23.56** (v7.5.0, W=2.8 errors per run). No live measurement of v8.0.0 exists. Offline replay estimates exist but **should not be published** until an official run confirms them — the MemROI harness calls the server directly via `json.dumps(...)`, not through `render_search_text`, so plain-text format gains do not apply to MemROI. `W` is the number of errors per run, not a weight. Requires Robin's live OpenRouter run + `sl4m3` re-run and approval.
+- **Removal of alternative experimental retriever and projections** (deferred from `v8.0.0`): `DeterministicHybridRetriever`, `MemoryTier`, `TierProjection`, `GraphProjection`, `rebuild_tier_projection`, and `rebuild_graph_projection` in `mnemocore.experimental` remain classified `remove` and are scheduled for removal in `v8.1` unless a benchmark demonstrates a capability not covered by `HybridRetriever` and `ScopedProjectionStore`.
 
----
-
-## Current Status (`v7.5.0`)
-
-Evidence: on release commit `2b63d0ee6a04d77d8ee24b7e85f3bf57ae103d2c` (`v7.1.0`),
-the CI `test-v3` selection (`tests/agent_memory`, `tests/hybrid`,
-`tests/integrations`, `tests/api`, `tests/deployment`,
-`tests/test_version_contract.py`, `tests/test_binary_hdv_properties.py`,
-`benchmarks/test_agent_memory_baseline.py`, `benchmarks/test_public_eval_harness.py`,
-`benchmarks/test_source_revision_eval.py`) passes on Python 3.10 to 3.13 in CI
-and locally on Windows (CPython 3.12.10), `mypy` (CI) and `ruff` are clean,
-`bandit` reports 0 Medium/High issues, the deterministic retrieval, consequence,
-and source-revision benchmarks plus offline LongMemEval-S and zero-overlap
-retrieval-only replays are freshly reproduced in [PERFORMANCE.md](PERFORMANCE.md),
-and the packaging smoke (wheel + sdist, clean venv, entry points, `py.typed`)
-is green.
-
-### Release channel status (verified 2026-12-22)
-
-| Channel | Published version | Notes |
-| --- | --- | --- |
-| GitHub `main` | `7.5.0` | Release PR #87 |
-| GitHub Release | `v7.5.0` | Pending publish after merge (`release-publish.yml`) |
-| PyPI (`mnemocore`) | `7.5.0` | Pending publish after release; `Development Status :: 5 - Production/Stable` |
-| Hugging Face Model (`Granis87/MnemoCore`) | `7.5.0` | Pending sync via `release-publish.yml` / `hf-sync.yml` |
-| Hugging Face Space (`Granis87/MnemoCore-Demo`) | `7.5.0` | Pending sync (`sdk: static`) |
-| Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`) | `7.5.0` | Pending publish via GitHub OIDC (`release-publish.yml`) |
+Evidence: local Windows verification (CPython 3.12) reports **2,750 collected / 2,748 passed, 0 failed, 2 skipped** in the CI `test-v3` selection (plus clean `ruff`, `mypy`, `bandit`, `check_links.py`, and `gen_reference.py --check`); Linux CI verifies Python 3.10–3.13 on the release PR. Prior baseline evidence on `v7.5.0` (`ed7af5e`) and `v7.1.0` (`2b63d0e`) is recorded in [TEST_LANES.md](TEST_LANES.md) and [PERFORMANCE.md](PERFORMANCE.md).
 
 See [`CHANGELOG.md`](../CHANGELOG.md) for the per-release record,
 [`PERFORMANCE.md`](PERFORMANCE.md) for the single source of benchmark and latency
@@ -211,7 +184,7 @@ Parked, not scheduled. All future additions preserve the **zero-dependency stdli
 MnemoCore is open source under the **MIT License**.
 
 - **GitHub:** https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory
-- **Install from PyPI:** `pip install "mnemocore>=7.0.0"`
+- **Install from PyPI:** `pip install "mnemocore>=8.0.0"`
 - **Install from Source:** `pip install -e .`
 - **Issues & PRs:** welcome via GitHub Issues and Pull Requests
 

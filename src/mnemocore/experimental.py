@@ -271,7 +271,7 @@ EXPERIMENTAL_GROUP_DECISIONS: tuple[ExperimentalGroupDecision, ...] = (
             "tests/hybrid/test_latest_revision_everywhere.py",
         ),
         exit_criteria=(
-            "Scheduled for removal in v8.0 unless an explicit benchmark demonstrates a unique "
+            "Scheduled for removal in v8.1 unless an explicit benchmark demonstrates a unique "
             "capability not covered by HybridRetriever and ScopedProjectionStore."
         ),
     ),
