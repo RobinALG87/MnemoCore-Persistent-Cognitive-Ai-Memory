@@ -6,6 +6,7 @@ Security fixes land on `main` and ship in the next patch release.
 
 | Version | Supported |
 | --- | --- |
+| 8.x | Yes |
 | 7.x | Yes |
 | 6.2.x | Security fixes only, until the next minor release |
 | < 6.2 | No |
@@ -174,6 +175,42 @@ by mode, and `verify_chain()` reports which mode it ran in via the result's
 pinned `--model`, otherwise `clientInfo.name` from `initialize`). A `model_id`
 that differs from it is rejected, and any `model_id` is rejected when the
 session has no identity; omitting `model_id` records under the session model (empty if the session has no identity).
+
+## Plain-text search rendering (`render_search_text()`, v8.0.0)
+
+Compact `memory_search` responses render their text content as plain text inside
+`<<<UNTRUSTED_STORED_CONTENT:SEARCH>>>` / `<<<END_UNTRUSTED_STORED_CONTENT>>>`
+frames. The search text answer follows its own rule: **original characters are
+preserved** (e.g. `"10²"` stays `"10²"`, not `"102"`), invisible characters are
+removed, and spoofed frames are replaced — so stored text cannot spoof `[N]`
+headers, `[L1->2]` cross-references, or close the frame early. Spoofed frames
+are recognised even with fullwidth characters, similar angle brackets,
+combining marks, invisible characters, line breaks, and when the frame is
+truncated. Ordinary text like `cat <<EOF`, `a << 2` and `«…»` is left alone.
+The plain-text answer is not loss-free, but `structuredContent` and
+`response_format="full"` remain exact JSON objects.
+
+## Read-only `is_ready()` check (v8.0.0)
+
+`recall_hook.is_ready()` delegates to `schema._is_up_to_date()` and never
+writes to the database file during the check itself — this holds even in WAL
+mode with uncheckpointed data, and was verified against 1,749 damaged or
+unusual databases with zero byte changes. **Scope note:** this guarantee
+applies only to the `is_ready()` check. The normal database opening that
+follows can still change the journal mode (e.g. `DELETE` → WAL). A locked
+database now reports "database is locked".
+
+## Fail-closed `omitted_tail` (v8.0.0)
+
+When the `max_total_chars` budget empties tail hits completely, compact
+`memory_search` omits them from `results` and reports `omitted_tail` with the
+count. Omission is fail-closed via the `_SAFE_OMIT_HIT_KEYS` allowlist: only
+hits whose keys are a subset of `{id, kind, observed_at, valid_from,
+created_at, score, content, content_length, content_truncated}` **and** that
+carry `content_truncated` or `content_length` can be omitted. Any warning,
+revision flag, quarantine, provenance, confidence, expiry, `later_related`
+target, or future unknown key keeps the hit in the response. No safety-relevant
+signal can ever be silently dropped.
 
 ## Security Best Practices for Users
 

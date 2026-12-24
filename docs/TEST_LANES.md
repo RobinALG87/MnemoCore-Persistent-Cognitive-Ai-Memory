@@ -11,7 +11,7 @@ Every push and pull request targeting `main` or `develop` runs the following req
 | Job | Scope | Commands |
 | --- | --- | --- |
 | **Lint & Format Check** (`lint`) | `src`, `tests`, `benchmarks` and `scripts` (Python 3.11, tools installed from the `dev` extra so CI, local runs and `.pre-commit-config.yaml` use the same versions) | `ruff check src tests benchmarks scripts` (includes import sorting)<br>`ruff format --check --diff src tests benchmarks scripts` (line length 88, hard gate)<br>`mypy` (configuration in `[tool.mypy]` in `pyproject.toml`)<br>`python scripts/ops/check_links.py` (offline relative Markdown link check)<br>`PYTHONPATH=src python scripts/docs/gen_reference.py --check` (generated documentation blocks match the code) |
-| **v3 Suite (Python 3.10, 3.11, 3.12, 3.13)** (`test-v3`) | Unit, integration, API, deployment, contract, fuzz and Hypothesis property suite (**2,061 tests** on `v7.5.0` `ed7af5e`: `2,057 passed, 4 skipped`, `87.70%` coverage on Linux CI Python 3.10-3.13; see "Test counts") with coverage (`fail_under = 80` from `[tool.coverage.report]`) | `pytest tests/agent_memory tests/hybrid tests/integrations tests/api tests/deployment tests/test_version_contract.py tests/test_binary_hdv_properties.py tests/test_security_and_core_properties.py benchmarks/test_agent_memory_baseline.py benchmarks/test_public_eval_harness.py benchmarks/test_longmemeval_retrieval.py benchmarks/test_source_revision_eval.py benchmarks/test_asi06_security_eval.py benchmarks/test_wave2_evals.py --cov=src/mnemocore --cov-report=xml:coverage-v3.xml --tb=short -q` |
+| **v3 Suite (Python 3.10, 3.11, 3.12, 3.13)** (`test-v3`) | Unit, integration, API, deployment, contract, fuzz and Hypothesis property suite (**2,061 tests** on `v7.5.0` `ed7af5e`; **2,750 collected / 2,748 passed / 2 skipped** on v8.0.0 hardening branch, Windows — see note below) with coverage (`fail_under = 80` from `[tool.coverage.report]`) | `pytest tests/agent_memory tests/hybrid tests/integrations tests/api tests/deployment tests/test_version_contract.py tests/test_binary_hdv_properties.py tests/test_security_and_core_properties.py benchmarks/test_agent_memory_baseline.py benchmarks/test_public_eval_harness.py benchmarks/test_longmemeval_retrieval.py benchmarks/test_source_revision_eval.py benchmarks/test_asi06_security_eval.py benchmarks/test_wave2_evals.py benchmarks/test_aba_comparison_bench.py benchmarks/test_changed_values_eval.py --cov=src/mnemocore --cov-report=xml:coverage-v3.xml --tb=short -q` |
 | **Packaging smoke** (`packaging-smoke`) | Wheel and sdist build, sdist content check, clean-venv install of both, import surface and version check, entry points, PEP 561 `py.typed` marker. Folded into `ci.yml`; there is no separate packaging workflow. | `python -m build`, then in fresh virtualenvs: `pip install dist/*.whl` and `pip install dist/*.tar.gz`, `mnemocore-v3 --version`, `mnemocore-cli --version`, `mnemocore-mcp --help`, `py.typed` present |
 | **Security Scan** (`security`) | Static security analysis over `src/mnemocore` | `bandit -r src/mnemocore -ll --skip B101,B601,B608` |
 | **Build Status** (`build-status`) | Aggregated gate requiring `lint`, `test-v3`, `packaging-smoke` and `security` | Uploads `coverage-v3.xml` to Codecov and fails if any upstream job did not pass |
@@ -33,6 +33,8 @@ Measured on Linux CI (`ubuntu-latest`, Python 3.10-3.13, `v7.5.0` `ed7af5e`, wor
 
 The Hypothesis property and fuzz tests live in `tests/test_binary_hdv_properties.py` (4), `tests/test_security_and_core_properties.py` (5 Hypothesis + 1 unit), and `tests/integrations/test_mcp_and_bundle_fuzz.py` (5 Hypothesis + 1 unit). On `v7.5.0` (`ed7af5e`), Linux CI Python 3.10, 3.11, 3.12, and 3.13 all reported `2,057 passed, 4 skipped` with `87.70%` coverage (`fail_under = 80`).
 
+> **v8.0.0 test count (from Opus hardening, 2026-12-24):** **2,750 collected** in the CI `test-v3` selection (with the two benchmark files added above): **2,748 passed, 0 failed, 2 skipped** on Windows (CPython 3.12). Linux CI may differ. This supersedes the TODO placeholder below — update the table above when the release PR is merged and CI runs on Linux.
+
 ---
 
 ## Running Test Lanes Locally
@@ -40,7 +42,7 @@ The Hypothesis property and fuzz tests live in `tests/test_binary_hdv_properties
 ### Linux / macOS (bash / zsh)
 
 ```bash
-# CI-equivalent test suite (2,061 tests on v7.5.0, including Hypothesis property tests)
+# CI-equivalent test suite (2,061 tests on v7.5.0; v8.0.0 adds 2 benchmark files, count TBD)
 PYTHONPATH=src python -m pytest \
   tests/agent_memory \
   tests/hybrid \
@@ -56,6 +58,8 @@ PYTHONPATH=src python -m pytest \
   benchmarks/test_source_revision_eval.py \
   benchmarks/test_asi06_security_eval.py \
   benchmarks/test_wave2_evals.py \
+  benchmarks/test_aba_comparison_bench.py \
+  benchmarks/test_changed_values_eval.py \
   -q
 
 # Lint, format, types, links, generated docs (the CI lint job)
@@ -79,7 +83,7 @@ PYTHONPATH=src python -m pytest tests/deployment -q
 $env:PYTHONPATH = "src"
 
 # Full local suite
-python -m pytest tests/agent_memory tests/hybrid tests/integrations tests/api tests/deployment tests/test_version_contract.py tests/test_binary_hdv_properties.py tests/test_security_and_core_properties.py benchmarks/test_agent_memory_baseline.py benchmarks/test_public_eval_harness.py benchmarks/test_longmemeval_retrieval.py benchmarks/test_source_revision_eval.py benchmarks/test_asi06_security_eval.py benchmarks/test_wave2_evals.py -q -p no:cacheprovider --basetemp="$env:TEMP\mnemocore-pytest"
+python -m pytest tests/agent_memory tests/hybrid tests/integrations tests/api tests/deployment tests/test_version_contract.py tests/test_binary_hdv_properties.py tests/test_security_and_core_properties.py benchmarks/test_agent_memory_baseline.py benchmarks/test_public_eval_harness.py benchmarks/test_longmemeval_retrieval.py benchmarks/test_source_revision_eval.py benchmarks/test_asi06_security_eval.py benchmarks/test_wave2_evals.py benchmarks/test_aba_comparison_bench.py benchmarks/test_changed_values_eval.py -q -p no:cacheprovider --basetemp="$env:TEMP\mnemocore-pytest"
 ```
 
 > **Windows App Control / Hypothesis note**: On Windows environments where Windows App Control blocks `hypothesis`'s native `_native` extension DLL during plugin discovery, pass `-p no:hypothesispytest` and exclude the Hypothesis-only property file locally (Linux CI always runs `tests/test_binary_hdv_properties.py` in full across Python 3.10 to 3.13):
