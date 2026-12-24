@@ -1329,3 +1329,35 @@ def test_cli_export_jsonl_refusals_leave_output_untouched(tmp_path: Path) -> Non
     allowed = io.StringIO()
     assert main([*args, "--allow-secrets"], stdout=allowed) == 0
     assert marker in json.loads(allowed.getvalue())["content"]
+
+
+def test_cli_recall_hook_single_arg_with_space_exits_1() -> None:
+    with pytest.raises(SystemExit) as stop:
+        main(["recall hook"], stdin=io.BytesIO(b"{}"))
+    assert stop.value.code == 1
+
+
+def test_cli_recall_hook_bounds_stdin_read(tmp_path: Path) -> None:
+    from mnemocore.cli import recall_hook
+
+    db_path = tmp_path / "hook_bound.db"
+    read_sizes: list[int] = []
+
+    class _BoundedOnlyStream(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            assert size is not None and size > 0, "stdin read must be bounded"
+            read_sizes.append(size)
+            return b"x" * size
+
+    out, err = io.StringIO(), io.StringIO()
+    rc = main(
+        ["--db", str(db_path), "recall-hook"],
+        stdout=out,
+        stderr=err,
+        stdin=_BoundedOnlyStream(),
+    )
+
+    assert rc == 1
+    assert out.getvalue() == ""
+    assert "larger than" in err.getvalue()
+    assert read_sizes == [recall_hook._MAX_EVENT_BYTES + 1]

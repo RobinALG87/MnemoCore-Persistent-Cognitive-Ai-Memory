@@ -18,6 +18,7 @@ from mnemocore.agent_memory import (
     SyncAgentMemory,
     utc_now,
 )
+from mnemocore.hybrid.later import LaterRelated, _merge_per_query
 from mnemocore.mcp.v3_stdio import V3StdioMCPServer, build_parser
 
 SCOPE = MemoryScope(tenant_id="local", user_id="default", agent_id="default")
@@ -213,10 +214,14 @@ def test_the_whole_entry_can_be_fetched(db: Path) -> None:
 
 
 def test_hidden_kinds_stay_hidden(db: Path) -> None:
-    _write(db, (*OLD, CHANGE))
+    _write(db, OLD)
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        later = (START + timedelta(hours=1)).isoformat()
+        memory.remember(CHANGE, kind=MemoryKind.DECISION, observed_at=later)
 
-    assert "later_related" in _search(db, arguments={"kind": "fact"})
-    assert "later_related" not in _search(db, arguments={"kind": "decision"})
+    assert "later_related" in _search(db)
+    found = _search(db, arguments={"kind": "fact"})
+    assert found["count"] == 2 and "later_related" not in found
 
 
 @pytest.mark.parametrize("value", [-1, 6, True, "2"])
@@ -247,3 +252,112 @@ def test_the_tool_says_that_absence_proves_nothing(db: Path) -> None:
 
     assert "later_related" in text
     assert "proves nothing" in text
+
+
+def test_multi_query_higher_idf_topic_does_not_mask_update_for_another(
+    db: Path,
+) -> None:
+    rare_topic = (
+        "The cryogenic interferometer quadrupole magnetometer calibration drift "
+        "is 420 nT.",
+        "Verified the cryogenic interferometer quadrupole magnetometer "
+        "calibration drift at 420 nT.",
+    )
+    ids = _write(db, (*OLD, *rare_topic, CHANGE))
+
+    response = _search(
+        db,
+        arguments={
+            "query": "What is the firing temperature of the kiln?",
+            "queries": [
+                "cryogenic interferometer quadrupole magnetometer calibration drift"
+            ],
+            "limit": 4,
+        },
+        response_format="full",
+    )
+
+    shown_ids = {hit["id"] for hit in response["results"]}
+    assert ids[1] in shown_ids
+    assert ids[3] in shown_ids
+    assert ids[4] not in shown_ids
+    (item,) = response["later_related"]
+    assert item["id"] == ids[4]
+    assert item["later_than"] == ids[1]
+    assert item["content"] == CHANGE
+
+
+def test_multi_query_surfaces_updates_for_both_topics_fairly(db: Path) -> None:
+    rare_topic = (
+        "The cryogenic interferometer quadrupole magnetometer calibration drift "
+        "is 420 nT.",
+        "Verified the cryogenic interferometer quadrupole magnetometer "
+        "calibration drift at 420 nT.",
+    )
+    ids = _write(
+        db,
+        (
+            *OLD,
+            *rare_topic,
+            CHANGE,
+            "Cryogenic interferometer 420 -> 390 nT.",
+            "Cryogenic interferometer 420 -> 360 nT.",
+        ),
+    )
+
+    response = _search(
+        db,
+        arguments={
+            "query": "What is the firing temperature of the kiln?",
+            "queries": [
+                "cryogenic interferometer quadrupole magnetometer calibration drift"
+            ],
+            "limit": 4,
+        },
+        response_format="full",
+    )
+
+    later = response["later_related"]
+    assert [item["id"] for item in later] == [ids[6], ids[4]]
+    assert [item["later_than"] for item in later] == [ids[3], ids[1]]
+
+
+@pytest.mark.parametrize(
+    "query, other",
+    [
+        ("What is the firing temperature of the kiln?", "kiln as of 2026-05-05"),
+        # The same question without its date, in the plural or in two sentences.
+        (
+            "What did the kilns run at on 2026-05-05?",
+            "What is the firing temperature of the kiln?",
+        ),
+        (
+            "What did the kiln run at on 2026-05-05?",
+            "I ask about the kiln. Which firing temperature was right for it?",
+        ),
+        ("What is the firing temperature of the kiln?", "yesterday"),
+        ("What is the firing temperature of the kiln?", "as of 2026-05-05"),
+        ("What is the firing temperature of the kiln?", "pump on 5 May 2026"),
+    ],
+)
+def test_a_date_in_any_question_keeps_the_hint_away(
+    db: Path, query: str, other: str
+) -> None:
+    _write(db, (*OLD, "Kiln at 1040 C from now, 1010 no more."))
+
+    assert "later_related" in _search(db)
+    found = _search(db, arguments={"query": query, "queries": [other]})
+    assert "later_related" not in found
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+@pytest.mark.parametrize("questions", [1, 2, 3])
+def test_merging_for_no_room_gives_nothing(
+    db: Path, limit: int, questions: int
+) -> None:
+    _write(db, OLD)
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        items = [LaterRelated(record, "a", ("kiln",)) for record in memory.list()]
+
+    assert _merge_per_query([items] * questions, limit) == ()
+    assert len(_merge_per_query([items] * questions, 1)) == 1

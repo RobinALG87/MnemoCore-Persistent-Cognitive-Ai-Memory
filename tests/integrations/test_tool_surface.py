@@ -67,7 +67,7 @@ def test_the_documented_defaults_are_the_ones_in_use(db: Path) -> None:
     """Changing one of these changes what every installed client receives."""
     flags = build_parser().parse_args(["--db", str(db)])
     assert (flags.tools, flags.response_format) == ("core", "compact")
-    assert (flags.max_total_chars, flags.later_related) == (8_000, 2)
+    assert (flags.max_total_chars, flags.later_related) == (6_000, 2)
 
     line = "The kiln was fired at 1010 degrees and cooled over night. "
     with SyncAgentMemory.open(db, scope=SCOPE) as memory:
@@ -80,7 +80,7 @@ def test_the_documented_defaults_are_the_ones_in_use(db: Path) -> None:
     found, got = _with_server(db, act)
     (hit,) = found["results"]
     assert "trust" not in hit and "observability" not in found
-    assert 7_500 < len(hit["content"]) <= 8_000
+    assert 5_500 < len(hit["content"]) <= 6_000
     assert 11_900 < len(got["content"]) <= 12_000
 
 
@@ -105,6 +105,12 @@ def test_the_default_definitions_stay_short(db: Path) -> None:
     """They are sent with every single request a client makes."""
     size = len(json.dumps(_listed(db)))
     assert size < 4_000, size
+
+
+def test_the_search_tool_explains_what_its_answers_leave_out(db: Path) -> None:
+    [tool] = [tool for tool in _listed(db) if tool["name"] == "memory_search"]
+    for field in ("content_length", "omitted_tail", "later_related"):
+        assert field in tool["description"]
 
 
 @pytest.mark.parametrize("name", sorted(CORE_READ))

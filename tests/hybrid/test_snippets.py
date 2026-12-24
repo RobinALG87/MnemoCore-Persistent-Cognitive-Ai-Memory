@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+import time
 import unicodedata
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -14,8 +16,10 @@ from mnemocore.hybrid.snippets import (
     ELLIPSIS,
     excerpt,
     page_end,
+    query_terms,
     share_passages,
     shared_words,
+    telling_words,
 )
 
 _FILLER = "nothing of interest happened during this step of the run. " * 60
@@ -582,3 +586,446 @@ def test_a_match_that_cannot_be_cut_well_still_fills_the_excerpt() -> None:
     digest = "9f86d081884c7d65" * 16
     text = f"{FILLER * 9}The digest is {digest} now. {FILLER * 9}"
     assert len(excerpt(text, [digest], 100)) > 90
+
+
+def test_share_passages_empty_texts_returns_empty_list() -> None:
+    assert share_passages([], ["Atlas port"], 1_000) == []
+    assert share_passages([], [], 0) == []
+
+
+@pytest.mark.parametrize("total", [-5, 0, 1, 2, 3])
+def test_share_passages_handles_tiny_or_non_positive_total_cleanly(total: int) -> None:
+    texts = [f"Atlas port 8080. {FILLER * 10}", "ok"]
+    shares = share_passages(texts, ["Atlas port"], total)
+    assert len(shares) == len(texts)
+    for text, shown in zip(texts, shares, strict=True):
+        assert len(shown) <= max(0, total)
+        if shown:
+            assert shown == text or ELLIPSIS in shown
+            assert shown.strip(f"{ELLIPSIS} ") in text
+
+
+@pytest.mark.parametrize("limit", [0, 1, 2, 3])
+def test_share_passages_handles_tiny_limit_cleanly(limit: int) -> None:
+    texts = [f"Atlas port 8080. {FILLER * 10}", "ok"]
+    shares = share_passages(texts, ["Atlas port"], 1_000, limit=limit)
+    assert len(shares) == len(texts)
+    for shown in shares:
+        assert len(shown) <= limit
+
+
+def test_hindi_devanagari_matras_keep_words_intact() -> None:
+    query = "नमस्ते डेटाबेस"
+    assert len(query_terms([query])[0]) == 2
+    assert len(telling_words(query)) == 2
+    filler = "यह एक सामान्य परीक्षण वाक्य है। " * 20
+    text = f"{filler}नमस्ते डेटाबेस पोर्ट 5432 पर चलता है। {filler}"
+    assert "5432" in excerpt(text, [query], 160)
+    (shown,) = share_passages([text], [query], 400)
+    assert "5432" in shown
+    assert shared_words(text, query) == 2
+
+
+def test_vocalized_hebrew_and_arabic_match_plain_text_both_ways() -> None:
+    he_voc = "שָׁלוֹם מַסַּד נְתוּנִים"
+    he_plain = "שלום מסד נתונים"
+    assert query_terms([he_voc]) == query_terms([he_plain])
+    he_filler = "שורה רגילה ללא מידע מיוחד כאן. " * 20
+    he_text_voc = f"{he_filler}{he_voc} פורט 8080. {he_filler}"
+    he_text_plain = f"{he_filler}{he_plain} פורט 8080. {he_filler}"
+    assert "8080" in excerpt(he_text_voc, [he_plain], 160)
+    assert "8080" in excerpt(he_text_plain, [he_voc], 160)
+    assert "8080" in share_passages([he_text_voc], [he_plain], 400)[0]
+    assert "8080" in share_passages([he_text_plain], [he_voc], 400)[0]
+    assert shared_words(he_text_voc, he_plain) == 3
+    assert shared_words(he_text_plain, he_voc) == 3
+
+    ar_voc = "مَرْحَبًا قَاعِدَةُ الْبَيَانَاتِ"
+    ar_plain = "مرحبا قاعدة البيانات"
+    assert query_terms([ar_voc]) == query_terms([ar_plain])
+    ar_filler = "هذا نص عادي للاختبار فقط هنا. " * 20
+    ar_text_voc = f"{ar_filler}قَاعِدَةُ الْبَيَانَاتِ منفذ 9090. {ar_filler}"
+    ar_text_plain = f"{ar_filler}قاعدة البيانات منفذ 9090. {ar_filler}"
+    assert "9090" in excerpt(ar_text_voc, [ar_plain], 160)
+    assert "9090" in excerpt(ar_text_plain, [ar_voc], 160)
+    assert "9090" in share_passages([ar_text_voc], [ar_plain], 400)[0]
+    assert "9090" in share_passages([ar_text_plain], [ar_voc], 400)[0]
+    assert shared_words(ar_text_voc, ar_plain) == 2
+    assert shared_words(ar_text_plain, ar_voc) == 2
+
+
+_PADDING = "".join(
+    f"Routine entry {n}: nothing of note was seen by the crew.\n" for n in range(60)
+)
+
+
+@pytest.mark.parametrize("lines_before", range(0, 12))
+@pytest.mark.parametrize(
+    "note",
+    [
+        "## Retry limit\n\n{} attempts\n\n",
+        "User: which retry limit do we use here?\n\nAssistant: {} attempts.\n\n",
+        "| Retry limit | Region |\n|---|---|\n| {} | eu |\n\n",
+        "retry_limit:\n    dev: 1\n    prod: {}\n",
+        '"retry_limit": {{\n    "unit": "attempts",\n    "value": {}\n}},\n',
+        "Changing the retry limit for all of the services in this region without a "
+        "review by the team\nis not allowed ({}).\n",
+        "{} attempts.\n\nThat is the retry limit we agreed on.\n\n",
+        "Retry limit\nfor dev\n3\nfor prod\n{}\n",
+    ],
+)
+def test_a_value_on_another_line_is_shown_with_its_label(
+    note: str, lines_before: int
+) -> None:
+    before = _PADDING[: 58 * lines_before + 7 * (lines_before > 0)]
+    before = before[: before.rfind("\n") + 1]
+    values = [str(700 + n) for n in range(10)]
+    texts = [before + note.format(value) + _PADDING for value in values]
+
+    shares = share_passages(
+        texts,
+        ["what is the retry limit"],
+        6_000,
+        scores=[1 / (1 + 0.15 * n) for n in range(10)],
+        guarantee_top=5,
+    )
+
+    assert [value in shown for value, shown in zip(values, shares)] == [True] * 10
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Output power\n5 MW\n", "Output power\n5 mW\n"),
+        ("Kiln A program\nhold time: 60 min\n", "Kiln B program\nhold time: 60 min\n"),
+        ("Program\ndev\n3\nprod\n9\n", "Program\ndev\n9\nprod\n3\n"),
+    ],
+)
+def test_a_text_is_shown_whatever_a_similar_one_says(first: str, second: str) -> None:
+    query = "output power of the kiln program"
+
+    shares = _shares([first + _PADDING, second + _PADDING], query, 2_000)
+
+    assert first.strip() in shares[0] and second.strip() in shares[1]
+
+
+@pytest.mark.parametrize("space", [" ", "\u00a0", "\u202f", "\u2009"])
+@pytest.mark.parametrize("before", range(0, 40, 3))
+def test_a_number_in_groups_of_three_is_not_cut(space: str, before: int) -> None:
+    number = space.join(("1", "250", "000"))
+    text = f"{FILLER * 6}Atlas cost {'so ' * before}{number} kr. {FILLER * 6}"
+
+    for size in range(60, 200, 7):
+        shown = excerpt(text, ["atlas cost"], size)
+        shown += _shares([text, text], "atlas cost", 2 * size)[0]
+        assert set(re.findall(rf"\d[\d{space}]*\d|\d", shown)) <= {number}
+
+
+def test_numbers_beside_each_other_are_cut_between_them() -> None:
+    row = " ".join(str(100 + n) for n in range(400))
+
+    for size in range(100, 200):
+        shown = excerpt(f"atlas {row}", ["atlas"], size)
+        numbers = shown.rstrip(ELLIPSIS).split()[1:]
+        assert numbers == row.split()[: len(numbers)]
+        assert len(shown) > size - 5
+
+
+@pytest.mark.parametrize(
+    "text, asked",
+    [
+        (
+            "so Budget: https://example.com/verkstad/ugnar/offert?belopp-i-kronor="
+            "1 250 000 SEK",
+            "budget SEK",
+        ),
+        (
+            "Budget 1 250 000kr/ar-for-verkstadens-nya-ugn-enligt-avtal-med-"
+            "leverantoren",
+            "budget",
+        ),
+    ],
+)
+def test_a_number_next_to_a_long_word_is_not_a_reason_to_cut_either(
+    text: str, asked: str
+) -> None:
+    words = set(re.findall(r"\w+", f"{FILLER} {text}"))
+    for before in range(30):
+        whole = f"{FILLER * 4}{'so ' * before}{text} {FILLER * 6}"
+        for size in range(80, 200, 7):
+            for shown in (
+                excerpt(whole, [asked], size),
+                share_passages([whole, whole], [asked], 2 * size)[0],
+            ):
+                assert set(re.findall(r"\w+", shown)) <= words | {"so"}, (before, size)
+
+
+def test_a_long_word_that_grows_when_taken_apart_takes_little_time() -> None:
+    text = "kiln firing " + "\ufdfa" * 98_000
+
+    start = time.perf_counter()
+    found = shared_words(text, "the firing temperature of the kiln")
+
+    assert found == 2
+    assert time.perf_counter() - start < 1.5
+
+
+def test_the_better_score_gets_the_room_that_is_left() -> None:
+    texts = [f"{name} kiln. " + "Nothing else here. " * 40 for name in "ABC"]
+
+    def shown(scores: list[float] | None) -> list[bool]:
+        parts = share_passages(
+            texts, ["kiln"], 360, guarantee_top=1, scores=scores, limit=170
+        )
+        return ["kiln" in part for part in parts]
+
+    assert shown(None) == shown([0.9, 0.8, 0.1]) == [True, True, False]
+    assert shown([0.9, 0.1, 0.8]) == [True, False, True]
+
+
+def test_guarantee_top_and_scores_allocate_competitively() -> None:
+    top_docs = [f"Atlas port {8000 + i}. {FILLER * 10}" for i in range(2)]
+    unmatched_tail = [f"{FILLER * 10}No match in doc {i}." for i in range(4)]
+    shares = share_passages(
+        [*top_docs, *unmatched_tail],
+        ["Atlas port"],
+        600,
+        guarantee_top=2,
+    )
+    assert all(shares[:2])
+    assert "8000" in shares[0] and "8001" in shares[1]
+    assert shares[2:] == ["", "", "", ""]
+
+    # Tail hit with strong match can still win room when budget permits.
+    rich_tail = f"{FILLER * 8}Atlas port 9999 is active. {FILLER * 8}"
+    shares_open = share_passages(
+        [*top_docs, unmatched_tail[0], rich_tail],
+        ["Atlas port"],
+        1_200,
+        guarantee_top=2,
+    )
+    assert shares_open[2] == ""
+    assert "9999" in shares_open[3]
+
+    # Score weighting boosts a higher-scored hit over a lower-scored hit.
+    doc_low = doc_high = "".join(f"Atlas port {n}. {FILLER * 4}" for n in range(6))
+    scored = share_passages(
+        [doc_low, doc_high],
+        ["Atlas port"],
+        600,
+        scores=[0.1, 0.95],
+    )
+    assert len(scored[1]) > len(scored[0])
+
+    with pytest.raises(ValueError, match="scores"):
+        share_passages(top_docs, ["Atlas"], 500, scores=[1.0])
+
+
+@settings(max_examples=150, deadline=None)
+@given(
+    texts=st.lists(
+        st.lists(st.sampled_from(_WORDS), min_size=1, max_size=60).map(" ".join),
+        min_size=1,
+        max_size=10,
+    ),
+    guarantee_top=st.integers(0, 6),
+    total=st.integers(400, 1_500),
+    limit=st.one_of(st.none(), st.integers(80, 300)),
+)
+def test_guarantee_top_preserves_verbatim_and_limit_invariants(
+    texts: list[str], guarantee_top: int, total: int, limit: int | None
+) -> None:
+    scores = [1.0 / (1 + i) for i in range(len(texts))]
+    shares = share_passages(
+        texts,
+        ["kiln", "shelf"],
+        total,
+        limit=limit,
+        scores=scores,
+        guarantee_top=guarantee_top,
+    )
+    assert len(shares) == len(texts)
+    for text, shown in zip(texts, shares, strict=True):
+        assert limit is None or len(shown) <= limit
+        if not shown:
+            continue
+        assert shown == text or ELLIPSIS in shown
+        for passage in shown.split(f" {ELLIPSIS} "):
+            assert passage.strip(f"{ELLIPSIS} \n") in text
+
+
+def test_share_passages_ignores_non_finite_scores() -> None:
+    filler = "Unrelated background log entry. " * 25
+    texts = [
+        f"{filler}Atlas listens on port 8080.{filler}",
+        f"{filler}Other note about shelves.{filler}",
+    ]
+    for bad in (float("inf"), float("-inf"), float("nan")):
+        shown = share_passages(texts, ["Atlas port"], 300, scores=[bad, 1.0])
+        assert "8080" in shown[0], bad
+
+
+def test_indic_spacing_vowel_mark_matches_in_excerpt() -> None:
+    filler = "unrelated ascii padding sentence here. " * 20
+    word = "\u0995\u09cb\u09a1"  # Bengali কোড containing Mc vowel sign U+09CB
+    text = f"{filler}{word} 8080 {filler}"
+    assert "8080" in excerpt(text, [word], 160)
+
+
+def test_a_list_goes_on_after_a_match_near_the_end_of_a_passage() -> None:
+    items = "".join(f"{n}. Hall number {n} on street {n}.\n" for n in range(1, 10))
+    text = f"{FILLER * 6}\nPopular venues for concerts in town\n{items}{FILLER * 6}"
+
+    (shown,) = _shares([text], "popular venues concerts", 1_200)
+
+    assert "Hall number 1" in shown and "Hall number 2" in shown
+
+
+#: A sentence with a value, and words of it to ask for.
+_SCRIPTS = {
+    "bengali": (
+        "\u09ad\u09be\u099f\u09bf\u09b0 \u09a4\u09be\u09aa\u09ae\u09be\u09a4\u09cd\u09b0\u09be \u09e7\u09e6\u09e7\u09e6 \u09a1\u09bf\u0997\u09cd\u09b0\u09bf\u0964",
+        "\u09ad\u09be\u099f\u09bf\u09b0 \u09a4\u09be\u09aa\u09ae\u09be\u09a4\u09cd\u09b0\u09be",
+    ),
+    "hindi": (
+        "\u092d\u091f\u094d\u0920\u0940 \u0915\u093e \u0924\u093e\u092a\u092e\u093e\u0928 1010 \u0921\u093f\u0917\u094d\u0930\u0940 \u0939\u0948\u0964",
+        "\u092d\u091f\u094d\u0920\u0940 \u0924\u093e\u092a\u092e\u093e\u0928",
+    ),
+    "tamil": (
+        "\u0b9a\u0bc2\u0bb3\u0bc8\u0baf\u0bbf\u0ba9\u0bcd \u0bb5\u0bc6\u0baa\u0bcd\u0baa\u0ba8\u0bbf\u0bb2\u0bc8 1010 \u0b9f\u0bbf\u0b95\u0bbf\u0bb0\u0bbf.",
+        "\u0bb5\u0bc6\u0baa\u0bcd\u0baa\u0ba8\u0bbf\u0bb2\u0bc8",
+    ),
+    "thai": (
+        "\u0e2d\u0e38\u0e13\u0e2b\u0e20\u0e39\u0e21\u0e34\u0e40\u0e15\u0e32 1010 \u0e2d\u0e07\u0e28\u0e32",
+        "\u0e2d\u0e38\u0e13\u0e2b\u0e20\u0e39\u0e21\u0e34\u0e40\u0e15\u0e32",
+    ),
+    "hebrew": (
+        "\u05d8\u05b6\u05de\u05b0\u05e4\u05bc\u05b5\u05e8\u05b8\u05d8\u05d5\u05bc\u05e8\u05b7\u05ea \u05d4\u05ea\u05e0\u05d5\u05e8 1010 \u05de\u05e2\u05dc\u05d5\u05ea.",
+        "\u05d8\u05de\u05e4\u05e8\u05d8\u05d5\u05e8\u05ea \u05d4\u05ea\u05e0\u05d5\u05e8",
+    ),
+    "arabic": (
+        "\u062f\u064e\u0631\u064e\u062c\u064e\u0629 \u062d\u0631\u0627\u0631\u0629 \u0627\u0644\u0641\u0631\u0646 1010 \u0645\u0626\u0648\u064a\u0629.",
+        "\u062f\u0631\u062c\u0629 \u0627\u0644\u0641\u0631\u0646",
+    ),
+    "chinese": (
+        "\u7a91\u7089 \u6e29\u5ea6 1010 \u5ea6\u3002",
+        "\u7a91\u7089 \u6e29\u5ea6",
+    ),
+    "japanese": (
+        "\u7aaf\u306e\u6e29\u5ea6 \u30ab\u3099\u30b9 1010 \u5ea6\u3002",
+        "\u30ac\u30b9",
+    ),
+    "korean": (
+        "\uac00\ub9c8 \uc628\ub3c4\ub294 1010 \ub3c4\uc785\ub2c8\ub2e4.",
+        "\uac00\ub9c8 \uc628\ub3c4\ub294",
+    ),
+    "vietnamese": (
+        "Nhi\u1ec7t \u0111\u1ed9 l\u00f2 nung 1010 \u0111\u1ed9 C.",
+        "nhi\u1ec7t \u0111\u1ed9",
+    ),
+    "greek": (
+        "\u0398\u03b5\u03c1\u03bc\u03bf\u03ba\u03c1\u03b1\u03c3\u03af\u03b1 \u03ba\u03b1\u03bc\u03b9\u03bd\u03b9\u03bf\u03cd 1010 C.",
+        "\u03b8\u03b5\u03c1\u03bc\u03bf\u03ba\u03c1\u03b1\u03c3\u03b9\u03b1",
+    ),
+    "turkish": (
+        "\u0130\u015flem f\u0131r\u0131n s\u0131cakl\u0131\u011f\u0131 1010 derece.",
+        "f\u0131r\u0131n s\u0131cakl\u0131\u011f\u0131",
+    ),
+}
+
+
+@pytest.mark.parametrize("stored", ["NFC", "NFD"])
+@pytest.mark.parametrize("asked", ["NFC", "NFD"])
+@pytest.mark.parametrize("script", _SCRIPTS)
+def test_a_value_is_found_in_every_script_and_form(
+    script: str, stored: Any, asked: Any
+) -> None:
+    fact, question = _SCRIPTS[script]
+    value = "\u09e7\u09e6\u09e7\u09e6" if script == "bengali" else "1010"
+    fact = unicodedata.normalize(stored, fact)
+    question = unicodedata.normalize(asked, question)
+    text = f"{FILLER * 9}\n{fact}\n{FILLER * 9}"
+
+    first, _ = _shares([text, FILLER * 9], question, 700)
+    for shown in (first, excerpt(text, [question], 200)):
+        assert value in shown
+        assert _marked_words(shown) <= _marked_words(text)
+
+
+_FAMILY = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
+_MIXED = [
+    *(fact for fact, _ in _SCRIPTS.values()),
+    *(unicodedata.normalize("NFD", fact) for fact, _ in _SCRIPTS.values()),
+    _FAMILY,
+    "\U0001f1f8\U0001f1ea",
+    "e" + "\u0301" * 40,
+    "\u0301",
+    "\u200d",
+    "9" * 80,
+    "-1.234.567,89",
+    "https://example.org/a/" + "b" * 70 + "?q=1&r=" + "c" * 70,
+    "kiln",
+    ":",
+    "\n",
+    "\r\n",
+    "\u2028",
+    "\x00",
+]
+
+
+@settings(max_examples=300, deadline=None)
+@given(
+    texts=st.lists(
+        st.lists(st.sampled_from(_MIXED), max_size=60).map(" ".join),
+        min_size=1,
+        max_size=8,
+    ),
+    queries=st.lists(st.sampled_from(_MIXED), max_size=3),
+    scores=st.lists(st.floats() | st.integers(-3, 3) | st.booleans(), min_size=8),
+    total=st.integers(1, 2_000),
+    limit=st.none() | st.integers(1, 400),
+    top=st.none() | st.integers(0, 9),
+    language=st.sampled_from(["default", "nordic"]),
+)
+def test_no_text_or_score_breaks_the_passages(
+    texts: list[str],
+    queries: list[str],
+    scores: list[float],
+    total: int,
+    limit: int | None,
+    top: int | None,
+    language: str,
+) -> None:
+    options: dict[str, Any] = {
+        "limit": limit,
+        "scores": scores[: len(texts)],
+        "guarantee_top": top,
+        "language": language,
+    }
+
+    shares = share_passages(texts, queries, total, **options)
+
+    assert shares == share_passages(texts, queries, total, **options)
+    assert len(shares) == len(texts)
+    for text, shown in zip(texts, shares, strict=True):
+        assert limit is None or len(shown) <= limit
+        assert len(shown) <= max(total, 80)
+        for passage in shown.split(f" {ELLIPSIS} "):
+            assert passage.strip(f"{ELLIPSIS} \n") in text
+
+
+def test_scores_of_any_number_type_give_the_same_passages() -> None:
+    texts = [
+        f"{FILLER * 6}Atlas port {n}. {FILLER * 6}" * 3 for n in (8080, 9090, 7070)
+    ]
+
+    def shares(scores: Any) -> list[str]:
+        return share_passages(texts, ["Atlas port"], 900, scores=scores)
+
+    unscored = share_passages(texts, ["Atlas port"], 900)
+    tiny = 5e-324
+    for nothing in ([0, 0, 0], [-1, -2.5, -tiny], [False] * 3, [float("nan")] * 3):
+        assert shares(nothing) == unscored
+    assert shares([0.9, 0.5, 0.0]) == shares(tuple(map(Decimal, ("0.9", "0.5", "0"))))
+    assert shares([True, False, False]) == shares([1.0, 0.0, -1.0])
+    assert shares([tiny, 0, 0]) == shares([1e308, 0, float("nan")])

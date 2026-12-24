@@ -788,9 +788,9 @@ _EMPTY_DB_NOTICE_COMMANDS = frozenset({"compile-context", "dream", "recall", "st
 
 def _names_the_hook(words: Sequence[str]) -> bool:
     """Whether *words* were meant to run the hook, misspelled or in one piece."""
-    first = {word.split()[0].lower() for word in words if word.strip()}
-    return any("hook" in word for word in first) or bool(
-        difflib.get_close_matches(_HOOK_COMMAND, first, cutoff=0.8)
+    tokens = {token.lower() for word in words for token in word.split()}
+    return any("hook" in token for token in tokens) or bool(
+        difflib.get_close_matches(_HOOK_COMMAND, tokens, cutoff=0.8)
     )
 
 
@@ -1143,7 +1143,9 @@ def main(
             if not low <= args.max_chars <= high:
                 raise ValueError(f"--max-chars must be between {low} and {high}")
             source = stdin if stdin is not None else sys.stdin.buffer
-            prompt = recall_hook.read_prompt(source.read())
+            prompt = recall_hook.read_prompt(
+                source.read(recall_hook._MAX_EVENT_BYTES + 1)
+            )
             if not Path(db_path).is_file():
                 err.write(f"Note: no database at {db_path}; nothing to recall.\n")
                 return 0

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from datetime import datetime
@@ -104,6 +104,126 @@ def _meeting_words(
     return tuple(dict.fromkeys(words[i] for i in sorted(met)))
 
 
+def _find_for_query(
+    index: ScopedFTSIndex,
+    question: str,
+    asked: Mapping[str, None],
+    shown: Sequence[MemoryRecord],
+    shown_ids: AbstractSet[str],
+    pool: Sequence[MemoryRecord],
+    *,
+    limit: int,
+    eligible: Callable[[MemoryRecord], bool],
+    weight: Mapping[str, float],
+    common: float,
+    doc_count_cache: dict[str, int],
+    short_words: dict[str, tuple[str, ...]],
+) -> list[LaterRelated]:
+    wanted: list[list[str]] | None = None
+
+    def read(record: MemoryRecord) -> tuple[str, ...]:
+        nonlocal wanted
+        text = record.content
+        if len(text) <= _LONG_TEXT_CHARS:
+            cached = short_words.get(record.id)
+            if cached is None:
+                cached = index.words(text)
+                short_words[record.id] = cached
+            return cached
+        if wanted is None:
+            wanted = query_terms((question,), language=index.language)
+        excerpt = excerpt_terms(
+            text, wanted, _PASSAGE_CHARS, language=index.language, passages=1
+        )
+        return index.words(excerpt)
+
+    asked_keys = asked.keys()
+    texts = {record.id: read(record) for record in shown}
+    held = {
+        key: math.fsum(weight[word] for word in asked_keys & set(words))
+        for key, words in texts.items()
+    }
+    best = max(held.values())
+    if best <= 0.0:
+        return []
+    newest = max((r for r in shown if held[r.id] >= _COVERAGE * best), key=_moment)
+    link_words = list(_links(texts[newest.id], asked_keys))
+    missing = [word for word in link_words if word not in doc_count_cache]
+    if missing:
+        doc_count_cache.update(index.document_counts(missing))
+    rare = sorted(
+        (doc_count_cache[word], word)
+        for word in link_words
+        if doc_count_cache[word] <= common
+    )
+    links = {word for _, word in rare[:_MAX_LINKS]}
+    if not links:
+        return []
+    linked = index.documents_with(list(asked), list(links)) - shown_ids
+    if not linked:
+        return []
+    later = [
+        record
+        for record in pool
+        if record.id in linked
+        and _moment(record) > _moment(newest)
+        and eligible(record)
+    ]
+    later.sort(key=lambda record: (_moment(record), record.id), reverse=True)
+    found: list[LaterRelated] = []
+    for record in later[:_MAX_CHECKED]:
+        words = _meeting_words(read(record), asked_keys, links)
+        if words:
+            found.append(LaterRelated(record, newest.id, words))
+            if len(found) == limit:
+                break
+    return found
+
+
+def _merge_per_query(
+    per_query: Sequence[Sequence[LaterRelated]], limit: int
+) -> tuple[LaterRelated, ...]:
+    """Merge per-sub-query hints fairly up to *limit*, deduplicated and newest first."""
+    if not per_query or limit < 1:
+        return ()
+    if len(per_query) == 1:
+        return tuple(per_query[0][:limit])
+    chosen: list[LaterRelated] = []
+    seen_ids: set[str] = set()
+    depth = max(len(items) for items in per_query)
+    for rank in range(depth):
+        tier: dict[str, tuple[int, LaterRelated]] = {}
+        for q_idx, items in enumerate(per_query):
+            if rank >= len(items):
+                continue
+            item = items[rank]
+            rec_id = item.memory.id
+            if rec_id in seen_ids:
+                continue
+            prev = tier.get(rec_id)
+            if prev is None or len(item.words) > len(prev[1].words):
+                tier[rec_id] = (q_idx, item)
+        ranked_tier = sorted(
+            tier.values(),
+            key=lambda pair: (
+                _moment(pair[1].memory),
+                pair[1].memory.id,
+                len(pair[1].words),
+                -pair[0],
+            ),
+            reverse=True,
+        )
+        for _, item in ranked_tier:
+            chosen.append(item)
+            seen_ids.add(item.memory.id)
+            if len(chosen) == limit:
+                break
+        if len(chosen) == limit:
+            break
+    chosen.sort(key=lambda item: (_moment(item.memory), item.memory.id), reverse=True)
+    return tuple(chosen)
+
+
 def find_later_related(
     index: ScopedFTSIndex,
     questions: Sequence[str],
@@ -116,55 +236,53 @@ def find_later_related(
     """Return up to *limit* records of *pool*, newest first, that may update *shown*.
 
     *index* must hold the records of *pool*, which *eligible* narrows down.
+    Each question selects its own anchor, so that one with rarer words does not hide
+    the updates for another. Leave out this step for a search about a point in time.
     """
-    asked = dict.fromkeys(t for q in questions for t in index.informative_terms(q))
-    if not asked or not shown or limit < 1:
+    if not questions or not shown or not pool or limit < 1:
         return ()
+
+    active_queries: list[tuple[str, dict[str, None]]] = []
+    seen: set[frozenset[str]] = set()
+    for question in questions:
+        words = dict.fromkeys(index.informative_terms(question))
+        if words and frozenset(words) not in seen:
+            seen.add(frozenset(words))
+            active_queries.append((question, words))
+    if not active_queries:
+        return ()
+
     total = max(1, index.document_count)
-    wanted = query_terms(questions, language=index.language)
-
-    def read(record: MemoryRecord) -> tuple[str, ...]:
-        text = record.content
-        if len(text) > _LONG_TEXT_CHARS:
-            text = excerpt_terms(
-                text, wanted, _PASSAGE_CHARS, language=index.language, passages=1
-            )
-        return index.words(text)
-
+    all_asked = dict.fromkeys(word for _, q_asked in active_queries for word in q_asked)
+    doc_count_cache = index.document_counts(list(all_asked))
     weight = {
         word: math.log(1.0 + (total - count + 0.5) / (count + 0.5))
-        for word, count in index.document_counts(list(asked)).items()
+        for word, count in doc_count_cache.items()
     }
-    texts = {record.id: read(record) for record in shown}
-    held = {
-        key: sum(weight[word] for word in asked.keys() & set(words))
-        for key, words in texts.items()
-    }
-    best = max(held.values())
-    if best <= 0.0:
-        return ()
-    newest = max((r for r in shown if held[r.id] >= _COVERAGE * best), key=_moment)
-    counts = index.document_counts(list(_links(texts[newest.id], asked.keys())))
     common = max(_COMMON_FLOOR, _COMMON_SHARE * total)
-    rare = sorted((n, word) for word, n in counts.items() if n <= common)
-    links = {word for _, word in rare[:_MAX_LINKS]}
-    linked = index.documents_with(list(asked), list(links)) - texts.keys()
-    later = [
-        record
-        for record in pool
-        if record.id in linked
-        and _moment(record) > _moment(newest)
-        and eligible(record)
-    ]
-    later.sort(key=lambda record: (_moment(record), record.id), reverse=True)
-    found: list[LaterRelated] = []
-    for record in later[:_MAX_CHECKED]:
-        words = _meeting_words(read(record), asked.keys(), links)
-        if words:
-            found.append(LaterRelated(record, newest.id, words))
-            if len(found) == limit:
-                break
-    return tuple(found)
+    shown_ids = {record.id for record in shown}
+    short_words: dict[str, tuple[str, ...]] = {}
+
+    per_query: list[list[LaterRelated]] = []
+    for question, q_asked in active_queries:
+        found = _find_for_query(
+            index,
+            question,
+            q_asked,
+            shown,
+            shown_ids,
+            pool,
+            limit=limit,
+            eligible=eligible,
+            weight=weight,
+            common=common,
+            doc_count_cache=doc_count_cache,
+            short_words=short_words,
+        )
+        if found:
+            per_query.append(found)
+
+    return _merge_per_query(per_query, limit)
 
 
 __all__ = [
