@@ -10,7 +10,7 @@
   <a href="https://registry.modelcontextprotocol.io/v0/servers?search=mnemocore"><img src="https://img.shields.io/badge/MCP%20Registry-io.github.RobinALG87%2Fmnemocore--mcp-111827?style=flat-square" alt="Official MCP Registry" /></a>
   <a href="https://glama.ai/mcp/servers/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory"><img src="https://glama.ai/mcp/servers/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory/badges/score.svg" alt="Glama MCP" /></a>
   <a href="https://huggingface.co/spaces/Granis87/MnemoCore-Demo"><img src="https://img.shields.io/badge/%F0%9F%A7%A0%20Live%20Demo-Hugging%20Face%20Space-FFD21E?style=flat-square" alt="Interactive Hugging Face Demo" /></a>
-  <a href="https://huggingface.co/spaces/memroi/memroi-leaderboard"><img src="https://img.shields.io/badge/MemROI%20v9%20(v7.5.0)-107.6%2F110%20%7C%20index%2023.56-0f766e?style=flat-square" alt="MemROI Leaderboard" /></a>
+  <a href="https://huggingface.co/spaces/memroi/memroi-leaderboard"><img src="https://img.shields.io/badge/MemROI%20v9%20(v8.0.0)-107.6%2F110%20%7C%20index%2040.27%20(%232%2F17%20k%3D1)-0f766e?style=flat-square" alt="MemROI Leaderboard" /></a>
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/Core%20Dependencies-Zero%20(stdlib)-2ea44f?style=flat-square" alt="Zero Core Dependencies" />
   <img src="https://img.shields.io/badge/Persistence-SQLite%20Bitemporal-003B57?style=flat-square" alt="SQLite Bitemporal" />
@@ -30,16 +30,31 @@ MnemoCore gives an AI agent durable memory in a single SQLite file. There is no 
 - **Auditable.** Hash-chained audit journal, content commitments, physical `erase()`, provenance tracking with quarantine, read-time flags on derived notes whose sources were revised, and portable hash-verified bundles.
 - **Three ways in.** A Python API, the `mnemocore-v3` CLI, and a stdio MCP server (`mnemocore-mcp`, read-only tools by default). An optional FastAPI app is available. "Read-only" gates the *tool surface*: the store file is still opened for reading, so point `--db` at an existing database if you need a read-only mount.
 
-Independent end-to-end benchmark ([MemROI `v9-season1`](https://huggingface.co/spaces/memroi/memroi-leaderboard), `mnemocore==7.5.0` as-shipped, 5 repeats, zero LLM/embedding calls, snapshot as of 2026-12-23 across 15 memory arms, [dataset](https://huggingface.co/datasets/memroi/memroi-benchmark/tree/v9-season1)):
+Independent end-to-end benchmark ([MemROI `v9-season1`](https://huggingface.co/spaces/memroi/memroi-leaderboard), `mnemocore==8.0.0`, [PR #33](https://github.com/sl4m3/memroi/pull/33), unified strict re-audit 2026-12-24 (`c9cc724`) and `ledgermind 5.10.0` (`f889463`); `17` arms, `15` memory arms, `24` probes, `110` fields, `5` repeats/arm, `λ=10`, `R=323/24`, zero LLM/embedding calls, [dataset](https://huggingface.co/datasets/memroi/memroi-benchmark/tree/v9-season1)):
 
-| Metric | MnemoCore `v7.5.0` | Rank / Context (as of 2026-12-23, 15 memory arms) |
+| Metric | MnemoCore `v8.0.0` | Rank / Context (2026-12-24, `17` arms / `15` memory arms) |
 | --- | --- | --- |
-| Judged fields | **107.6 / 110** (`97.8%`) | Rank **2 of 15** memory arms (`kyb_journal`: `109.0`; `raw_history` reference: `109.2`) |
-| Literal fields (no judge) | **100.2 / 110** | Rank **1 of 15** memory arms |
-| Manual audit | **107.2 / 110** (`W=2.8`, `U=0.0`) | Rank **3 of 15** memory arms (`kyb_journal`: `108.4`, `claude_mem`: `107.8`) |
-| Build cost / MemROI Index (`λ=10, k=10`) | **$0.00** / **23.56** (`20.47–28.69`) | Rank **7 of 15** memory arms (`langmem`: `57.70`, `ledgermind`: `54.06`, `claude_mem`: `52.96`, `hindsight`: `46.55`, `kyb_journal`: `39.95`, `honcho`: `31.26`; `agent×=10.01`, untruncated payloads; `sqlite_fts5`: `−6.13`, rank 13 of 15) |
+| MemROI Index (`λ=10, k=1`) | **40.27** (`36.83–42.94`, `Q=0.782`) | **#2/17** arms (up from `v7.5.0`: `23.56`) |
+| MemROI Index (`λ=10, k=10`) | **40.27** | **#5/17** arms (`build×=0.00`, no build-cost amortization) |
+| Manual audit | **107.6 / 110** (`97.8%`) | `W=2.4`, `U=0.0`, `stale=0.2` (down from `v7.5.0`: `stale=1.0`) |
+| Judged fields | **108.8 / 110** | Across 5 repeats |
+| Literal fields (no judge) | **100.8 / 110** (`91.6%`) | **#1/15** memory arms (zero LLM judge) |
+| Agent / build cost | **`agent×=3.77`** (`$0.0387`) / **`build×=0.00`** (`$0.0000`) | Down from `v7.5.0`: `agent×=10.01` |
 
-> *Honest note:* All figures above are published **`v7.5.0`**, whose `memory_search` defaulted to untruncated verbatim records (keeping `agent×` at `10.01×` `no_memory`). `W` is the mean number of incorrect fields per run (not a weight). `v8.0.0` switches `memory_search` defaults to response-budgeted excerpts (`max_total_chars=6,000`, with the first five results always showing a passage) and compact plain-text MCP output; no live MemROI measurement exists for `v8.0.0` yet, and no estimated index is published here.
+Selected live leaderboard comparison (`v9-season1`, 2026-12-24 post-re-audit):
+
+| Arm | `k=1` Index | `k=10` Index | Manual (`/110`) | Literal (`/110`) | `agent×` | `build×` | `stale` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `ledgermind 5.10.0` | **44.18** (`#1/17`) | **56.83** | 107.0 | 98.8 | 1.59 | 1.25 (`$0.1722`) | 0.0 |
+| **`mnemocore v8.0.0`** | **40.27** (`#2/17`) | **40.27** (`#5/17`) | **107.6** | **100.8** (`#1/15`) | 3.77 | **0.00** | 0.2 |
+| `kyb_journal` | 37.40 (`#3/17`) | 37.40 | 107.8 | 98.2 | 4.58 | 0.00 | 0.0 |
+| `claude_mem` | 34.92 (`#4/17`) | 47.79 | 106.8 | 95.4 | 2.79 | 3.00 | 0.4 |
+| `langmem` | 31.30 | 44.99 | 103.2 | 92.4 | 1.80 | 2.42 | 0.0 |
+| `hindsight` | 29.52 | 42.00 | 89.6 | 82.2 | 1.27 | 1.64 | 1.4 |
+| `raw_history` *(baseline)* | 19.02 | — | 109.2 | 102.6 | 23.77 | 0.00 | — |
+| `sqlite_fts5` *(baseline)* | -6.13 | — | 76.2 | 73.0 | 1.98 | 0.00 | 4.4 |
+
+> *Honest note:* **`k=1` vs `k=10`:** at `k=1` (single session, full build cost charged), `mnemocore v8.0.0` ranks **`#2/17`** (`40.27`, trailing `ledgermind 5.10.0` at `44.18`). At `k=10` (build cost amortized 10×), `mnemocore v8.0.0` stays at `40.27` (**`#5/17`**) because its build cost is already `$0.0000` while systems with higher `build×` and lower `agent×` gain. Results come from **`24` probes and `5` repeats/arm** — treat small differences cautiously. `W` is the mean number of incorrect fields per run (not a weight); `U` is unanswered fields. Compared to `v7.5.0` (`23.56`, `agent×=10.01`, `stale=1.0`, untruncated verbatim payloads), `v8.0.0` compact response budgeting (`max_total_chars=6,000`) and plain-text MCP output raised MemROI Index by `+16.71` points and cut `agent×` by `62%`.
 
 Offline retrieval-only replays (`v7.1.0`, `mode=hybrid_fts5`, `embedder=None` — **retrieval-only, not QA accuracy**; see [docs/PERFORMANCE.md](docs/PERFORMANCE.md)):
 
@@ -111,9 +126,11 @@ with SyncHybridMemoryRuntime.open("demo.db", scope=scope) as rt:
 Read-only by default — pass `--allow-write --admission strict` only when you want the agent to persist new memories:
 
 ```bash
-claude mcp add mnemocore -- uvx --from mnemocore mnemocore-mcp --db ./memory.db
-codex mcp add mnemocore -- uvx --from mnemocore mnemocore-mcp --db ./memory.db
+claude mcp add mnemocore -- uvx --from mnemocore mnemocore-mcp --db "${CLAUDE_PROJECT_DIR}/memory.db"
+codex mcp add mnemocore -- uvx --from mnemocore mnemocore-mcp --db /absolute/path/to/memory.db
 ```
+
+Use an absolute database path (or `${CLAUDE_PROJECT_DIR}/memory.db` in Claude Code) instead of `./memory.db` so clients started from subdirectories never open a separate empty store. On Windows, quote paths containing spaces and prefer forward slashes (or escaped `\\`) inside JSON configs.
 
 Or add the JSON config directly for Cursor / Windsurf:
 
@@ -124,7 +141,7 @@ Or add the JSON config directly for Cursor / Windsurf:
       "command": "uvx",
       "args": [
         "--from", "mnemocore", "mnemocore-mcp",
-        "--db", "./memory.db",
+        "--db", "/absolute/path/to/memory.db",
         "--tenant", "local",
         "--user", "default",
         "--agent", "default"
@@ -134,7 +151,16 @@ Or add the JSON config directly for Cursor / Windsurf:
 }
 ```
 
-Or from the shell: `mnemocore-v3 --db ./memory.db remember "Use WAL mode for SQLite."` and `mnemocore-v3 --db ./memory.db recall "SQLite journal mode"`. `mnemocore-v3` and `mnemocore-mcp` share the same scope defaults, so both operate on the same memories. See [docs/CLI.md](docs/CLI.md) and [docs/AGENT_MEMORY_INTEGRATIONS.md](docs/AGENT_MEMORY_INTEGRATIONS.md) for Claude Code, Codex, Cursor, and Windsurf configs.
+Or from the shell: `mnemocore-v3 --db /absolute/path/to/memory.db remember "Use WAL mode for SQLite."` and `mnemocore-v3 --db /absolute/path/to/memory.db recall "SQLite journal mode"`. `mnemocore-v3` and `mnemocore-mcp` share the same exact-scope defaults (`--agent default`), so keep `--db` and scope flags identical across CLI, MCP, and hooks. See [docs/CLI.md](docs/CLI.md) and [docs/AGENT_MEMORY_INTEGRATIONS.md](docs/AGENT_MEMORY_INTEGRATIONS.md) for Claude Code, Codex, Cursor, and Windsurf configs.
+
+### Automatic Recall Hook (Experimental, Opt-In)
+
+`mnemocore-v3 recall-hook` reads a client's `UserPromptSubmit` JSON event on `stdin` and prints framed, read-only matching memories before the model starts — off by default until you wire it into your client settings. It requires **MnemoCore `8.0.0+`** (older versions exit with code `2`, which causes clients to reject prompts).
+
+- **Cost & trust caveats:** This experimental, opt-in hook injects stored text into context without an explicit tool call (up to ~1,500–2,500 tokens per prompt depending on `--max-chars`; CLI default is `8000`, Codex example sets `6000` for its ~2,500-token preview cap). Do not enable it on scopes writable by untrusted sources.
+- **Paths & Windows:** Use `${CLAUDE_PROJECT_DIR}/memory.db` (Claude Code) or an absolute path (Codex), matching your MCP server scope. Direct hook execution on Windows requires the `pip`-installed `mnemocore-v3.exe` (not a `.cmd`/`.bat` wrapper); `uvx --from mnemocore mnemocore-v3 recall-hook ...` also works but adds cold-start latency inside the hook `timeout`.
+
+See [docs/CLI.md#recall-hook](docs/CLI.md#recall-hook), [integrations/claude_code/README.md](integrations/claude_code/README.md#automatic-recall), and [integrations/codex/README.md](integrations/codex/README.md#automatic-recall).
 
 <details>
 <summary><strong>Advanced example: provenance, monotonic taint, quarantine &amp; prompt-cache-stable context</strong></summary>
@@ -195,7 +221,7 @@ with SyncAgentMemory.open("./memory.db", scope=scope) as memory:
 MnemoCore `8.x` is classified as **Production/Stable** on PyPI for its stable surface and SQLite schema v3. Always keep backups of your SQLite store before upgrades; experimental modules under `mnemocore.experimental` are excluded from semantic-version guarantees (see [docs/BETA_POLICY.md](docs/BETA_POLICY.md) for historical beta caveats).
 
 - **Released version:** 8.0.0 on GitHub Release, PyPI, Hugging Face Model/Space, and the Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`, synced via `mcp-registry-publish.yml` / `release-publish.yml`). See [docs/ROADMAP.md](docs/ROADMAP.md) for the change summary and release-channel status.
-- **MemROI leaderboard (published `v7.5.0`, protocol v9 season 1, as of 2026-12-23):** MnemoCore `v7.5.0` ranks **7 of 15** memory arms with MemROI Index **23.56** (after `kyb_journal` was published on 2026-12-23 at `39.95`; leader: `langmem` at `57.70`). The `sqlite_fts5` baseline arm sits at **−6.13** (rank 13 of 15). MnemoCore's build cost is $0 (local, no API charge). **No live measurement of `v8.0.0` exists yet** — no estimated index is published, and official placement requires a live run and maintainer re-run.
+- **MemROI leaderboard (`v8.0.0`, protocol `v9-season1`, 2026-12-24 post-re-audit `c9cc724` & `ledgermind 5.10.0` `f889463`):** MnemoCore `v8.0.0` ([PR #33](https://github.com/sl4m3/memroi/pull/33)) scores MemROI Index **40.27** (`k=1` **`#2/17`**, range `36.83–42.94`, `Q=0.782`; `k=10` **`#5/17`**), Manual **107.6/110** (`97.8%`, `W=2.4`, `U=0.0`, `stale=0.2`), Judged **108.8/110**, and Literal **100.8/110** (`91.6%`, **`#1/15`** memory arms, zero LLM judge), with `agent×=3.77` (`$0.0387`) and `build×=0.00` (`$0.0000`) — up from `v7.5.0` (`23.56`, `agent×=10.01`, `stale=1.0`). Leader: `ledgermind 5.10.0` (`44.18` `k=1` / `56.83` `k=10`). The `sqlite_fts5` baseline sits at `-6.13`. Benchmark covers `24` probes / `5` repeats/arm (`λ=10`, `R=323/24`).
 - **Stable surface:** the 120 names exported from `mnemocore`, the CLI, the MCP server and the REST layer (for single-machine local/embedded use with explicit scopes and backups).
 - **Experimental:** everything in `mnemocore.experimental` (36 names: dreamer model execution, ground-truth sleep, conformal risk control, contradiction detection, utility readers and verifier receipts, the deterministic retriever, tier and graph projections). These are implemented and tested but no shipped surface calls them. They are not covered by semantic versioning. The 17 of them that used to be in the top-level `mnemocore` namespace still import from there for one release and emit a `DeprecationWarning`; import everything from `mnemocore.experimental`. Details: [docs/FEATURES.md](docs/FEATURES.md).
 - **Tests:** 2,750 offline tests collected in the CI `test-v3` selection on `v8.0.0` (`2,748 passed, 2 skipped` on Windows CPython 3.12; Linux CI verifies Python 3.10–3.13; up from 2,061 on `v7.5.0` `ed7af5e`, 1,805 on `v7.4.0`, 1,679 on `v7.2.0` and 1,594 on tagged `v7.1.0` `2b63d0e`, including 14 Hypothesis property/fuzz tests), collected with the command in [docs/TEST_LANES.md](docs/TEST_LANES.md). No external service or API key is needed.

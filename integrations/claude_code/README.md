@@ -71,7 +71,7 @@ This guide configures an **opt-in, explicit, proposal-only** memory review subag
 
 ## Automatic Recall
 
-[`recall-hook.example.json`](recall-hook.example.json) makes Claude Code search the memory for each prompt and give the matches to the model before it starts. It is separate from the review above, and off until you add it.
+[`recall-hook.example.json`](recall-hook.example.json) makes Claude Code search the memory for each prompt and give the matches to the model before it starts. It is separate from the review above, **experimental**, and off until you add it.
 
 1. Install MnemoCore 8.0.0 or later so that `mnemocore-v3` is on `PATH`. **An older version does not know the command and ends with exit code 2, which makes Claude Code reject every prompt.** This also holds for everyone who shares your `.claude/settings.json`. The example starts the program directly, without a shell. On Windows that needs the `mnemocore-v3.exe` that `pip` installs, not a `.cmd` or `.bat` file.
 2. Merge the example into `.claude/settings.json` in your project, or `.claude/settings.local.json` to keep it to yourself.

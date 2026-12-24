@@ -1,6 +1,6 @@
 # MnemoCore CLI Reference
 
-> **Version**: 7.0.0 &nbsp;|&nbsp; **Entry Points**: `mnemocore-v3`, `mnemocore-cli`, or `python -m mnemocore.cli.v3_cli` &nbsp;|&nbsp; **Dependencies**: Zero (Python 3.10+ stdlib)
+> **Version**: 8.0.0 &nbsp;|&nbsp; **Entry Points**: `mnemocore-v3`, `mnemocore-cli`, or `python -m mnemocore.cli.v3_cli` &nbsp;|&nbsp; **Dependencies**: Zero (Python 3.10+ stdlib)
 
 `mnemocore-v3` is MnemoCore's local-first, zero-daemon command-line interface for exact-scope bitemporal SQLite memory, pinned core blocks, cache-stable context compilation, quarantine and lineage inspection, audit-journal verification, portable bundles, and stdio MCP hosting.
 
@@ -124,7 +124,7 @@ Each `--json` result carries `source_revised_since_derivation`, `stale_source_id
 
 ### `recall-hook`
 
-Print the memories that match a prompt, for a coding agent that runs a command for each prompt. The model then has them before it starts, without calling a tool. It is off unless you add it to your client's configuration; see [Claude Code](../integrations/claude_code/README.md#automatic-recall) and [Codex](../integrations/codex/README.md#automatic-recall).
+Print the memories that match a prompt, for a coding agent that runs a command for each prompt. The model then has them before it starts, without calling a tool. It is **experimental and off** unless you add it to your client's configuration; see [Claude Code](../integrations/claude_code/README.md#automatic-recall) and [Codex](../integrations/codex/README.md#automatic-recall).
 
 The command reads the client's `UserPromptSubmit` event as JSON on `stdin` and writes plain text to `stdout`. To try it by hand:
 
@@ -145,7 +145,8 @@ echo '{"hook_event_name": "UserPromptSubmit", "prompt": "Which SQLite journal mo
 - **Read-only and local:** it does not change a memory, does not create or upgrade a database, does not store the prompt, and makes no network or model calls. For a database of an older version it ends with an error; `mnemocore-v3 stats` upgrades it.
 - **Never stops a prompt:** every failure, a misspelled command or option included, exits with `1` and a line on `stderr`. Exit code `2` would make the client reject what the user wrote. **MnemoCore before 8.0.0 does exit with `2`, because it does not know the command.**
 - **Time:** about a second. MnemoCore processes take turns on one database, so a large write in another one is waited for. The client's `timeout` is the limit; after it the prompt is sent without memories.
-- **Cost:** up to about 2,000-2,500 tokens for each prompt, and the text stays in the conversation. Lower `--max-chars` or `--limit` if that is too much. Claude Code replaces hook output above 10,000 characters with a preview, and Codex does so at about 2,500 tokens by default.
+- **Cost:** up to about 2,000-2,500 tokens for each prompt (default `--max-chars` is `8000`; the Codex example uses `6000`), and the text stays in the conversation. Lower `--max-chars` or `--limit` if that is too much. Claude Code replaces hook output above 10,000 characters with a preview, and Codex does so at about 2,500 tokens by default.
+- **Paths & Windows:** Use `${CLAUDE_PROJECT_DIR}/memory.db` (Claude Code) or an absolute `--db` path (Codex) instead of `./memory.db`, matching your MCP server scope. On Windows, quote paths containing spaces, prefer forward slashes (or escaped `\\`) in JSON, and note that direct hook invocation needs `mnemocore-v3.exe` (`pip` install), not a `.cmd`/`.bat` wrapper. `uvx --from mnemocore mnemocore-v3 recall-hook ...` works when `mnemocore-v3` is not on `PATH`, though cold-start latency counts against the hook `timeout`.
 - **Trust:** stored text reaches the model without the agent asking for it. It is marked as data and cannot close its frame, and characters that show nothing are removed, but do not point the command at a scope that untrusted sources write to.
 
 ### `history`

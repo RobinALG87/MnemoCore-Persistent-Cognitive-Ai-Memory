@@ -62,14 +62,14 @@ To keep assisted memory review strictly bounded:
 
 ## Automatic Recall
 
-[`recall-hook.example.json`](recall-hook.example.json) makes Codex search the memory for each prompt and give the matches to the model before it starts. It is separate from the review above, and off until you add it.
+[`recall-hook.example.json`](recall-hook.example.json) makes Codex search the memory for each prompt and give the matches to the model before it starts. It is separate from the review above, **experimental**, and off until you add it.
 
 1. Install MnemoCore 8.0.0 or later so that `mnemocore-v3` is on `PATH`. **An older version does not know the command and ends with exit code 2, which makes Codex reject every prompt.**
 2. Merge the example into `.codex/hooks.json` in a trusted project, or into `~/.codex/hooks.json` for all projects.
-3. Set `--db` to your database. A relative path is read from the directory the hook runs in, so an absolute path is safer.
+3. Replace `./memory.db` with an absolute `--db` path. A relative path is read from the directory the hook runs in, so an absolute path is safer. On Windows, quote paths containing spaces (for example `"--db \"<project-root>/memory.db\""`), prefer forward slashes (or escaped `\\`) in JSON, and use the `pip`-installed `mnemocore-v3.exe` rather than a `.cmd`/`.bat` wrapper. `uvx --from mnemocore mnemocore-v3 recall-hook ...` works if `mnemocore-v3` is not on `PATH`, though cold-start time counts against `timeout`.
 4. Start Codex, review the new hook with `/hooks` and trust it. Codex skips new and changed hooks until you do.
 
-`timeout` is in seconds. Codex replaces hook output above about 2,500 tokens with a preview. The example therefore sets `--max-chars 6000`; lower it if you still see previews.
+`timeout` is in seconds. The CLI default for `--max-chars` is `8000`; Codex replaces hook output above about 2,500 tokens with a preview, so the example passes `--max-chars 6000` (lower it if you still see previews).
 
 - **Use the same scope as your MCP server.** `--db`, `--tenant`, `--user`, `--agent` and `--workspace` must match, or nothing is found.
 - **It costs tokens:** up to about 1,500-2,000 for each prompt, and the text stays in the conversation. `--max-chars` and `--limit` lower it.
