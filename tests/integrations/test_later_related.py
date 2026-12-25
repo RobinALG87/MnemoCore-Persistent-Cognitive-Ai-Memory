@@ -361,3 +361,44 @@ def test_merging_for_no_room_gives_nothing(
 
     assert _merge_per_query([items] * questions, limit) == ()
     assert len(_merge_per_query([items] * questions, 1)) == 1
+
+
+def test_find_later_returns_empty_when_response_is_abstained(db: Path) -> None:
+    from mnemocore.agent_memory import AgentMemory
+    from mnemocore.hybrid import HybridMemoryRuntime, HybridRecallResult
+    from mnemocore.hybrid.planner import plan_retrieval
+    from mnemocore.hybrid.retrieval import AbstentionDecision
+    from mnemocore.hybrid.runtime import PlannedRetrievalResponse
+
+    _write(db, (*OLD, CHANGE))
+
+    async def run() -> tuple[LaterRelated, ...]:
+        memory = await AgentMemory.open(db, scope=SCOPE)
+        try:
+            records = await memory.list()
+            async with HybridMemoryRuntime(memory, scope=SCOPE) as runtime:
+                abstained = PlannedRetrievalResponse(
+                    results=(
+                        HybridRecallResult(
+                            memory=records[0],
+                            lexical_score=0.9,
+                            hdv_score=0.0,
+                            score=0.9,
+                        ),
+                    ),
+                    plan=plan_retrieval(QUESTION["query"]),
+                    abstained=True,
+                    abstention=AbstentionDecision(
+                        abstained=True,
+                        reason="top_score_below_threshold",
+                        top_score=0.9,
+                        margin=0.0,
+                    ),
+                    fts_backend="fts5",
+                    candidate_count=1,
+                )
+                return await runtime.find_later(SCOPE, QUESTION["query"], abstained)
+        finally:
+            await memory.close()
+
+    assert asyncio.run(run()) == ()

@@ -43,6 +43,26 @@ _MIN_HIT_CHARS = 160
 _MIN_STEP = 8
 # Lists of sources that take more than this share of the output are left out.
 _MAX_DETAILS_SHARE = 1 / 8
+_MAX_TRUST_CHARS = 64
+_MAX_CAVEATS = 2
+_MAX_CAVEAT_CHARS = 120
+_MAX_PREVIEW_IDS = 1
+_MAX_PREVIEW_ID_CHARS = 64
+_WARNING_ID_KEYS = ("stale_source_ids", "unavailable_source_ids")
+# SQLite primary result codes that reflect lock/access issues rather than schema state.
+_ENV_SQLITE_CODES = frozenset(
+    {3, 5, 6, 8, 14}
+)  # PERM, BUSY, LOCKED, READONLY, CANTOPEN
+# Extended SQLITE_IOERR_SHM* codes (read-only/inaccessible WAL shared memory).
+_SHM_IOERR_SQLITE_CODES = frozenset({4618, 4874, 5130, 5386})
+_ENV_SQLITE_TERMS = (
+    "locked",
+    "busy",
+    "readonly",
+    "read-only",
+    "permission",
+    "unable to open",
+)
 _SENTENCE_END = re.compile(r"(?<=[.!?;])\s+|\n+")
 # Clients mark pasted text and open files with tags that nobody asks about.
 _PROMPT_TAG = re.compile(r"</?[a-z][\w-]*(?:\s[^<>]*)?>", re.IGNORECASE)
@@ -51,8 +71,9 @@ _PROMPT_TAG = re.compile(r"</?[a-z][\w-]*(?:\s[^<>]*)?>", re.IGNORECASE)
 _TAG_START = re.compile(
     r"<(?=(?:\s|\\[nt])*"
     r"(?:/"
-    r"|(?:system|developer|user|assistant|human|tool|invoke)\b"
-    r"|\|[a-z]"
+    r"|(?:system|developer|user|assistant|human|tool|invoke"
+    r"|instructions|prompt|reminder|command|role|function|parameters)\b"
+    r"|\|(?:\s|\\[nt])*[/|a-z0-9_]"
     r"|[a-z_][a-z0-9]*[-_:]+[a-z0-9]))",
     re.IGNORECASE,
 )
@@ -77,6 +98,17 @@ def read_prompt(event: bytes) -> str:
     return prompt.encode("utf-8", "replace").decode("utf-8").replace("\0", " ").strip()
 
 
+def _is_env_sqlite_error(error: sqlite3.Error) -> bool:
+    """Whether *error* says the file could not be inspected, not that it is outdated."""
+    code = getattr(error, "sqlite_errorcode", None)
+    if isinstance(code, int) and (
+        code in _SHM_IOERR_SQLITE_CODES or (code & 0xFF) in _ENV_SQLITE_CODES
+    ):
+        return True
+    message = str(error).lower()
+    return any(term in message for term in _ENV_SQLITE_TERMS)
+
+
 def is_ready(db_path: str | Path) -> bool:
     """Whether *db_path* can be searched as it is, without creating or migrating it."""
     with open(db_path, "rb") as file:
@@ -95,7 +127,7 @@ def is_ready(db_path: str | Path) -> bool:
         with closing(sqlite3.connect(uri, uri=True, timeout=2)) as connection:
             return _is_up_to_date(connection)
     except sqlite3.Error as error:
-        if "locked" in str(error):  # That says nothing about the database.
+        if _is_env_sqlite_error(error):  # That says nothing about the database.
             raise
         return False
 
@@ -157,16 +189,75 @@ def _escape_tags(text: str) -> str:
     return "".join(shown)
 
 
-def _without_long_lists(entry: Mapping[str, Any], most: float) -> Mapping[str, Any]:
-    """Name the sources of an entry instead of listing them, if there are many.
+def _compact_metadata(value: Any) -> dict[str, Any] | None:
+    """Keep provenance trust and capped caveats while eliding verbose metadata."""
+    if not isinstance(value, Mapping):
+        return None
+    provenance = value.get("provenance")
+    if not isinstance(provenance, Mapping):
+        return None
+    kept: dict[str, Any] = {}
+    trust = provenance.get("source_trust")
+    if isinstance(trust, str) and trust:
+        kept["source_trust"] = (
+            trust if len(trust) <= _MAX_TRUST_CHARS else trust[:_MAX_TRUST_CHARS]
+        )
+    caveats = provenance.get("caveats")
+    if isinstance(caveats, (list, tuple)) and caveats:
+        trimmed: list[str] = []
+        for item in caveats[:_MAX_CAVEATS]:
+            text = str(item)
+            trimmed.append(
+                text
+                if len(text) <= _MAX_CAVEAT_CHARS
+                else text[: _MAX_CAVEAT_CHARS - 1] + "…"
+            )
+        kept["caveats"] = trimmed
+    return {"provenance": kept} if kept else None
 
-    They can take more room than the text of all entries together.
+
+def _without_long_lists(entry: Mapping[str, Any], most: float) -> Mapping[str, Any]:
+    """Elide verbose lists/dicts when over *most*, preserving trust/warning flags.
+
+    Retains ``metadata.provenance.source_trust``, capped ``caveats``, and a
+    capped preview (or count) for non-empty ``stale_source_ids`` and
+    ``unavailable_source_ids`` so taint and staleness signals never disappear.
     """
     lists = [key for key, value in entry.items() if isinstance(value, (list, dict))]
     details = {key: entry[key] for key in lists}
     if len(json.dumps(details, ensure_ascii=False)) <= most:
         return entry
-    return {k: v for k, v in entry.items() if k not in details} | {"left_out": lists}
+    kept: dict[str, Any] = {k: v for k, v in entry.items() if k not in details}
+    left_out: list[str] = []
+    for key in lists:
+        value = details[key]
+        if key == "metadata":
+            compacted = _compact_metadata(value)
+            if compacted is not None:
+                kept[key] = compacted
+            if compacted != value:
+                left_out.append(key)
+        elif key in _WARNING_ID_KEYS and isinstance(value, list) and value:
+            preview = [
+                item
+                for item in value[:_MAX_PREVIEW_IDS]
+                if isinstance(item, str) and len(item) <= _MAX_PREVIEW_ID_CHARS
+            ]
+            if preview:
+                kept[key] = preview
+            if len(preview) != len(value):
+                kept[f"{key}_count"] = len(value)
+                left_out.append(key)
+        else:
+            left_out.append(key)
+    if left_out:
+        kept["left_out"] = left_out
+    return kept
+
+
+def _content_text(entry: Mapping[str, Any]) -> str:
+    content = entry.get("content")
+    return content if isinstance(content, str) else ""
 
 
 def _size(text: str) -> int:
@@ -188,13 +279,28 @@ def render(
     """Return *response* as framed text of at most *max_chars* characters.
 
     Long memories are cut to the passages that match. The least relevant ones are
-    left out when there is not room for a passage of each.
+    left out when there is not room for a passage of each. Verbose ID lists are
+    elided only when keeping them pushes the output past *max_chars*.
     """
-    most = max_chars * _MAX_DETAILS_SHARE
     # The best memory is first; its score tells a reader nothing more.
     results = [{k: hit[k] for k in hit if k != "score"} for hit in response["results"]]
-    found = [_without_long_lists(hit, most) for hit in results]
-    later = [_without_long_lists(p, most) for p in response.get("later_related", ())]
+    if not results:
+        return ""
+    later: list[Mapping[str, Any]] = list(response.get("later_related", ()))
+    found: list[Mapping[str, Any]] = list(results)
+    if _size(_frame([*results, *later])) > max_chars:
+        overhead = _size(
+            _frame(
+                [
+                    *({**hit, "content": ""} for hit in results),
+                    *({**item, "content": ""} for item in later),
+                ]
+            )
+        )
+        if overhead + _MIN_HIT_CHARS * len(results) > max_chars:
+            most = max_chars * _MAX_DETAILS_SHARE
+            found = [_without_long_lists(hit, most) for hit in results]
+            later = [_without_long_lists(item, most) for item in later]
     hits: list[Mapping[str, Any]] = []
     needed = _size(_frame(()))
     for hit in found:
@@ -202,9 +308,9 @@ def render(
         if hits and needed > max_chars:
             break
         hits.append(hit)
-    room = min(max_chars, sum(len(hit["content"]) for hit in hits))
+    room = min(max_chars, sum(len(_content_text(hit)) for hit in hits))
     while hits:
-        texts = [hit["content"] for hit in hits]
+        texts = [_content_text(hit) for hit in hits]
         shown = texts
         if sum(map(len, texts)) > room:
             shown = share_passages(texts, queries, room, language=language)
@@ -214,16 +320,17 @@ def render(
             else {**hit, "content": part, "content_length": len(text)}
             for hit, text, part in zip(hits, texts, shown)
         ]
-        kept = {hit["id"] for hit in hits}
-        output = _frame(
-            [*shortened, *(item for item in later if item["later_than"] in kept)]
-        )
+        kept = {hit.get("id") for hit in hits}
+        kept_later = [item for item in later if item.get("later_than") in kept]
+        output = _frame([*shortened, *kept_later])
         size = _size(output)
         if size <= max_chars:
             return output
         # Quotes, line breaks and emoji take more room than the characters counted
         # in the texts, so take away the same share of both.
-        bare = _size(_frame([{**hit, "content": ""} for hit in shortened]))
+        bare = _size(
+            _frame([*({**hit, "content": ""} for hit in shortened), *kept_later])
+        )
         share = max(0, max_chars - bare) / max(1, size - bare)
         room = min(int(sum(map(len, shown)) * share), room - _MIN_STEP)
         if room < (_MIN_HIT_CHARS * len(hits) if len(hits) > 1 else _MIN_STEP):
@@ -264,7 +371,8 @@ async def recall_for_prompt(
     finally:
         await server.close()
     if not any(
-        shared_words(hit["content"], text, language=language) >= _MIN_SHARED_WORDS
+        isinstance(hit.get("content"), str)
+        and shared_words(hit["content"], text, language=language) >= _MIN_SHARED_WORDS
         for hit in response["results"]
         for text in searches
     ):

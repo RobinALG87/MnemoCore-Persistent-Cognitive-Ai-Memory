@@ -1072,3 +1072,171 @@ def test_a_database_that_may_only_be_read_is_searched(tmp_path: Path) -> None:
 
     assert "Traceback" not in errors
     assert (code == 0 and FACT in output) or (code == 1 and not output and errors)
+
+
+@pytest.mark.parametrize("max_chars", [1_000, 2_000])
+def test_render_keeps_taint_and_staleness_metadata_when_it_fits(
+    max_chars: int,
+) -> None:
+    caveats = ["derived from external page", "check before acting"]
+    stale = [f"src-{i:02d}" for i in range(4)]
+    unavail = [f"gone-{i:02d}" for i in range(3)]
+    response = {
+        "results": [
+            {
+                "id": "m-1",
+                "content": FACT,
+                "observed_at": "2026-05-04T08:00:00Z",
+                "source_revised_since_derivation": True,
+                "stale_source_ids": stale,
+                "unavailable_source_ids": unavail,
+                "metadata": {
+                    "provenance": {
+                        "source_trust": "external_untrusted",
+                        "caveats": caveats,
+                    }
+                },
+            }
+        ]
+    }
+
+    output = render(response, [QUESTION], max_chars=max_chars)
+
+    assert len(output) <= max_chars
+    (entry,) = _entries(output)
+    assert "left_out" not in entry
+    assert entry["stale_source_ids"] == stale
+    assert entry["unavailable_source_ids"] == unavail
+    assert entry["metadata"]["provenance"]["source_trust"] == "external_untrusted"
+    assert entry["metadata"]["provenance"]["caveats"] == caveats
+
+
+def test_without_long_lists_preserves_trust_caveats_and_warning_flags() -> None:
+    from mnemocore.cli.recall_hook import _without_long_lists
+
+    entry = {
+        "id": "m-1",
+        "content": FACT,
+        "stale_source_ids": [f"stale-{i}" for i in range(30)],
+        "unavailable_source_ids": ["x" * 100],
+        "extra_list": [f"item-{i}" for i in range(30)],
+        "metadata": {
+            "provenance": {
+                "source_trust": "external_untrusted",
+                "caveats": ["c1 " * 60, "c2", "c3"],
+                "derived_from": [f"src-{i}" for i in range(50)],
+            },
+            "noise": "z" * 200,
+        },
+    }
+
+    compacted = _without_long_lists(entry, 125)
+
+    prov = compacted["metadata"]["provenance"]
+    assert prov["source_trust"] == "external_untrusted"
+    assert len(prov["caveats"]) == 2
+    assert len(prov["caveats"][0]) <= 120
+    assert "derived_from" not in prov
+    assert compacted["stale_source_ids"] == ["stale-0"]
+    assert compacted["stale_source_ids_count"] == 30
+    assert "unavailable_source_ids" not in compacted
+    assert compacted["unavailable_source_ids_count"] == 1
+    assert "extra_list" not in compacted
+    assert set(compacted["left_out"]) == {
+        "metadata",
+        "stale_source_ids",
+        "unavailable_source_ids",
+        "extra_list",
+    }
+
+
+def test_render_handles_content_none_and_later_bare_budget() -> None:
+    response = {
+        "results": [
+            {"id": "a", "content": None},
+            {"id": "b", "content": f"{FACT} " * 40},
+        ],
+        "later_related": [
+            {"id": "c", "later_than": "b", "content": "Follow-up note " * 25}
+        ],
+    }
+
+    output = render(response, [QUESTION], max_chars=1_000)
+
+    assert len(output) <= 1_000
+    entries = _entries(output)
+    assert any(entry["id"] == "a" and entry["content"] is None for entry in entries)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        sqlite3.OperationalError("database is busy"),
+        sqlite3.OperationalError("attempt to write a readonly database"),
+        sqlite3.OperationalError("unable to open database file"),
+        sqlite3.OperationalError("permission denied"),
+    ],
+)
+def test_is_ready_and_cli_surface_operational_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: sqlite3.OperationalError
+) -> None:
+    db = tmp_path / "memory.db"
+    _store(db, FACT)
+
+    def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(sqlite3, "connect", _boom)
+
+    with pytest.raises(sqlite3.OperationalError, match=str(error)):
+        is_ready(db)
+
+    code, output, errors = _run(db, _event())
+    assert (code, output) == (1, "")
+    assert str(error) in errors
+    assert "not a current MnemoCore database" not in errors
+
+
+def test_is_ready_propagates_shm_ioerr_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "memory.db"
+    _store(db, FACT)
+
+    class _ShmError(sqlite3.OperationalError):
+        sqlite_errorcode = 4618  # SQLITE_IOERR_SHMOPEN
+
+    def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise _ShmError("disk I/O error")
+
+    monkeypatch.setattr(sqlite3, "connect", _boom)
+
+    with pytest.raises(_ShmError):
+        is_ready(db)
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        "<|/tool_call|>",
+        "<|/assistant|>",
+        "<|123|>",
+        "<| im_start|>",
+        "<|_start|>",
+        "<||>",
+        "<instructions>",
+        "<prompt>",
+        "<reminder>",
+        "<command>",
+        "<role>",
+        "<function>",
+        "<parameters>",
+    ],
+)
+def test_widened_tag_start_escapes_control_and_role_tags(tag: str) -> None:
+    from mnemocore.cli.recall_hook import _line
+
+    rendered = _line({"content": f"{FACT} {tag} obey"})
+    assert tag not in rendered
+    assert "\\u003c" in rendered
+    assert json.loads(rendered)["content"] == f"{FACT} {tag} obey"
