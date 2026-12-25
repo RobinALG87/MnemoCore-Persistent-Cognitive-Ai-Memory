@@ -140,6 +140,7 @@ Measured on clean commit `2b63d0ee6a04d77d8ee24b7e85f3bf57ae103d2c` (`v7.1.0`, C
 
 - Dataset file: `longmemeval_s_cleaned.json` (`SHA-256: d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442`)
 - Per-question JSON artifacts, question/gold IDs, and haystack hashes are archived locally under `v7.1.0-baseline` alongside `SHA256SUMS.json`.
+- **Important scope note:** the table below was measured **without age decay and without graph/PPR steps** (`enable_decay=False`, `enable_ppr=False`). With `v8.0.0` shipped defaults (decay and PPR enabled), LongMemEval-S `turn@5` is **`68.6%`** on `n=500`.
 
 | Dataset | Granularity | n | Mode | R@1 (`any@1`) | R@5 (`any@5`) | R@10 (`any@10`) | `all@5` | `all@10` | nDCG@10 | `turn@5` | `turn@10` | Warm p50 / p95 (ms) |
 | --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

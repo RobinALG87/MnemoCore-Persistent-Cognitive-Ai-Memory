@@ -2,7 +2,7 @@
 
 Connect MnemoCore's persistent bitemporal memory to your AI coding tools.
 
-MnemoCore v6 ships **zero-daemon** surfaces that run directly against a local
+MnemoCore v8.0.0 ships **zero-daemon** surfaces that run directly against a local
 SQLite file — no REST server, no API key, no Docker required:
 
 | Surface | Where it lives | What it is |
@@ -28,7 +28,7 @@ The full guide with flags and safety invariants is
     "mnemocore": {
       "command": "mnemocore-mcp",
       "args": [
-        "--db", "./memory.db",
+        "--db", "/absolute/path/to/memory.db",
         "--tenant", "local",
         "--user", "default",
         "--agent", "default"
@@ -74,8 +74,8 @@ Read-only by default. Tools served and the flag that enables each:
 `--tools all` only lists a tool; a program can call an unlisted one. In `--memory-review assisted` mode only the review tools are served; every other tool is disabled.
 <!-- END GENERATED: mcp-tools -->
 
-Add `--admission strict` for the pre-write admission gate. Without
-`mnemocore-mcp` on `PATH`, invoke `python -m mnemocore.mcp.v3_stdio` with
+Add `--admission strict` for the pre-write admission gate. Use an absolute `--db` path (or `${CLAUDE_PROJECT_DIR}/memory.db` in Claude Code) and keep `--agent default` across CLI, MCP, and hooks unless you intentionally isolate scopes. On Windows, quote paths containing spaces and use forward slashes (or escaped `\\`) inside JSON configs. Without
+`mnemocore-mcp` on `PATH`, run `uvx --from mnemocore mnemocore-mcp` or `python -m mnemocore.mcp.v3_stdio` with
 `PYTHONPATH=src`.
 
 ## 2. v3 CLI (`mnemocore-v3`)
