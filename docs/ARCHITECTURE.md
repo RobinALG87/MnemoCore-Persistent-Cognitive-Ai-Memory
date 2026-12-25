@@ -1,6 +1,6 @@
-# MnemoCore Architecture — v7.0.0
+# MnemoCore Architecture — v8.0.0
 
-MnemoCore v7.0.0 is a **zero-dependency Python 3.10+ stdlib cognitive memory engine** backed by local SQLite (**Schema v3**). It provides exact multi-tenant scope isolation, bitemporal validity, hybrid lexical + hyperdimensional + associative retrieval, prompt-cache-stable context compilation, counterfactual utility learning, OWASP ASI06 provenance anti-laundering & quarantine forensics, and cryptographic GDPR erasure with zero external services required.
+MnemoCore v8.0.0 is a **zero-dependency Python 3.10+ stdlib cognitive memory engine** backed by local SQLite (**Schema v3**). It provides exact multi-tenant scope isolation, bitemporal validity, hybrid lexical + 256-bit binary word-fingerprint (`BinaryHDV`) + associative retrieval, prompt-cache-stable context compilation, counterfactual utility learning, OWASP ASI06 provenance anti-laundering & quarantine forensics, and cryptographic GDPR erasure with zero external services required.
 
 ---
 
@@ -131,7 +131,7 @@ Every query, index, and trigger enforces exact `scope_key` boundaries (`tenant_i
 2. **Intent-Aware Planning (`plan_retrieval`)**: `HybridMemoryRuntime` runs a deterministic, zero-LLM planner first. It strips temporal phrases from the query, extracts entities, classifies the intent (`exact_lookup`, `temporal`, `associative_multihop`), decides whether PPR is worth running, and disables recency decay on explicit historical queries. The chosen intent is reported in `RetrievalObservability.intent`.
 3. **Multi-Lane Hybrid Retrieval (`HybridRetriever`)**:
    - **Lexical BM25**: `ScopedFTSIndex` / SQLite `memory_fts` (`unicode61` tokenizer).
-   - **Hyperdimensional Similarity**: Per-scope `ScopedHDVCache` encoding `BinaryHDV` signatures over normalized tokens/n-grams.
+   - **Binary Word Fingerprint Similarity (`BinaryHDV`)**: Per-scope `ScopedHDVCache` encoding `BinaryHDV` signatures (binary word/trigram fingerprints, not neural semantic embeddings) over normalized tokens/n-grams.
    - **Associative Bitemporal PPR**: Personalized PageRank over `graph_builder` co-entity and `memory_relations` graphs filtered by `is_retrievable(record, historical=...)`.
    - **Temporal Query Parsing**: `parse_temporal_query()` resolves relative phrases (`last 7 days`, `yesterday`) and `between ... and ...` clauses into valid half-open windows.
 4. **Abstention Before Utility & Kind-Aware Decay**:

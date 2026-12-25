@@ -72,7 +72,7 @@ Minimal read-only `.mcp.json` example:
 }
 ```
 
-Using `${CLAUDE_PROJECT_DIR}` resolves the database relative to the project root instead of whatever working directory a session starts in (on Windows, an absolute path with forward slashes such as `"<project-root>/.mnemocore/memory.db"` avoids backslash-escaping issues in JSON). Add `--allow-write --admission strict` only when you want the agent to persist new memories. For explicit, on-demand, proposals-only review, use a **separate** MCP entry pointing at `mnemocore-mcp --memory-review assisted --workspace my-project --review-approved-file "${CLAUDE_PROJECT_DIR}/.mnemocore/review-approved-ids.txt"`.
+Using `${CLAUDE_PROJECT_DIR}` inside `.mcp.json` (JSON config only — **never** inside a shell `claude mcp add` command, where bash/PowerShell expands it to an empty string and writes `/memory.db`) resolves the database relative to the project root instead of whatever working directory a session starts in (on Windows, an absolute path with forward slashes such as `"<project-root>/.mnemocore/memory.db"` avoids backslash-escaping issues in JSON). Add `--allow-write --admission strict` when you want the agent to persist new memories. For explicit, on-demand, proposals-only review, use a **separate** MCP entry pointing at `mnemocore-mcp --memory-review assisted --workspace my-project --review-approved-file "${CLAUDE_PROJECT_DIR}/.mnemocore/review-approved-ids.txt"`.
 
 ### Automatic recall (experimental, opt-in)
 

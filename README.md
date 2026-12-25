@@ -25,43 +25,42 @@ MnemoCore gives an AI agent durable memory in a single SQLite file. There is no 
 
 - **Exact-scope memory.** Every record belongs to one `MemoryScope` (tenant, user, agent, project, session). Scoping fails closed.
 - **Bitemporal history.** Updates supersede instead of overwrite, so you can ask what was true at a time and what was known at a time.
-- **Hybrid retrieval without an LLM — boosted by your running agent (v7.x).** SQLite FTS5 BM25 plus 256-bit binary vectors, with optional agent-supplied search `queries` and write-time `keywords` fused locally via RRF (local ONNX embeddings are an optional extra).
+- **Hybrid retrieval without an LLM — boosted by your running agent (v7.x).** SQLite FTS5 BM25 plus 256-bit binary word fingerprints (`BinaryHDV`, not neural embeddings), with optional agent-supplied search `queries` and write-time `keywords` fused locally via RRF (local ONNX embeddings are an optional extra).
 - **Short, dense search answers (v8.0.0).** The MCP server's `memory_search` returns compact plain-text answers by default: the first five results always show a passage within a 6,000-character budget, fail-closed `omitted_tail` counts budget-emptied tail hits, and frame-protected `render_search_text()` output preserves original characters. `response_format="full"` and `--max-total-chars 0` restore whole texts.
 - **Auditable.** Hash-chained audit journal, content commitments, physical `erase()`, provenance tracking with quarantine, read-time flags on derived notes whose sources were revised, and portable hash-verified bundles.
 - **Three ways in.** A Python API, the `mnemocore-v3` CLI, and a stdio MCP server (`mnemocore-mcp`, read-only tools by default). An optional FastAPI app is available. "Read-only" gates the *tool surface*: the store file is still opened for reading, so point `--db` at an existing database if you need a read-only mount.
 
-Independent end-to-end benchmark ([MemROI `v9-season1`](https://huggingface.co/spaces/memroi/memroi-leaderboard), `mnemocore==8.0.0`, [PR #33](https://github.com/sl4m3/memroi/pull/33), unified strict re-audit 2026-12-24 (`c9cc724`) and `ledgermind 5.10.0` (`f889463`); `17` arms, `15` memory arms, `24` probes, `110` fields, `5` repeats/arm, `λ=10`, `R=323/24`, zero LLM/embedding calls, [dataset](https://huggingface.co/datasets/memroi/memroi-benchmark/tree/v9-season1)):
+Independent end-to-end benchmark ([MemROI `v9-season1`](https://huggingface.co/spaces/memroi/memroi-leaderboard), `mnemocore==8.0.0`, [PR #33](https://github.com/sl4m3/memroi/pull/33), unified on `semantic-judge-v2` 2026-12-25 (`279d20b`) after `ledgermind 5.10.0` (`f889463`); `17` arms, `15` memory arms, `24` probes, `110` fields, `5` repeats/arm, `λ=10`, `R=323/24`, zero LLM/embedding calls, [dataset](https://huggingface.co/datasets/memroi/memroi-benchmark/tree/v9-season1)):
 
-| Metric | MnemoCore `v8.0.0` | Rank / Context (2026-12-24, `17` arms / `15` memory arms) |
+| Metric | MnemoCore `v8.0.0` | Rank / Context (2026-12-25, `17` arms / `15` memory arms) |
 | --- | --- | --- |
 | MemROI Index (`λ=10, k=1`) | **40.27** (`36.83–42.94`, `Q=0.782`) | **#2/17** arms (up from `v7.5.0`: `23.56`) |
 | MemROI Index (`λ=10, k=10`) | **40.27** | **#5/17** arms (`build×=0.00`, no build-cost amortization) |
-| Manual audit | **107.6 / 110** (`97.8%`) | `W=2.4`, `U=0.0`, `stale=0.2` (down from `v7.5.0`: `stale=1.0`) |
-| Judged fields | **108.8 / 110** | Across 5 repeats |
+| Accuracy (`semantic-judge-v2`) | **107.6 / 110** (`97.8%`) | `W=2.4`, `U=0.0`, `stale=0.2` (down from `v7.5.0`: `stale=1.0`) |
 | Literal fields (no judge) | **100.8 / 110** (`91.6%`) | **#1/15** memory arms (zero LLM judge) |
 | Agent / build cost | **`agent×=3.77`** (`$0.0387`) / **`build×=0.00`** (`$0.0000`) | Down from `v7.5.0`: `agent×=10.01` |
 
-Selected live leaderboard comparison (`v9-season1`, 2026-12-24 post-re-audit):
+Selected live leaderboard comparison (`v9-season1`, 2026-12-25 `semantic-judge-v2`):
 
-| Arm | `k=1` Index | `k=10` Index | Manual (`/110`) | Literal (`/110`) | `agent×` | `build×` | `stale` |
+| Arm | `k=1` Index | `k=10` Index | Score (`/110`) | Literal (`/110`) | `agent×` | `build×` | `stale` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `ledgermind 5.10.0` | **44.18** (`#1/17`) | **56.83** | 107.0 | 98.8 | 1.59 | 1.25 (`$0.1722`) | 0.0 |
 | **`mnemocore v8.0.0`** | **40.27** (`#2/17`) | **40.27** (`#5/17`) | **107.6** | **100.8** (`#1/15`) | 3.77 | **0.00** | 0.2 |
 | `kyb_journal` | 37.40 (`#3/17`) | 37.40 | 107.8 | 98.2 | 4.58 | 0.00 | 0.0 |
 | `claude_mem` | 34.92 (`#4/17`) | 47.79 | 106.8 | 95.4 | 2.79 | 3.00 | 0.4 |
-| `langmem` | 31.30 | 44.99 | 103.2 | 92.4 | 1.80 | 2.42 | 0.0 |
+| `langmem` | 30.42 | 43.72 | 103.0 | 92.4 | 1.80 | 2.42 | 0.0 |
 | `hindsight` | 29.52 | 42.00 | 89.6 | 82.2 | 1.27 | 1.64 | 1.4 |
 | `raw_history` *(baseline)* | 19.02 | — | 109.2 | 102.6 | 23.77 | 0.00 | — |
 | `sqlite_fts5` *(baseline)* | -6.13 | — | 76.2 | 73.0 | 1.98 | 0.00 | 4.4 |
 
-> *Honest note:* **`k=1` vs `k=10`:** at `k=1` (single session, full build cost charged), `mnemocore v8.0.0` ranks **`#2/17`** (`40.27`, trailing `ledgermind 5.10.0` at `44.18`). At `k=10` (build cost amortized 10×), `mnemocore v8.0.0` stays at `40.27` (**`#5/17`**) because its build cost is already `$0.0000` while systems with higher `build×` and lower `agent×` gain. Results come from **`24` probes and `5` repeats/arm** — treat small differences cautiously. `W` is the mean number of incorrect fields per run (not a weight); `U` is unanswered fields. Compared to `v7.5.0` (`23.56`, `agent×=10.01`, `stale=1.0`, untruncated verbatim payloads), `v8.0.0` compact response budgeting (`max_total_chars=6,000`) and plain-text MCP output raised MemROI Index by `+16.71` points and cut `agent×` by `62%`.
+> *Honest note:* **`k=1` vs `k=10`:** at `k=1` (single session, full build cost charged), `mnemocore v8.0.0` ranks **`#2/17`** (`40.27`, trailing `ledgermind 5.10.0` at `44.18`). At `k=10` (build cost amortized 10×), `mnemocore v8.0.0` stays at `40.27` (**`#5/17`**) because its build cost is already `$0.0000` while systems with higher `build×` and lower `agent×` gain. Results come from **`24` probes and `5` repeats/arm** — treat small differences cautiously. `W` is the mean number of incorrect fields per run (not a weight); `U` is unanswered fields. Compared to `v7.5.0` (`23.56`, `agent×=10.01`, `stale=1.0`, untruncated verbatim payloads), `v8.0.0` compact response budgeting (`max_total_chars=6,000` default — note callers could still pass higher `max_total_chars` in `v8.0.0`, averaging `18,277` chars/search across live calls) raised MemROI Index by `+16.71` points and cut `agent×` by `62%`.
 
-Offline retrieval-only replays (`v7.1.0`, `mode=hybrid_fts5`, `embedder=None` — **retrieval-only, not QA accuracy**; see [docs/PERFORMANCE.md](docs/PERFORMANCE.md)):
+Offline retrieval-only replays (`v7.1.0`, `mode=hybrid_fts5`, `embedder=None`, **no age decay and no graph/PPR steps** — **retrieval-only, not QA accuracy**; see [docs/PERFORMANCE.md](docs/PERFORMANCE.md)):
 
 | Benchmark | Setting | Retrieval-only result |
 | --- | --- | --- |
-| LongMemEval-S (`n=500`) | `granularity=session`, no embedder | **88.6%** R@1 / **97.6%** R@5 (`10.3 ms` warm p50) |
-| LongMemEval-S (`n=500`) | `granularity=turn`, baseline / cached `+MQ` | **75.8%** answer-turn@5; **90.4%** R@1 / **99.4%** R@5 with `+MQ` |
+| LongMemEval-S (`n=500`) | `granularity=session`, no embedder, no decay/PPR | **88.6%** R@1 / **97.6%** R@5 (`10.3 ms` warm p50) |
+| LongMemEval-S (`n=500`) | `granularity=turn`, no decay/PPR (vs. `v8.0.0` defaults) | **75.8%** answer-turn@5 without decay/PPR (**68.6%** with `v8.0.0` decay+PPR on); **90.4%** R@1 / **99.4%** R@5 with cached `+MQ` |
 | Zero-overlap paraphrases (`n=48` / 247 turns) | `granularity=turn/fact`, keywords + multi-query | **0.0% → 95.8%** R@5 |
 
 The full inventory, split into stable and experimental features, is in [docs/FEATURES.md](docs/FEATURES.md).
@@ -110,7 +109,7 @@ with SyncAgentMemory.open("demo.db", scope=MemoryScope(user_id="dev", agent_id="
     print(hits[0].memory.content)
 ```
 
-`SyncAgentMemory.recall()` is plain full-text search. The CLI, the MCP server and the benchmark results above use the hybrid runtime, which adds vector similarity, time phrases and graph links on the same file:
+`SyncAgentMemory.recall()` is plain full-text search. The CLI, the MCP server and the benchmark results above use the hybrid runtime, which adds 256-bit binary word/trigram fingerprints (`BinaryHDV`, not neural embeddings by default), time phrases and graph links on the same file:
 
 ```python
 from mnemocore import MemoryScope, SyncHybridMemoryRuntime
@@ -123,14 +122,14 @@ with SyncHybridMemoryRuntime.open("demo.db", scope=scope) as rt:
 
 ### MCP Client (Claude Code, Codex, Cursor, Windsurf)
 
-Read-only by default — pass `--allow-write --admission strict` only when you want the agent to persist new memories:
+`mnemocore-mcp` exposes read-only tools by default. For persistent coding-agent memory, pass `--allow-write --admission strict` (omit `--allow-write` if you want read-only tools only):
 
 ```bash
-claude mcp add mnemocore -- uvx --from mnemocore mnemocore-mcp --db "${CLAUDE_PROJECT_DIR}/memory.db"
-codex mcp add mnemocore -- uvx --from mnemocore mnemocore-mcp --db /absolute/path/to/memory.db
+claude mcp add -s user mnemocore -- uvx --from mnemocore mnemocore-mcp --db ~/.mnemocore/memory.db --allow-write --admission strict
+codex mcp add mnemocore -- uvx --from mnemocore mnemocore-mcp --db ~/.mnemocore/memory.db --allow-write --admission strict
 ```
 
-Use an absolute database path (or `${CLAUDE_PROJECT_DIR}/memory.db` in Claude Code) instead of `./memory.db` so clients started from subdirectories never open a separate empty store. On Windows, quote paths containing spaces and prefer forward slashes (or escaped `\\`) inside JSON configs.
+This shares one memory across projects. To isolate per project, omit `-s user` and add `--workspace <project>` (with an explicit absolute path instead of `./memory.db`). Do not put `${CLAUDE_PROJECT_DIR}` inside a shell `claude mcp add` command — bash and PowerShell expand it to an empty string and point `--db` at `/memory.db`. `${CLAUDE_PROJECT_DIR}` only expands inside Claude Code's JSON hook/MCP config files. On Windows, quote paths containing spaces and prefer forward slashes (or escaped `\\`) inside JSON configs.
 
 Or add the JSON config directly for Cursor / Windsurf:
 
@@ -158,7 +157,7 @@ Or from the shell: `mnemocore-v3 --db /absolute/path/to/memory.db remember "Use 
 `mnemocore-v3 recall-hook` reads a client's `UserPromptSubmit` JSON event on `stdin` and prints framed, read-only matching memories before the model starts — off by default until you wire it into your client settings. It requires **MnemoCore `8.0.0+`** (older versions exit with code `2`, which causes clients to reject prompts).
 
 - **Cost & trust caveats:** This experimental, opt-in hook injects stored text into context without an explicit tool call (up to ~1,500–2,500 tokens per prompt depending on `--max-chars`; CLI default is `8000`, Codex example sets `6000` for its ~2,500-token preview cap). Do not enable it on scopes writable by untrusted sources.
-- **Paths & Windows:** Use `${CLAUDE_PROJECT_DIR}/memory.db` (Claude Code) or an absolute path (Codex), matching your MCP server scope. Direct hook execution on Windows requires the `pip`-installed `mnemocore-v3.exe` (not a `.cmd`/`.bat` wrapper); `uvx --from mnemocore mnemocore-v3 recall-hook ...` also works but adds cold-start latency inside the hook `timeout`.
+- **Paths & Windows:** Use an absolute path like `~/.mnemocore/memory.db` matching your MCP server scope (`${CLAUDE_PROJECT_DIR}` only expands inside Claude Code's JSON config, not in shell commands). Direct hook execution on Windows requires the `pip`-installed `mnemocore-v3.exe` (not a `.cmd`/`.bat` wrapper); `uvx --from mnemocore mnemocore-v3 recall-hook ...` also works but adds cold-start latency inside the hook `timeout`.
 
 See [docs/CLI.md#recall-hook](docs/CLI.md#recall-hook), [integrations/claude_code/README.md](integrations/claude_code/README.md#automatic-recall), and [integrations/codex/README.md](integrations/codex/README.md#automatic-recall).
 
