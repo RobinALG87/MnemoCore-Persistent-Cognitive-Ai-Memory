@@ -1361,3 +1361,41 @@ def test_cli_recall_hook_bounds_stdin_read(tmp_path: Path) -> None:
     assert out.getvalue() == ""
     assert "larger than" in err.getvalue()
     assert read_sizes == [recall_hook._MAX_EVENT_BYTES + 1]
+
+
+def test_terminal_safe_normalizes_unicode_line_and_paragraph_separators(
+    tmp_path: Path,
+) -> None:
+    from mnemocore.cli.v3_cli import _terminal_safe
+
+    assert _terminal_safe("alpha\u2028beta\u2029gamma") == "alpha\nbeta\ngamma"
+
+    db_path = tmp_path / "cli-zlzp.db"
+    assert (
+        main(
+            [
+                "--db",
+                str(db_path),
+                "remember",
+                "zlzp\u2028second\u2029third",
+                "--kind",
+                "fact",
+            ],
+            stdout=io.StringIO(),
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    text_out = io.StringIO()
+    assert (
+        main(
+            ["--db", str(db_path), "recall", "zlzp"],
+            stdout=text_out,
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    written = text_out.getvalue()
+    assert "\u2028" not in written
+    assert "\u2029" not in written
+    assert "zlzp\nsecond\nthird" in written

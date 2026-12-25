@@ -992,7 +992,7 @@ _MIXED = [
         max_size=8,
     ),
     queries=st.lists(st.sampled_from(_MIXED), max_size=3),
-    scores=st.lists(st.floats() | st.integers(-3, 3) | st.booleans(), min_size=8),
+    scores=st.lists(st.floats() | st.integers(-3, 3), min_size=8),
     total=st.integers(1, 2_000),
     limit=st.none() | st.integers(1, 400),
     top=st.none() | st.integers(0, 9),
@@ -1035,8 +1035,23 @@ def test_scores_of_any_number_type_give_the_same_passages() -> None:
 
     unscored = share_passages(texts, ["Atlas port"], 900)
     tiny = 5e-324
-    for nothing in ([0, 0, 0], [-1, -2.5, -tiny], [False] * 3, [float("nan")] * 3):
+    for nothing in ([0, 0, 0], [-1, -2.5, -tiny], [float("nan")] * 3):
         assert shares(nothing) == unscored
     assert shares([0.9, 0.5, 0.0]) == shares(tuple(map(Decimal, ("0.9", "0.5", "0"))))
-    assert shares([True, False, False]) == shares([1.0, 0.0, -1.0])
     assert shares([tiny, 0, 0]) == shares([1e308, 0, float("nan")])
+    for bad in ([True, False, False], [False, False, False]):
+        with pytest.raises(TypeError, match="bool"):
+            shares(bad)
+
+
+@pytest.mark.parametrize("max_chars", [-5, 0, 1, 2, 3])
+def test_excerpt_terms_handles_tiny_max_chars(max_chars: int) -> None:
+    from mnemocore.hybrid.snippets import excerpt_terms
+
+    text = "The kiln firing temperature is 1010 C."
+    for passages in (None, 1, 5):
+        shown = excerpt_terms(text, [["kiln"]], max_chars, passages=passages)
+        assert len(shown) <= max(0, max_chars)
+        assert shown != text[:-1]
+    assert excerpt_terms(text, [], 1) == ""
+    assert excerpt_terms("a", [], 1) == "a"

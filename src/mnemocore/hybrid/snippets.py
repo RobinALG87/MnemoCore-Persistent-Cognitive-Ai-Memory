@@ -534,10 +534,20 @@ def excerpt_terms(
     """
     if len(text) <= max_chars:
         return text
+    if max_chars <= 0:
+        return ""
+    if max_chars < 2 * len(ELLIPSIS):
+        return ""
+    if max_chars == 2 * len(ELLIPSIS):
+        start = _first_word(text)
+        piece = text[start : start + max_chars - len(ELLIPSIS)].strip()
+        return f"{piece}{ELLIPSIS}" if piece else ""
     count = default_passages(max_chars) if passages is None else max(1, passages)
     located, weights = _locate(text, asked, nordic=is_nordic(language))
     marks = [(*_whole_word(text, start, end), term) for start, end, term in located]
     room = max_chars - 2 * len(ELLIPSIS)
+    while count > 1 and room - (count - 1) * len(_JOINT) < count:
+        count -= 1
     if not marks:
         start = _first_word(text)
         end = _snap(text, start + room, step=-1, stop=start)
@@ -605,10 +615,12 @@ def _rank_weights(count: int, scores: Sequence[float] | None) -> list[float]:
         return base
     if len(scores) != count:
         raise ValueError(f"scores length ({len(scores)}) must match texts ({count})")
-    pos = [
-        val if math.isfinite(val) and val > 0.0 else 0.0
-        for val in (float(score) for score in scores)
-    ]
+    pos: list[float] = []
+    for score in scores:
+        if isinstance(score, bool):
+            raise TypeError("scores must contain numbers, not bool")
+        val = float(score)
+        pos.append(val if math.isfinite(val) and val > 0.0 else 0.0)
     top = max(pos, default=0.0)
     if top <= 0.0:
         return base

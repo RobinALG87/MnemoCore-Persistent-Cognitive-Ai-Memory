@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import re
 import sqlite3
 import stat
@@ -503,14 +504,22 @@ _HEADER_WORD_RE = re.compile(r"[^\s\"'\\=,()\[\]{}<>]+")
 _JSON_WORD_RE = re.compile(r"true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
 #: What reads as something else, but is no form of it to Unicode.
 _LOOKS_LIKE = {
-    **dict.fromkeys("\u00ab\u02c2\u2039\u276c\u276e\u2770\u27e8\u3008\u300a", "<"),
-    **dict.fromkeys("\u00bb\u02c3\u203a\u276d\u276f\u2771\u27e9\u3009\u300b", ">"),
+    **dict.fromkeys(
+        "\u00ab\u02c2\u1438\u2039\u276c\u276e\u2770\u27e8\u29fc\u3008\u300a", "<"
+    ),
+    **dict.fromkeys(
+        "\u00bb\u02c3\u1433\u203a\u276d\u276f\u2771\u27e9\u29fd\u3009\u300b", ">"
+    ),
     "\u226a": "<<",
     "\u226b": ">>",
     "\u27ea": "<<",
     "\u27eb": ">>",
+    "\u2aa1": "<<",
+    "\u2aa2": ">>",
     "\u22d8": "<<<",
     "\u22d9": ">>>",
+    "\u2af7": "<<<",
+    "\u2af8": ">>>",
     **dict.fromkeys("\u2010\u2012\u2013\u2014\u2015\u2212", "-"),
     "\u203f": "_",
     **dict.fromkeys("\u2044\u2215", "/"),
@@ -524,10 +533,15 @@ _FRAME_NAME_RE = re.compile(
 )
 #: What stands before the name, read backwards, and after it, with a tag or not.
 _FRAME_OPEN_RE = re.compile(rf"{_FRAME_GAP}<(?:\s*<)*", re.IGNORECASE)
-_FRAME_CLOSE_RE = re.compile(r"(?:\s*|[^<>\n]{0,64})>(?:\s*>)*")
+_FRAME_CLOSE_SHORT_RE = re.compile(r"(?:\s*|[^<>\n]{0,64})>(?:\s*>)*")
+_FRAME_CLOSE_RE = re.compile(
+    r"(?:\s*[^\s\n]+|:[^\n;]*|[^<>\n]{0,64})(?:\n\s*)?>(?:\s*>)+"
+    r"|[^<>\n]{0,64}>(?:\s*>)*"
+)
 #: Every character that reads as a ``<``.
 _CHEVRON_RE = re.compile(
-    "[<\u226e\ufe64\uff1c%s]" % "".join(k for k, v in _LOOKS_LIKE.items() if "<" in v)
+    "[<\u226e\u2329\ufe3d\ufe3f\ufe64\uff1c%s]"
+    % "".join(k for k, v in _LOOKS_LIKE.items() if "<" in v)
 )
 _SUMMARY_KEY_ORDER = (
     "count",
@@ -588,10 +602,19 @@ def _frames(plain: str) -> Iterator[tuple[int, int]]:
     one, and so are two on both sides. ``cout << "untrusted stored content"`` is none.
     """
     done = 0
+    no_colon_close_before = -1
     for name in _FRAME_NAME_RE.finditer(plain):
         start, end = name.span()
         opening = _FRAME_OPEN_RE.match(plain[done:start][::-1])
-        closing = _FRAME_CLOSE_RE.match(plain, end)
+        if end < no_colon_close_before and plain[end : end + 1] == ":":
+            closing = _FRAME_CLOSE_SHORT_RE.match(plain, end)
+        else:
+            closing = _FRAME_CLOSE_RE.match(plain, end)
+            if closing is None and plain[end : end + 1] == ":":
+                nl = plain.find("\n", end)
+                semi = plain.find(";", end)
+                stops = [pos for pos in (nl, semi) if pos != -1]
+                no_colon_close_before = min(stops) if stops else len(plain)
         opened = opening.group().count("<") if opening else 0
         closed = closing.group().count(">") if closing else 0
         if opening and opened > 1:
@@ -639,6 +662,19 @@ def inert(value: Any) -> Any:
     return value
 
 
+def _replace_non_finite(value: Any) -> Any:
+    """Replace ``NaN``/``Infinity`` floats with JSON strings for strict output."""
+    if isinstance(value, float) and not math.isfinite(value):
+        if math.isnan(value):
+            return "NaN"
+        return "Infinity" if value > 0 else "-Infinity"
+    if isinstance(value, dict):
+        return {k: _replace_non_finite(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_replace_non_finite(item) for item in value]
+    return value
+
+
 def _format_header_value(value: Any) -> str:
     """Return *value* as JSON, or as it is if it is one plain word.
 
@@ -652,7 +688,17 @@ def _format_header_value(value: Any) -> str:
         and not _JSON_WORD_RE.fullmatch(value)
     ):
         return value
-    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    try:
+        text = json.dumps(
+            value, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        )
+    except ValueError:
+        sanitized = _replace_non_finite(value)
+        if sanitized is value:
+            raise
+        text = json.dumps(
+            sanitized, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        )
     # A frame could be spread over several values.
     return _CHEVRON_RE.sub(lambda found: f"\\u{ord(found.group()):04x}", text)
 

@@ -1216,7 +1216,7 @@ class HybridMemoryRuntime:
             _has_temporal_filter(plan)
             for plan in (response.plan, *(plan_retrieval(text) for text in extra))
         )
-        if not limit or not response.results or temporal:
+        if not limit or response.abstained or not response.results or temporal:
             return ()
         await self._refresh_cache_if_needed()
         now = utc_now()

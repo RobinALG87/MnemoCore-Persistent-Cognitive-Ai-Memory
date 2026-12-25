@@ -907,10 +907,13 @@ def _terminal_safe(line: str) -> str:
     (``agent_memory.untrusted``); without this guard a hostile write can plant
     ANSI/OSC escape sequences (screen clearing, window-title spoofing, OSC 52
     clipboard writes) that would execute in the operator's terminal on the next
-    ``recall``/``remember``/``blocks list``. ``--json`` output is unaffected
-    because ``json.dumps`` already escapes control characters.
+    ``recall``/``remember``/``blocks list``. Unicode ``Zl``/``Zp`` line and
+    paragraph separators (``U+2028``, ``U+2029``) are normalized to ``\\n``.
+    ``--json`` output is unaffected because ``json.dumps`` already escapes
+    control characters.
     """
-    return strip_invisible(line, preserve_newlines=True)
+    cleaned = strip_invisible(line, preserve_newlines=True)
+    return cleaned.replace("\u2028", "\n").replace("\u2029", "\n")
 
 
 def _marked_content(content: str, revision: SourceRevision | None = None) -> str:
@@ -1149,7 +1152,13 @@ def main(
             if not Path(db_path).is_file():
                 err.write(f"Note: no database at {db_path}; nothing to recall.\n")
                 return 0
-            if not recall_hook.is_ready(db_path):
+            try:
+                ready = recall_hook.is_ready(db_path)
+            except sqlite3.OperationalError as exc:
+                err.write(f"Error: cannot read {db_path} read-only: {exc}\n")
+                err.flush()
+                return 1
+            if not ready:
                 raise ValueError(
                     f"{db_path} is not a current MnemoCore database, and a hook leaves "
                     "it as it is. `mnemocore-v3 stats` upgrades one of an older version."
