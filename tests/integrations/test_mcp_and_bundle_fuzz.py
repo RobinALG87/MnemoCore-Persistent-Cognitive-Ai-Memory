@@ -252,7 +252,9 @@ def test_fail_closed_on_corrupt_bundle_journal_sidecar_and_interrupted_write(
     with SyncAgentMemory.open(db_path, scope=scope) as mem:
         rec = mem.remember("AlphaService connects to BetaService on port 5432")
         mem.remember("BetaService connects to GammaService for auditing")
-        rt = SyncHybridMemoryRuntime(mem, scope=scope, persist_projections=True)
+        rt = SyncHybridMemoryRuntime(
+            mem, scope=scope, enable_ppr=True, persist_projections=True
+        )
         try:
             rt.recall(scope, "AlphaService BetaService", limit=5)
         finally:

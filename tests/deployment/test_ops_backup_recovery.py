@@ -131,7 +131,9 @@ def test_sidecar_delete_and_automatic_rebuild(tmp_path: Path) -> None:
         mem.remember(
             "ServiceBeta connects to ServiceGamma for metrics.", kind=MemoryKind.FACT
         )
-        rt = SyncHybridMemoryRuntime(mem, scope=scope, persist_projections=True)
+        rt = SyncHybridMemoryRuntime(
+            mem, scope=scope, enable_ppr=True, persist_projections=True
+        )
         try:
             hits_before = rt.recall(scope, "ServiceAlpha ServiceBeta", limit=5)
             assert hits_before
@@ -147,7 +149,9 @@ def test_sidecar_delete_and_automatic_rebuild(tmp_path: Path) -> None:
 
     # Reopening with persist_projections=True rebuilds the sidecar cleanly from main.db.
     with SyncAgentMemory.open(db_path, scope=scope) as mem:
-        rt = SyncHybridMemoryRuntime(mem, scope=scope, persist_projections=True)
+        rt = SyncHybridMemoryRuntime(
+            mem, scope=scope, enable_ppr=True, persist_projections=True
+        )
         try:
             hits_after = rt.recall(scope, "ServiceAlpha ServiceBeta", limit=5)
             assert hits_after

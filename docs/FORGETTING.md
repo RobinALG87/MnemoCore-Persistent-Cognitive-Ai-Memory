@@ -24,10 +24,12 @@ from mnemocore.hybrid.retrieval import DecayConfig
 
 decay = DecayConfig.kind_aware(
     enabled=True,
-    min_factor=0.3,
+    min_factor=0.9,
     access_boost_per_hit=0.05,
 )
 ```
+
+Age alone never removes a memory from a search: the oldest keeps `min_factor` of its score.
 
 Default per-`MemoryKind` half-lives (only `preference` is non-decaying) are listed in [CONFIGURATION.md](CONFIGURATION.md#2-kind-aware-ebbinghaus-decay-decayconfig).
 

@@ -42,7 +42,7 @@ MnemoCore v8.0.0 uses **typed Python dataclasses** and **explicit CLI / MCP flag
 | `access_boost` | `float` | `0.1` | Half-life boost per recorded retrieval hit. |
 | `kind_half_lives_days` | `Mapping[str, float \| None] \| None` | `None` | Optional per-`MemoryKind` overrides (`None` = immortal / zero decay). |
 
-Use `DecayConfig.kind_aware(...)` for recommended production defaults:
+Use `DecayConfig.kind_aware(...)` for the values that the MCP server, the CLI and REST search with. It sets `floor` to `min_factor`:
 
 ```python
 from mnemocore.hybrid.retrieval import DecayConfig
@@ -50,10 +50,12 @@ from mnemocore.hybrid.retrieval import DecayConfig
 decay = DecayConfig.kind_aware(
     enabled=True,
     half_life_days=30.0,
-    min_factor=0.3,
+    min_factor=0.9,
     access_boost_per_hit=0.05,
 )
 ```
+
+`min_factor` is how much of its score the oldest record keeps. At `0.9` an observation gets there in two days and a fact in two weeks; between records older than that, age only decides when their scores are equal. A low value ranks recent loose matches above old exact answers: with `0.3`, the default up to `v8.0.0`, [6 points fewer answers](PERFORMANCE.md#with-the-settings-that-ship) were among the first five.
 
 `DEFAULT_KIND_HALF_LIVES_DAYS`:
 
@@ -178,6 +180,7 @@ User-visible defaults and limits, read from code by `scripts/docs/gen_reference.
 | Cache-stable context defaults | `max_pinned_bytes=25600`, `max_pinned_lines=200`, `observation_token_budget=4000`, `tail_token_budget=1000` | `CacheStableContextConfig` |
 | Assisted review budget defaults | `max_notes=30`, `max_input_tokens=6000`, `max_output_tokens=1200`, `max_reviews_per_session=2`, `batch_ttl_seconds=300` | `ReviewBudget` |
 | Decay defaults (fallback half-life in days, floor, access boost) | `half_life_days=30.0`, `floor=0.3`, `access_boost=0.1` | `DecayConfig` |
+| Kind-aware decay floor, which MCP, the CLI and REST use | `min_factor=0.9` | `DecayConfig.kind_aware()` |
 | Kind-aware decay half-lives in days (`DecayConfig.kind_aware()`) | `observation=14.0`, `episode=21.0`, `summary=45.0`, `decision=90.0`, `fact=90.0`, `procedure=180.0`, `preference=none` | `DEFAULT_KIND_HALF_LIVES_DAYS` |
 | `SourceTrust` order (lowest to highest) | `EXTERNAL_UNTRUSTED` < `TOOL_OUTPUT` = `DERIVED_SUMMARY` < `VERIFIED_CODE` < `USER_DIRECT` | `SourceTrust.rank` |
 <!-- END GENERATED: constants -->

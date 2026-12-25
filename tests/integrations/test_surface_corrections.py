@@ -76,7 +76,11 @@ def test_mcp_supersede_replaces_the_current_value_and_keeps_history(
     new = result["structuredContent"]
     assert new["superseded_id"] == old and new["id"] != old
 
-    hits = _call(db, "memory_search", {"query": "staging database port"})
+    hits = _call(
+        db,
+        "memory_search",
+        {"query": "staging database port", "response_format": "full"},
+    )
     assert [h["id"] for h in hits["structuredContent"]["results"]] == [new["id"]]
     old_history = _call(db, "memory_history", {"memory_id": old})["structuredContent"]
     assert "superseded" in {entry["action"] for entry in old_history["history"]}
@@ -134,15 +138,36 @@ def test_mcp_supersede_applies_the_admission_mode(tmp_path: Path) -> None:
     assert moved["isError"] is False, moved
 
 
-def test_mcp_supersede_explains_that_only_facts_can_be_replaced(tmp_path: Path) -> None:
+def test_mcp_supersede_supports_non_episode_kinds_and_rejects_episodes(
+    tmp_path: Path,
+) -> None:
     db = tmp_path / "m.db"
     with SyncAgentMemory.open(db, scope=SCOPE) as memory:
-        note = memory.remember("The build was slow today").id
-    result = _call(
-        db, "memory_supersede", {"memory_id": note, "content": "The build was fast"}
+        ep = memory.remember("Deployment happened on Friday.", kind=MemoryKind.EPISODE)
+        ids = {
+            kind: memory.remember(f"Initial {kind.value} value.", kind=kind).id
+            for kind in MemoryKind
+            if kind is not MemoryKind.EPISODE
+        }
+
+    blocked = _call(
+        db,
+        "memory_supersede",
+        {"memory_id": ep.id, "content": "Deployment happened on Saturday."},
     )
-    assert result["isError"] is True
-    assert "fact" in result["content"][0]["text"].lower()
+    assert blocked["isError"] is True
+    assert "episode" in blocked["content"][0]["text"].lower()
+
+    for kind, memory_id in ids.items():
+        replaced = _call(
+            db,
+            "memory_supersede",
+            {"memory_id": memory_id, "content": f"Updated {kind.value} value."},
+        )
+        assert replaced["isError"] is False, (kind, replaced)
+        body = json.loads(replaced["content"][0]["text"])
+        assert body["kind"] == kind.value
+        assert body["superseded_id"] == memory_id
 
 
 def test_strict_admission_names_the_duplicate(tmp_path: Path) -> None:
@@ -384,7 +409,9 @@ def test_cli_and_mcp_rank_the_same_way(tmp_path: Path) -> None:
         memory.remember("Lunch order was sushi")
     code, out, _ = _cli(db, "--json", "recall", "lunch order")
     assert code == 0
-    mcp = _call(db, "memory_search", {"query": "lunch order"})["structuredContent"]
+    mcp = _call(
+        db, "memory_search", {"query": "lunch order", "response_format": "full"}
+    )["structuredContent"]
     cli = json.loads(out)["results"]
     assert [h["id"] for h in cli] == [h["id"] for h in mcp["results"]]
     for left, right in zip(cli, mcp["results"], strict=True):

@@ -162,11 +162,10 @@ If taking file-level SQLite backups instead of portable bundles, always use SQLi
 
 ### Hybrid Sidecar (`<db>.hybrid.db`) Is Rebuildable
 
-`mnemocore-mcp` and `HybridMemoryRuntime(persist_projections=True)` keep derived retrieval projections (associative graph state, a sync watermark, and, when a semantic embedder is configured, 1-bit quantized embeddings) in a co-located `<db>.hybrid.db` file, with `-wal` / `-shm` companions while it is open. It is a cache, not a source of truth: everything in it is derived from `memory.db`, and portable bundles never contain it.
+`HybridMemoryRuntime(persist_projections=True)` keeps derived retrieval projections (associative graph state with `enable_ppr=True`, 1-bit quantized embeddings when a semantic embedder is configured, and a sync watermark) in a co-located `<db>.hybrid.db` file, with `-wal` / `-shm` companions while it is open. `mnemocore-mcp` wrote one up to `v8.0.0`; it uses neither, so it no longer does, and one left from an earlier version can be deleted. It is a cache, not a source of truth: everything in it is derived from `memory.db`, and portable bundles never contain it.
 
 - **Backups**: you can omit it. Include it only if you also back up `memory.db` at the same point in time, and delete any existing sidecar before restoring an older `memory.db`.
-- **Rebuild**: there is no dedicated rebuild command. Stop the server, delete the `.hybrid.db` file (and its `-wal` / `-shm`), and it is created again on first use by a write-enabled runtime (`mnemocore-mcp --allow-write`, or `persist_projections=True`), then repopulated incrementally from `memory.db` via its stored watermark.
-- **Read-only servers** (`mnemocore-mcp` without `--allow-write`) never create or modify the sidecar and fall back to in-memory indexes when it is absent.
+- **Rebuild**: there is no dedicated rebuild command. Stop the server, delete the `.hybrid.db` file (and its `-wal` / `-shm`), and it is created again on first use by a runtime with `persist_projections=True` that uses the graph or an embedder, or that forgets a record, then repopulated incrementally from `memory.db` via its stored watermark.
 - **Erasure**: `erase()` also scrubs the sidecar (it refuses to scrub a symlinked sidecar), so erased content does not linger in derived projections.
 
 ### Provable Forgetting (`erase()`) & Audit Verification

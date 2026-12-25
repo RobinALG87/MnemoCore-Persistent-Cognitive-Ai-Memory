@@ -712,11 +712,18 @@ class DecayConfig:
         *,
         enabled: bool = True,
         half_life_days: float = 30.0,
-        min_factor: float = 0.3,
+        min_factor: float = 0.9,
         access_boost_per_hit: float = 0.05,
         kind_half_lives_days: Mapping[str, float | None] | None = None,
     ) -> DecayConfig:
-        """Build a decay config pre-populated with :data:`DEFAULT_KIND_HALF_LIVES_DAYS`."""
+        """Build a decay config pre-populated with :data:`DEFAULT_KIND_HALF_LIVES_DAYS`.
+
+        MCP, the CLI and HTTP search with these values. ``min_factor`` is how much of
+        its score the oldest record keeps. The scores of good and poor matches often
+        lie within a factor of two, so a low value puts recent near misses above an
+        old exact answer. At ``0.9`` an observation stops losing score after two days
+        and a fact after two weeks.
+        """
         merged: dict[str, float | None] = dict(DEFAULT_KIND_HALF_LIVES_DAYS)
         if kind_half_lives_days is not None:
             merged.update(_normalize_kind_half_lives(kind_half_lives_days))
@@ -821,6 +828,22 @@ def _extract_access_count(
     if isinstance(meta_val, int) and not isinstance(meta_val, bool) and meta_val >= 0:
         return meta_val
     return 0
+
+
+def record_decay_factor(
+    memory: MemoryRecord,
+    decay: DecayConfig,
+    reference_time: datetime,
+    access_counts: Mapping[str, int] | None = None,
+) -> float:
+    """Return the decay multiplier of *memory* as seen at *reference_time*."""
+    age_days = max(0.0, (reference_time - memory.updated_at).total_seconds() / 86400.0)
+    return compute_decay_factor(
+        age_days,
+        _extract_access_count(memory, access_counts),
+        decay,
+        kind=memory.kind,
+    )
 
 
 class HybridRetriever:
@@ -1400,18 +1423,12 @@ class HybridRetriever:
             raw_evidence_by_id[mid] = raw_item
 
             if decay_active and ref_time is not None:
-                age_days = max(
-                    0.0, (ref_time - memory.updated_at).total_seconds() / 86400.0
-                )
-                acc_count = _extract_access_count(memory, access_counts)
                 decayed = max(
                     0.0,
                     min(
                         1.0,
                         raw_fused
-                        * compute_decay_factor(
-                            age_days, acc_count, decay, kind=memory.kind
-                        ),
+                        * record_decay_factor(memory, decay, ref_time, access_counts),
                     ),
                 )
                 evidence_results.append(

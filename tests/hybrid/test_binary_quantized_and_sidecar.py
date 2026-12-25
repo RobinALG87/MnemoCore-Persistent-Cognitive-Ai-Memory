@@ -255,6 +255,7 @@ def test_gdpr_erasure_scrubs_sidecar_bytes_and_preserves_foreign_scope_on_window
             rt_a = SyncHybridMemoryRuntime(
                 mem_a,
                 scope=scope_a,
+                enable_ppr=True,
                 embedder=embedder,
                 semantic_weight=0.5,
                 persist_projections=True,
@@ -408,6 +409,7 @@ def test_kind_filter_query_does_not_corrupt_graph_index_or_sidecar(
         db_path,
         scope=scope,
         candidate_budget=4,
+        enable_ppr=True,
         persist_projections=True,
     ) as rt:
         fact1 = rt.remember(
@@ -454,6 +456,7 @@ def test_forget_invalidates_graph_index_and_sidecar_immediately(
     with SyncHybridMemoryRuntime.open(
         db_path,
         scope=scope,
+        enable_ppr=True,
         persist_projections=True,
     ) as rt:
         r1 = rt.remember(

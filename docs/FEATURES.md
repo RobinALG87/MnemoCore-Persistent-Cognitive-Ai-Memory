@@ -38,9 +38,9 @@ MnemoCore `8.x` is classified as `Development Status :: 5 - Production/Stable` o
 - **Optional local embeddings.** `SemanticEmbedder`, `ScopedEmbeddingCache` and `FastEmbedAdapter` (`pip install "mnemocore[semantic]"`) blend semantic similarity before abstention. Off by default.
 - **Every memory in the scope is searchable.** The hybrid runtime keeps the newest `candidate_budget` memories (default 5,000) ready in memory and looks older ones up in the database, so a large scope does not hide old memories.
 - **Swedish and Norwegian word forms (opt-in).** `language="nordic"` in Python and REST, `--language nordic` in the CLI and MCP server. See [V3_HYBRID_RUNTIME.md](V3_HYBRID_RUNTIME.md#swedish-and-norwegian-word-forms-languagenordic).
-- **Kind-aware decay.** `DecayConfig.kind_aware()` gives each `MemoryKind` its own half-life (for example observations decay faster than preferences).
-- **Intent-aware planning.** `plan_retrieval` is a deterministic, zero-LLM planner that detects exact-lookup, temporal and associative multi-hop intent. The hybrid runtime uses it through `recall_with_plan()`.
-- **Associative graph and temporal parsing.** `extract_entities()` and `infer_associative_edges()` link `co_entity`, session `follows` and `similar_to` edges for `bitemporal_ppr()`. `parse_temporal_query()`, `matches_tags()` and `compile_metadata_filter()` handle natural-language time and structured filters.
+- **Kind-aware decay.** `DecayConfig.kind_aware()` gives each `MemoryKind` its own half-life (for example observations decay faster than facts). Age costs a record at most a tenth of its score, so it does not hide old answers.
+- **Intent-aware planning.** `plan_retrieval` is a deterministic, zero-LLM planner that detects exact-lookup, temporal and, with `enable_ppr=True`, associative multi-hop intent. The hybrid runtime uses it through `recall_with_plan()`.
+- **Associative graph and temporal parsing.** `extract_entities()` and `infer_associative_edges()` link `co_entity`, session `follows` and `similar_to` edges for `bitemporal_ppr()`, which the hybrid runtime uses with `enable_ppr=True`. `parse_temporal_query()`, `matches_tags()` and `compile_metadata_filter()` handle natural-language time and structured filters.
 - **1-bit semantic quantization sidecar.** A rebuildable `<db>.hybrid.db` sidecar stores quantized embeddings and the incremental graph; physical erasure scrubs it.
 
 ### Integrity, provenance and forgetting

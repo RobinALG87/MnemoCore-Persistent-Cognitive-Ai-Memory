@@ -75,7 +75,7 @@ This guide configures an **opt-in, explicit, proposal-only** memory review subag
 
 1. Install MnemoCore 8.0.0 or later so that `mnemocore-v3` is on `PATH`. **An older version does not know the command and ends with exit code 2, which makes Claude Code reject every prompt.** This also holds for everyone who shares your `.claude/settings.json`. The example starts the program directly, without a shell. On Windows that needs the `mnemocore-v3.exe` that `pip` installs, not a `.cmd` or `.bat` file.
 2. Merge the example into `.claude/settings.json` in your project, or `.claude/settings.local.json` to keep it to yourself.
-3. Set `--db` to your database. `${CLAUDE_PROJECT_DIR}` is the root of the project; a relative path would be read from the directory Claude Code is in at the moment.
+3. Set `--db` to the database of your MCP server; the example uses the one from the README. For a database in the project, write `${CLAUDE_PROJECT_DIR}/memory.db`: a relative path would be read from the directory Claude Code is in at the moment.
 
 `timeout` is in seconds. If the search takes longer, the prompt is sent without memories. Claude Code shows the model at most 10,000 characters from a hook and replaces longer output with a preview; `--max-chars` cannot be set above that.
 

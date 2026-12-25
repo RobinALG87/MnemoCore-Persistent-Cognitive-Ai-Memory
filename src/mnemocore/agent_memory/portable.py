@@ -33,7 +33,12 @@ from .blocks import (
 from .canonical import canonical_dumps, canonical_sha256
 from .errors import ValidationError
 from .fts_rows import insert_fts_row
-from .hashchain import append_journal_entry, generate_salt, salted_commitment
+from .hashchain import (
+    _erased_memory_ids,
+    append_journal_entry,
+    generate_salt,
+    salted_commitment,
+)
 from .models import (
     MAX_CONTENT_LENGTH,
     MEMORY_ID_PATTERN,
@@ -111,6 +116,7 @@ class ImportReport:
     journal_head: str | None
     utility_skipped_count: int = 0
     blocks_skipped: int = 0
+    skipped_erased: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -121,6 +127,7 @@ class ImportReport:
             "journal_head": self.journal_head,
             "utility_skipped_count": self.utility_skipped_count,
             "blocks_skipped": self.blocks_skipped,
+            "skipped_erased": self.skipped_erased,
         }
 
 
@@ -1464,7 +1471,11 @@ def import_bundle(
     An unsigned bundle may create new writable blocks (creating a ``read_only``
     block requires a verified ``signing_key``) and never overwrites an existing
     block whose content differs: such blocks are left untouched and counted in
-    ``ImportReport.blocks_skipped``. A verified ``signing_key`` or an explicit
+    ``ImportReport.blocks_skipped``. Existing records (including forgotten or
+    superseded rows) are skipped and counted in ``skipped_existing``; IDs
+    tombstoned by physical erasure in the destination scope's audit journal are
+    never resurrected and are counted in ``skipped_erased``. A verified
+    ``signing_key`` or an explicit
     ``overwrite_blocks=True`` permits the overwrite (read-only and owner checks
     still apply). Block ownership is restored only with a verified
     ``signing_key``. Creation and update times later than the import are set to
@@ -1528,17 +1539,41 @@ def import_bundle(
     now_str = _timestamp_to_storage(utc_now())
     imported = 0
     skipped_existing = 0
+    skipped_erased = 0
     blocks_imported = 0
     blocks_skipped = 0
     journal_head_hash: str | None = None
     memory_event_ids: dict[str, str] = {}
 
     with write_tx(conn, "mnemocore_block"):
-        # Pre-check cross-scope ID conflicts, inactive existing records, and
-        # target references atomically inside the write transaction.
+        has_journal = _table_exists(conn, "audit_journal")
+        # Never resurrect IDs tombstoned by physical erasure in this exact scope.
+        erased_scope_memory_ids: set[str] = set()
+        if has_journal:
+            for erased_mid, erased_payload in conn.execute(
+                """
+                SELECT memory_id, payload_json
+                FROM audit_journal
+                WHERE scope_key = ? AND event_type = 'erased'
+                """,
+                (scope.scope_key,),
+            ).fetchall():
+                for erased_id in _erased_memory_ids(erased_payload):
+                    erased_scope_memory_ids.add(erased_id)
+                if erased_mid is not None:
+                    erased_scope_memory_ids.add(str(erased_mid))
+
+        # Pre-check cross-scope ID conflicts, erased tombstones, inactive
+        # existing records, and target references atomically inside the write
+        # transaction.
         existing_scope_memory_ids: set[str] = set()
+        skipped_erased_memory_ids: set[str] = set()
         skipped_inactive_memory_ids: set[str] = set()
         for rec, *_ in prepared_memories:
+            if rec.id in erased_scope_memory_ids:
+                skipped_erased_memory_ids.add(rec.id)
+                skipped_inactive_memory_ids.add(rec.id)
+                continue
             existing_row = conn.execute(
                 "SELECT scope_key, status FROM memories WHERE id = ?",
                 (rec.id,),
@@ -1552,7 +1587,14 @@ def import_bundle(
                 if str(existing_row[1]) != MemoryStatus.ACTIVE.value:
                     skipped_inactive_memory_ids.add(rec.id)
 
+        skipped_erased_relation_ids: set[str] = set()
         for rel_id, source_id, target_id, *_ in prepared_relations:
+            if (
+                source_id in erased_scope_memory_ids
+                or target_id in erased_scope_memory_ids
+            ):
+                skipped_erased_relation_ids.add(rel_id)
+                continue
             rel_row = conn.execute(
                 "SELECT scope_key FROM memory_relations WHERE id = ?",
                 (rel_id,),
@@ -1579,6 +1621,9 @@ def import_bundle(
 
         for entry in (*prepared_utility, *prepared_context, *prepared_decisions):
             target_id = str(entry["memory_id"])
+            if target_id in erased_scope_memory_ids:
+                skipped_inactive_memory_ids.add(target_id)
+                continue
             if target_id in bundle_memory_ids:
                 continue
             mem_row = conn.execute(
@@ -1596,7 +1641,6 @@ def import_bundle(
             _ensure_blocks_table(conn)
 
         has_commitments = _table_exists(conn, "memory_commitments")
-        has_journal = _table_exists(conn, "audit_journal")
         has_utility = _table_exists(conn, "memory_utility")
         has_utility_context = _table_exists(conn, "memory_utility_context")
         has_outcome_observations = _table_exists(conn, "memory_outcome_observations")
@@ -1611,6 +1655,9 @@ def import_bundle(
             created_str,
             updated_str,
         ) in prepared_memories:
+            if record.id in skipped_erased_memory_ids:
+                skipped_erased += 1
+                continue
             if record.id in existing_scope_memory_ids:
                 skipped_existing += 1
                 continue
@@ -1738,6 +1785,8 @@ def import_bundle(
             valid_to_str,
             confidence,
         ) in prepared_relations:
+            if rel_id in skipped_erased_relation_ids:
+                continue
             existing_rel = conn.execute(
                 "SELECT 1 FROM memory_relations WHERE id = ?",
                 (rel_id,),
@@ -2018,6 +2067,7 @@ def import_bundle(
                     "body_sha256": verified_sha256,
                     "imported": imported,
                     "skipped_existing": skipped_existing,
+                    "skipped_erased": skipped_erased,
                     "blocks_imported": blocks_imported,
                     "blocks_skipped": blocks_skipped,
                     "trust_ledger": bool(trust_ledger),
@@ -2034,6 +2084,7 @@ def import_bundle(
         journal_head=journal_head_hash,
         utility_skipped_count=utility_skipped_count,
         blocks_skipped=blocks_skipped,
+        skipped_erased=skipped_erased,
     )
 
 

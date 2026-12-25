@@ -14,7 +14,7 @@ from mnemocore.agent_memory.blocks import list_blocks, upsert_block
 from mnemocore.agent_memory.client import SyncAgentMemory
 from mnemocore.agent_memory.errors import MemoryConflictError
 from mnemocore.agent_memory.hashchain import canonical_sha256, verify_chain
-from mnemocore.agent_memory.models import MemoryKind, MemoryScope
+from mnemocore.agent_memory.models import MemoryKind, MemoryScope, MemoryStatus
 from mnemocore.agent_memory.portable import (
     BUNDLE_FORMAT,
     BundleError,
@@ -1188,3 +1188,74 @@ async def test_client_import_keeps_keyed_chain_valid(tmp_path: Path) -> None:
         assert result.valid is True, result
     finally:
         await store.close()
+
+
+def test_import_does_not_resurrect_forgotten_or_erased_memories(tmp_path: Path) -> None:
+    scope = _scope("tombstone")
+    other_scope = _scope("other-tombstone")
+    db_path = tmp_path / "tombstone.db"
+    with SyncAgentMemory.open(db_path, scope=scope) as mem:
+        keep = mem.remember("Active note to keep.")
+        forgotten = mem.remember("Forgotten note must not resurrect.")
+        erased = mem.remember("Erased secret note must never resurrect.")
+        with closing(sqlite3.connect(db_path)) as conn:
+            _insert_test_relation(conn, scope, "rel-erased", keep.id, erased.id, "ref")
+            bundle = export_bundle(conn, scope)
+
+        # Double-import skips active memories cleanly.
+        with closing(sqlite3.connect(db_path)) as conn:
+            double_rep = import_bundle(conn, scope, bundle)
+        assert double_rep.imported == 0
+        assert double_rep.skipped_existing == 3
+        assert double_rep.skipped_erased == 0
+
+        # Forget then re-import keeps forgotten status.
+        mem.forget(forgotten.id, reason="cleanup")
+        with closing(sqlite3.connect(db_path)) as conn:
+            forget_rep = import_bundle(conn, scope, bundle)
+        assert forget_rep.imported == 0
+        assert forget_rep.skipped_existing == 3
+        assert forget_rep.skipped_erased == 0
+        assert (
+            mem.get(forgotten.id, include_forgotten=True).status
+            is MemoryStatus.FORGOTTEN
+        )
+
+        # Erase then re-import skips erased memory ID and its relation.
+        mem.erase([erased.id], cascade=True)
+        with closing(sqlite3.connect(db_path)) as conn:
+            erase_rep = import_bundle(conn, scope, bundle)
+            assert erase_rep.imported == 0
+            assert erase_rep.skipped_existing == 2
+            assert erase_rep.skipped_erased == 1
+            assert (
+                conn.execute(
+                    "SELECT COUNT(*) FROM memories WHERE id = ?", (erased.id,)
+                ).fetchone()[0]
+                == 0
+            )
+            payload = json.loads(
+                conn.execute(
+                    "SELECT payload_json FROM audit_journal "
+                    "WHERE scope_key = ? AND event_type = 'bundle_imported' "
+                    "ORDER BY seq DESC LIMIT 1",
+                    (scope.scope_key,),
+                ).fetchone()[0]
+            )
+            assert payload["skipped_erased"] == 1
+            assert verify_chain(conn, scope.scope_key).valid is True
+        assert b"Erased secret note" not in db_path.read_bytes()
+
+    # Exact-scope tombstone isolation: another scope in the same DB can still
+    # import the erased ID with allow_rescope=True (keep/forgotten remain owned
+    # by the first scope, so export only the erased entry for this check).
+    erased_only = copy.deepcopy(bundle)
+    erased_only["body"]["memories"] = [
+        m for m in erased_only["body"]["memories"] if m["id"] == erased.id
+    ]
+    erased_only["body"]["relations"] = []
+    erased_only["body_sha256"] = canonical_sha256(erased_only["body"])
+    with SyncAgentMemory.open(db_path, scope=other_scope) as other:
+        other_rep = other.import_bundle(erased_only, allow_rescope=True)
+        assert other_rep.imported == 1
+        assert other_rep.skipped_erased == 0

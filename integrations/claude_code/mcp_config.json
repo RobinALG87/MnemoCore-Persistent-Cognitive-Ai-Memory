@@ -3,7 +3,7 @@
     "mnemocore": {
       "command": "mnemocore-mcp",
       "args": [
-        "--db=./memory.db",
+        "--db=~/.mnemocore/memory.db",
         "--tenant=local",
         "--user=default",
         "--agent=default"

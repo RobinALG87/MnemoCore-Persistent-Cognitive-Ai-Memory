@@ -246,8 +246,10 @@ def _validate_supersession_records(
         raise ValidationError("source and replacement memory ids must differ")
     if source.scope != replacement.scope:
         raise ValidationError("source and replacement scope must match")
-    if source.kind is not MemoryKind.FACT or replacement.kind is not MemoryKind.FACT:
-        raise ValidationError("supersession snapshots must both be facts")
+    if source.kind is MemoryKind.EPISODE:
+        raise ValidationError("episode memories cannot be superseded")
+    if replacement.kind is not source.kind:
+        raise ValidationError("supersession replacement kind must match source kind")
     if source.status is not MemoryStatus.SUPERSEDED:
         raise ValidationError("source snapshot status must be superseded")
     if replacement.status is not MemoryStatus.ACTIVE:

@@ -32,10 +32,12 @@ PYTHONPATH=src python benchmarks/retrieval_eval.py --repeat 3
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `lexical` | 93.8% | 100.0% | 0.969 | 100.0% | 100.0% | - | 0.95 | 1.40 | - | 0.004 |
 | `hdv` | 93.8% | 96.9% | 0.969 | 100.0% | 75.0% | 17.12 | 0.37 | 0.53 | 100.0% | 0.004 |
-| `hybrid` | 93.8% | 100.0% | 0.969 | 100.0% | 75.0% | - | 6.30 | 7.92 | - | 0.026 |
+| `hybrid` | 87.5% | 100.0% | 0.938 | 100.0% | 75.0% | - | 6.30 | 7.92 | - | 0.026 |
 | `hybrid_fts5` | 87.5% | 93.8% | 0.906 | 100.0% | 100.0% | 15.30 | 3.64 | 7.81 | 100.0% | 0.017 |
 
 Per-category breakdown for `hybrid_fts5` (`--repeat 3`, 72 total queries): `literal` 100.0% R@1, `multi_hop` 100.0% R@1, `temporal_update` 100.0% R@1, `scope_isolation` 100.0% pass, `unanswerable` 100.0% pass, `paraphrase` 50.0% R@1 / 75.0% R@5 / 0.625 MRR.
+
+The `hybrid` row was 93.8% / 0.969 until the graph step was turned off by default after `v8.0.0`: one of 16 answers moved from first to second place. The other quality figures did not change. The times are from `v7.1.0`.
 
 Peak RAM is the Python `tracemalloc` peak of the retrieval step, not process RSS. A 66-record corpus says nothing about behavior on large or messy data. For scale, see section 5.
 
@@ -187,6 +189,39 @@ Same dataset file (SHA-256 checked), all 500 questions, no embedder, `candidate_
 - **Written twice:** a second set of databases with the same content gives the same ten hits and scores for all 500 questions, with planning on or off. Just before that fix, random memory ids changed the order for 244 questions at `session` and 49 at `turn` with planning on. Core `recall()` still orders exact ties by id: 13 questions at `turn`, none at `session`.
 - **Core `recall()`** no longer matches on stopwords. The clearest gains are `all@5` at `turn` (17 questions better, 4 worse, p = 0.007) and `any@1` at `session` (9 better, 1 worse, p = 0.02). These p-values are not corrected for the number of metrics compared.
 - **Not repeated:** the `bm25` control, `+MQ` and the zero-overlap set below, whose inputs are not in this repository.
+
+### With the Settings That Ship
+
+The tables above leave out ranking by age, and all their records were written on the day of the test. The MCP server, the CLI and REST rank by age and read time phrases. Here they are measured as they ship, on records that are as old as their sessions, at the date of the question. Same dataset file, 500 questions, no embedder, one search per question; both versions searched the same databases.
+
+| Granularity | Version | `any@1` | `any@5` | `any@10` | `all@5` | `all@10` | nDCG@10 | `turn@5` | `turn@10` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `session` | `v8.0.0` | 81.2% | 96.2% | 98.6% | 75.2% | 85.4% | 84.9 | 88.2% | 93.8% |
+| `session` | after `v8.0.0` | 88.0% | 97.4% | 99.0% | 83.0% | 90.0% | 90.1 | 92.6% | 94.2% |
+| `turn` | `v8.0.0` | 78.0% | 94.4% | 97.0% | 75.2% | 83.2% | 83.0 | 68.6% | 77.6% |
+| `turn` | after `v8.0.0` | 86.0% | 95.0% | 98.2% | 81.4% | 88.6% | 88.5 | 75.0% | 83.0% |
+
+- **What changed:** the oldest record keeps 90% of its score instead of 30%, and the graph step is off.
+- **`turn`:** the turn that holds the answer is among the first five for 40 more questions and lost for 8; the right session comes first for 46 more and is lost for 6 (sign tests, both p < 0.001). `any@5` and `any@10` can be chance.
+- **Changed values:** in 70 `knowledge-update` questions both the old and the new value are marked. The new one is among the first five for 84.3%, up from 67.1% (15 won, 3 lost, p = 0.008).
+- **The cost:** it stands above the old one for 57.1% of them, down from 68.6% (6 won, 14 lost, p = 0.12). Compare `observed_at` when results disagree.
+- **500 or 470 questions:** 30 have no answer, and 21 of those have no marked turn either, so they can only lower `turn@5`. For the other 470 it goes from 71.9% to 78.5%.
+
+Two settings that are off by default, on the 470 questions that have an answer, with one record per message. These come from a separate script, which is not in this repository:
+
+| Setting | Right turn first | `turn@5` | `turn@10` | Wrongly empty | Refused, of 30 without an answer |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| As shipped, both off | 52.3% | 78.5% | 86.8% | 0 | 0 |
+| `enable_ppr=True` | 48.9% | 77.7% | 86.8% | 0 | 0 |
+| `abstention` on | 50.4% | 74.9% | 82.1% | 36 | 5 |
+| Both on | 47.7% | 76.2% | 84.7% | 18 | 1 |
+
+The graph step doubled the median time of the first search, from 0.6 to 1.2 seconds here. It also softens the check of `abstention`: fewer answers are lost, and fewer questions without an answer are refused.
+
+```bash
+PYTHONPATH=src python benchmarks/longmemeval_retrieval.py \
+  --data /path/to/longmemeval_s_cleaned.json --granularity turn --workers 8 --as-shipped
+```
 
 ### Zero-Overlap Paraphrase Replay (`n = 48` pairs, retrieval-only, not QA accuracy)
 

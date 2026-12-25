@@ -9,7 +9,7 @@
             "args": [
               "recall-hook",
               "--db",
-              "${CLAUDE_PROJECT_DIR}/memory.db",
+              "~/.mnemocore/memory.db",
               "--tenant",
               "local",
               "--user",

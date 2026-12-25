@@ -77,7 +77,7 @@ Derived retrieval state is kept out of the authoritative database in a co-locate
 | `graph_edges` | Associative edges (`co_entity`, `follows`, `similar_to`) used by bitemporal PPR. |
 | `projection_meta` | Exact-scope monotonic watermark (`watermark_event_seq`, `watermark_active_count`, `watermark_updated_at`) for incremental sync. |
 
-Read-only callers (`mnemocore-mcp` without `--allow-write`) never mutate the sidecar and degrade cleanly when it does not exist. `erase()` also scrubs the sidecar, so cryptographically erased content does not survive in derived projections. See [DEPLOYMENT.md](DEPLOYMENT.md) for backup guidance.
+`mnemocore-mcp` neither reads nor writes the sidecar. `erase()` also scrubs the sidecar, so cryptographically erased content does not survive in derived projections. See [DEPLOYMENT.md](DEPLOYMENT.md) for backup guidance.
 
 ### Generated Schema Reference
 
@@ -128,15 +128,15 @@ Every query, index, and trigger enforces exact `scope_key` boundaries (`tenant_i
 ## Retrieval & Context Compilation Pipeline
 
 1. **Bitemporal Eligibility**: Each memory carries `[valid_from, valid_to)` (event-time validity) and transaction-time `known_from`/`known_to`. Queries default to current active facts while supporting historical point-in-time queries (`as_of`, `known_at`).
-2. **Intent-Aware Planning (`plan_retrieval`)**: `HybridMemoryRuntime` runs a deterministic, zero-LLM planner first. It strips temporal phrases from the query, extracts entities, classifies the intent (`exact_lookup`, `temporal`, `associative_multihop`), decides whether PPR is worth running, and disables recency decay on explicit historical queries. The chosen intent is reported in `RetrievalObservability.intent`.
+2. **Intent-Aware Planning (`plan_retrieval`)**: `HybridMemoryRuntime` runs a deterministic, zero-LLM planner first. It strips temporal phrases from the query, extracts entities, classifies the intent (`exact_lookup`, `temporal`, and with `enable_ppr=True` `associative_multihop`, for which it runs PPR), and disables recency decay on explicit historical queries. The chosen intent is reported in `RetrievalObservability.intent`.
 3. **Multi-Lane Hybrid Retrieval (`HybridRetriever`)**:
    - **Lexical BM25**: `ScopedFTSIndex` / SQLite `memory_fts` (`unicode61` tokenizer).
    - **Binary Word Fingerprint Similarity (`BinaryHDV`)**: Per-scope `ScopedHDVCache` encoding `BinaryHDV` signatures (binary word/trigram fingerprints, not neural semantic embeddings) over normalized tokens/n-grams.
-   - **Associative Bitemporal PPR**: Personalized PageRank over `graph_builder` co-entity and `memory_relations` graphs filtered by `is_retrievable(record, historical=...)`.
+   - **Associative Bitemporal PPR** (`enable_ppr=True`, off by default): Personalized PageRank over `graph_builder` co-entity and `memory_relations` graphs filtered by `is_retrievable(record, historical=...)`.
    - **Temporal Query Parsing**: `parse_temporal_query()` resolves relative phrases (`last 7 days`, `yesterday`) and `between ... and ...` clauses into valid half-open windows.
 4. **Abstention Before Utility & Kind-Aware Decay**:
    - Score-shape & coverage abstention (`AbstentionConfig`) fires **before** counterfactual utility reranking so off-topic or unanswerable queries cannot be rescued by stale utility scores.
-   - `DecayConfig.kind_aware()` applies Ebbinghaus decay differentiated by `MemoryKind` (fast decay for `observation` / `episode`, slow for `fact` / `decision` / `procedure`, zero decay for `preference`).
+   - `DecayConfig.kind_aware()` applies Ebbinghaus decay differentiated by `MemoryKind` (fast decay for `observation` / `episode`, slow for `fact` / `decision` / `procedure`, zero decay for `preference`), down to 90% of the score.
 5. **Prompt-Cache-Stable Context Compilation**:
    - `pack_context()` performs token-budgeted submodular diversity packing (caller-supplied `token_budget`).
    - `CacheStableContextCompiler` lays out an append-only prefix (`memory_blocks` capped at `25 KiB` / `200` lines + append-only `ACTIVE` observations sorted by `(created_at, id)`) followed by a `CACHE_BREAKPOINT_MARKER` and dynamic per-turn recall tail, preserving 100% byte-for-byte prefix stability across turns.

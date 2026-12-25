@@ -480,7 +480,11 @@ def test_kind_aware_decay_half_lives_and_preference_exemption() -> None:
     assert DEFAULT_KIND_HALF_LIVES_DAYS["procedure"] == 180.0
     assert DEFAULT_KIND_HALF_LIVES_DAYS["preference"] is None
 
-    cfg = DecayConfig.kind_aware()
+    # At the default, age costs a record at most a tenth of its score.
+    default = DecayConfig.kind_aware()
+    assert compute_decay_factor(3650.0, 0, default, kind=MemoryKind.OBSERVATION) == 0.9
+
+    cfg = DecayConfig.kind_aware(min_factor=0.3)
     obs_factor = compute_decay_factor(30.0, 0, cfg, kind=MemoryKind.OBSERVATION)
     fact_factor = compute_decay_factor(30.0, 0, cfg, kind=MemoryKind.FACT)
     pref_factor = compute_decay_factor(3650.0, 0, cfg, kind=MemoryKind.PREFERENCE)
@@ -490,7 +494,7 @@ def test_kind_aware_decay_half_lives_and_preference_exemption() -> None:
     assert compute_decay_factor(30.0, 0, cfg, kind="preference") == 1.0
 
     # Custom override changes specific kind without touching others.
-    custom = DecayConfig.kind_aware(kind_half_lives_days={"fact": 10.0})
+    custom = DecayConfig.kind_aware(kind_half_lives_days={"fact": 10.0}, min_factor=0.3)
     assert compute_decay_factor(14.0, 0, custom, kind=MemoryKind.FACT) < (
         compute_decay_factor(14.0, 0, cfg, kind=MemoryKind.OBSERVATION)
     )

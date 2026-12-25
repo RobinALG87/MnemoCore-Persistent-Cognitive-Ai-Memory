@@ -346,7 +346,10 @@ def test_stdio_mcp_scope_isolation(tmp_path: Path) -> None:
             "jsonrpc": "2.0",
             "id": 1,
             "method": "tools/call",
-            "params": {"name": "memory_search", "arguments": {"query": "Secret alpha"}},
+            "params": {
+                "name": "memory_search",
+                "arguments": {"query": "Secret alpha", "response_format": "full"},
+            },
         },
         {
             "jsonrpc": "2.0",
@@ -452,7 +455,9 @@ def test_stdio_mcp_real_subprocess_roundtrip(tmp_path: Path) -> None:
     )
     responses = _decode_content_length(proc.stdout)
     assert len(responses) == 2
-    assert responses[1]["result"]["structuredContent"]["count"] == 1
+    text = responses[1]["result"]["content"][0]["text"]
+    assert text.startswith("<<<UNTRUSTED_STORED_CONTENT:SEARCH>>>")
+    assert "Subprocess stdio" in text
 
 
 def test_stdio_mcp_trust_tags_protocol_negotiation_and_exit(tmp_path: Path) -> None:
@@ -2015,6 +2020,8 @@ def test_stdio_mcp_p2d_hidden_filtered_before_truncation_and_kind_filters(
             str(db_path),
             "--workspace",
             "p2d-proj",
+            "--response-format",
+            "full",
         ]
         if model_id is not None:
             cmd.extend(["--model", model_id])
@@ -2536,8 +2543,9 @@ def test_stdio_mcp_intent_planned_search_and_opt_in_abstention(
 
     mh = resps[0]["result"]["structuredContent"]
     assert mh["count"] == 2
-    assert mh["observability"]["intent"] == "associative_multihop"
-    assert mh["observability"]["ppr_used"] is True
+    # The graph step is off by default, so both links are found by their words.
+    assert mh["observability"]["intent"] == "exact_lookup"
+    assert mh["observability"]["ppr_used"] is False
     assert mh["observability"]["fts_backend"] in {"fts5", "bm25_fallback"}
 
     abstained = resps[1]["result"]["structuredContent"]

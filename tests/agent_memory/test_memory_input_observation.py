@@ -515,9 +515,22 @@ async def test_old_review_cannot_match_a_reappearing_id(tmp_path: Path) -> None:
         note = await memory.remember_derived(NOTE, source_memory_ids=[fact.id])
         await memory.revalidate(note.id)
         bundle = await memory.export_bundle()
+        with closing(sqlite3.connect(db)) as conn:
+            saved_row = conn.execute(
+                "SELECT * FROM memories WHERE id = ?", (note.id,)
+            ).fetchone()
         await memory.erase([note.id])
         assert _one(await _observe(memory, note.id), note.id).available is False
-        await memory.import_bundle(bundle)
+        # import_bundle() refuses to resurrect erased IDs.
+        report = await memory.import_bundle(bundle)
+        assert report.skipped_erased == 1
+        assert _one(await _observe(memory, note.id), note.id).available is False
+        # Defense-in-depth: even if the same ID reappears out-of-band in SQLite,
+        # the observation layer refuses to match a pre-erasure review.
+        with closing(sqlite3.connect(db)) as conn:
+            placeholders = ",".join("?" for _ in saved_row)
+            conn.execute(f"INSERT INTO memories VALUES ({placeholders})", saved_row)
+            conn.commit()
         observation = _one(await _observe(memory, note.id), note.id)
     assert observation.available is True
     assert observation.review_recorded is False

@@ -9,7 +9,7 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -51,6 +51,7 @@ from .later import (
 from .multi_query import fuse_ranked_lists, normalize_reformulations
 from .planner import (
     RetrievalPlan,
+    dates_rule_out_period,
     filter_records_by_temporal_plan,
     plan_retrieval,
 )
@@ -62,6 +63,7 @@ from .plans import (
     validate_plan,
 )
 from .projection_store import ScopedProjectionStore
+from .query_parser import ParsedTemporalQuery
 from .retrieval import (
     AbstentionConfig,
     AbstentionDecision,
@@ -73,8 +75,10 @@ from .retrieval import (
     evaluate_abstention,
     informative_query_coverage,
     lexical_similarity,
+    record_decay_factor,
 )
 from .semantic import ScopedEmbeddingCache, SemanticEmbedder
+from .snippets import _fold
 from .vector_cache import ScopedHDVCache
 
 
@@ -92,7 +96,11 @@ class PlanApplyReceipt:
 
 @dataclass(frozen=True, slots=True)
 class PlannedRetrievalResponse:
-    """Full response returned by ``recall_with_plan`` including intent & PPR traces."""
+    """Full response returned by ``recall_with_plan`` including intent & PPR traces.
+
+    With ``time_window_dropped`` nothing matched well enough in the period that
+    ``plan`` holds, and the results come from a search of all dates.
+    """
 
     results: tuple[HybridRecallResult, ...]
     plan: RetrievalPlan
@@ -101,6 +109,7 @@ class PlannedRetrievalResponse:
     fts_backend: str
     candidate_count: int
     ppr_hits: tuple[AssociativeHit, ...] = ()
+    time_window_dropped: bool = False
 
 
 DEFAULT_CANDIDATE_BUDGET = 5_000
@@ -302,6 +311,26 @@ def _has_temporal_filter(plan: RetrievalPlan) -> bool:
     )
 
 
+def _words_beside_period(plan: RetrievalPlan) -> str:
+    """Return the query of *plan* without its period, "" if it names nothing else."""
+    words = plan.temporal.cleaned_query
+    if _has_temporal_filter(plan) and words == plan.original_query.strip():
+        return ""  # The parser leaves a query as it is rather than empty.
+    return words
+
+
+def _shares_a_word(words: str, memory: MemoryRecord, index: ScopedFTSIndex) -> bool:
+    """Return whether *memory* holds an informative word of *words*."""
+    nordic = is_nordic(index.language)
+    evidence = coverage_evidence(memory)
+    if not nordic:  # Such an index finds José for "Jose".
+        words, evidence = (_fold(text, nordic=False) for text in (words, evidence))
+    matched, _, _ = informative_query_coverage(
+        words, evidence, stopwords=index.stopwords, stem_nordic=nordic
+    )
+    return matched > 0
+
+
 def _blend_ppr_with_lateral_inhibition(
     *,
     stage1_results: Sequence[HybridRecallResult],
@@ -311,12 +340,15 @@ def _blend_ppr_with_lateral_inhibition(
     vector_cache: ScopedHDVCache,
     ppr_weight: float,
     limit: int,
+    decay: DecayConfig | None = None,
+    reference_time: datetime | None = None,
 ) -> tuple[HybridRecallResult, ...]:
     """Blend stage-1 hybrid scores with PPR activation + lateral inhibition.
 
     Applies SYNAPSE-inspired lateral inhibition to non-seed multi-hop nodes
     originating from the same seed branch so one dense hub does not crowd out
-    complementary evidence chains.
+    complementary evidence chains. A record found only through the graph gets the
+    *decay* that the stage-1 scores already carry.
     """
     if not ppr_hits or ppr_weight <= 0.0:
         return tuple(stage1_results[:limit])
@@ -361,6 +393,10 @@ def _blend_ppr_with_lateral_inhibition(
         rec_hdv = vector_cache.get_or_encode(memory, encode=BinaryHDV.encode)
         hdv = BinaryHDV.similarity_from_vectors(query_hdv, rec_hdv)
         base_score = 0.5 * lex + 0.5 * hdv
+        if decay is not None:
+            base_score *= record_decay_factor(
+                memory, decay, reference_time or utc_now()
+            )
         blended = (1.0 - ppr_weight) * base_score + ppr_weight * ppr_val
         merged[mid] = HybridRecallResult(
             memory=memory,
@@ -399,6 +435,7 @@ def _execute_planned_retrieval(
     retriever: HybridRetriever,
     decay: DecayConfig | None,
     enable_planning: bool,
+    dropped_period: ParsedTemporalQuery | None,
     enable_ppr: bool,
     ppr_weight: float,
     graph_index: ScopedGraphIndex,
@@ -412,9 +449,16 @@ def _execute_planned_retrieval(
         query,
         reference_time=reference_time,
         enable_ppr=enable_ppr,
-        enable_temporal=enable_planning,
+        enable_temporal=enable_planning and dropped_period is None,
         enable_decay=decay is not None and decay.enabled,
     )
+    if dropped_period is not None:
+        now = reference_time or utc_now()
+        hidden_set |= {
+            record.id
+            for record in (*active_records, *overflow_records)
+            if dates_rule_out_period(record, dropped_period, now=now)
+        }
 
     temporal_active = enable_planning and _has_temporal_filter(plan)
     if temporal_active:
@@ -571,6 +615,8 @@ def _execute_planned_retrieval(
                     vector_cache=vector_cache,
                     ppr_weight=ppr_weight,
                     limit=limit,
+                    decay=active_decay,
+                    reference_time=reference_time,
                 )
 
     final_results = tuple(final_results[:limit])
@@ -713,7 +759,7 @@ class HybridMemoryRuntime:
         abstention: AbstentionConfig | None = None,
         decay: DecayConfig | None = None,
         enable_planning: bool = True,
-        enable_ppr: bool = True,
+        enable_ppr: bool = False,
         ppr_weight: float = 0.25,
         prefilter_threshold: int = DEFAULT_RUNTIME_PREFILTER_THRESHOLD,
         embedder: SemanticEmbedder | None = None,
@@ -806,7 +852,7 @@ class HybridMemoryRuntime:
         abstention: AbstentionConfig | None = None,
         decay: DecayConfig | None = None,
         enable_planning: bool = True,
-        enable_ppr: bool = True,
+        enable_ppr: bool = False,
         ppr_weight: float = 0.25,
         prefilter_threshold: int = DEFAULT_RUNTIME_PREFILTER_THRESHOLD,
         embedder: SemanticEmbedder | None = None,
@@ -1003,8 +1049,95 @@ class HybridMemoryRuntime:
         utility_scores: Mapping[str, float] | None = None,
         utility_weight: float = 0.0,
         abstention: AbstentionConfig | None = None,
+        drop_empty_time_window: bool = False,
     ) -> PlannedRetrievalResponse:
-        """Retrieve scoped records with intent-aware planning, FTS5/HDV, and PPR."""
+        """Retrieve scoped records with intent-aware planning, FTS5/HDV, and PPR.
+
+        A period in *query* ("last week", "in March 2026") limits the search to it.
+        With *drop_empty_time_window* a search that finds nothing there is repeated
+        for all dates, and ``time_window_dropped`` says so; pass that on to whoever
+        reads the results. The repeated search leaves out the words of the period and
+        the records whose own dates say that they did not hold in it.
+        """
+        response = await self._recall_planned(
+            scope,
+            query,
+            limit=limit,
+            hidden_memory_ids=hidden_memory_ids,
+            kind=kind,
+            reference_time=reference_time,
+            utility_scores=utility_scores,
+            utility_weight=utility_weight,
+            abstention=abstention,
+        )
+        if not drop_empty_time_window or response.results:
+            return response
+        observed = self._last_retrieval_observability
+        anywhere = await self._recall_all_dates(
+            scope,
+            response.plan,
+            limit=limit,
+            hidden_memory_ids=hidden_memory_ids,
+            kind=kind,
+            reference_time=reference_time,
+            utility_scores=utility_scores,
+            utility_weight=utility_weight,
+            abstention=abstention,
+        )
+        if anywhere is None:
+            self._last_retrieval_observability = observed
+            return response
+        return anywhere
+
+    async def _recall_all_dates(
+        self, scope: MemoryScope, plan: RetrievalPlan, **options: Any
+    ) -> PlannedRetrievalResponse | None:
+        """Repeat the search of *plan* without its period; None if that finds nothing.
+
+        A question about a period alone ("what did we do today") has no words left
+        to search for, so it is not repeated.
+        """
+        words = _words_beside_period(plan)
+        index = self._fts_index
+        if not _has_temporal_filter(plan) or not index.has_search_words(words):
+            return None
+        response = await self._recall_planned(
+            scope, words, dropped_period=plan.temporal, **options
+        )
+        # Without an embedder, hits that share no word with the question are guesses.
+        if not response.results or (
+            self._retriever._embedder is None
+            and not any(
+                _shares_a_word(words, hit.memory, index) for hit in response.results
+            )
+        ):
+            return None
+        self._last_retrieval_observability = replace(
+            self._last_retrieval_observability,
+            intent=plan.intent,
+            time_window_dropped=True,
+        )
+        return replace(response, plan=plan, time_window_dropped=True)
+
+    async def _recall_planned(
+        self,
+        scope: MemoryScope,
+        query: str,
+        *,
+        limit: int,
+        hidden_memory_ids: AbstractSet[str] | None,
+        kind: MemoryKind | None,
+        reference_time: datetime | None,
+        abstention: AbstentionConfig | None,
+        utility_scores: Mapping[str, float] | None = None,
+        utility_weight: float = 0.0,
+        dropped_period: ParsedTemporalQuery | None = None,
+    ) -> PlannedRetrievalResponse:
+        """Run one planned search, inside the period that *query* names.
+
+        *dropped_period* is the period of an earlier search that this one repeats
+        for all dates.
+        """
         request = RetrievalRequest(scope=scope, query=query, limit=limit)
         self._require_exact_scope(request.scope)
         hidden_set = _normalize_hidden_ids(hidden_memory_ids)
@@ -1025,7 +1158,7 @@ class HybridMemoryRuntime:
             request.query,
             reference_time=reference_time,
             enable_ppr=self._enable_ppr,
-            enable_temporal=self._enable_planning,
+            enable_temporal=self._enable_planning and dropped_period is None,
             enable_decay=self._decay is not None and self._decay.enabled,
         )
         if (
@@ -1075,6 +1208,7 @@ class HybridMemoryRuntime:
             retriever=self._retriever,
             decay=self._decay,
             enable_planning=self._enable_planning,
+            dropped_period=dropped_period,
             enable_ppr=self._enable_ppr,
             ppr_weight=self._ppr_weight,
             graph_index=self._graph_index,
@@ -1109,6 +1243,7 @@ class HybridMemoryRuntime:
         kind: MemoryKind | None = None,
         reference_time: datetime | None = None,
         abstention: AbstentionConfig | None = None,
+        drop_empty_time_window: bool = False,
     ) -> PlannedRetrievalResponse:
         """Retrieve with agent-supplied reformulations fused by reciprocal rank fusion.
 
@@ -1121,6 +1256,9 @@ class HybridMemoryRuntime:
         The fused response abstains only when every query abstained; otherwise
         abstaining queries are left out of the fusion.  Fused scores are
         normalized RRF values (``score_kind`` ``rrf_normalized``).
+
+        With *drop_empty_time_window* the periods named in the queries are dropped
+        when no query found anything; see :meth:`recall_with_plan`.
         """
         extra = normalize_reformulations(query, queries)
         if not extra:
@@ -1132,11 +1270,11 @@ class HybridMemoryRuntime:
                 kind=kind,
                 reference_time=reference_time,
                 abstention=abstention,
+                drop_empty_time_window=drop_empty_time_window,
             )
         per_query_limit = min(max(limit * 3, limit), 100)
         responses: list[PlannedRetrievalResponse] = []
-        pool_truncated = False
-        overflow_count = 0
+        observed: list[RetrievalObservability] = []
         for text in (query, *extra):
             responses.append(
                 await self.recall_with_plan(
@@ -1149,9 +1287,23 @@ class HybridMemoryRuntime:
                     abstention=abstention,
                 )
             )
-            observed = self._last_retrieval_observability
-            pool_truncated = pool_truncated or observed.pool_truncated
-            overflow_count += observed.overflow_count
+            observed.append(self._last_retrieval_observability)
+        # The periods go only when every query came back empty: one that answers
+        # inside its period must not be mixed with hits from other dates.
+        if drop_empty_time_window and not any(r.results for r in responses):
+            for index, response in enumerate(responses):
+                anywhere = await self._recall_all_dates(
+                    scope,
+                    response.plan,
+                    limit=per_query_limit,
+                    hidden_memory_ids=hidden_memory_ids,
+                    kind=kind,
+                    reference_time=reference_time,
+                    abstention=abstention,
+                )
+                if anywhere is not None:
+                    responses[index] = anywhere
+                    observed[index] = self._last_retrieval_observability
         primary = responses[0]
         answering = [r for r in responses if not r.abstained]
         candidate_count = sum(r.candidate_count for r in responses)
@@ -1175,6 +1327,7 @@ class HybridMemoryRuntime:
                 fts_backend=primary.fts_backend,
                 candidate_count=candidate_count,
                 ppr_hits=primary.ppr_hits,
+                time_window_dropped=any(r.time_window_dropped for r in responses),
             )
         self._last_retrieval_observability = RetrievalObservability(
             candidate_count=candidate_count,
@@ -1184,8 +1337,9 @@ class HybridMemoryRuntime:
             intent=primary.plan.intent,
             ppr_used=any(bool(r.ppr_hits) for r in responses),
             fts_backend=primary.fts_backend,
-            pool_truncated=pool_truncated,
-            overflow_count=overflow_count,
+            pool_truncated=any(o.pool_truncated for o in observed),
+            overflow_count=sum(o.overflow_count for o in observed),
+            time_window_dropped=fused_response.time_window_dropped,
         )
         return fused_response
 
@@ -1205,17 +1359,20 @@ class HybridMemoryRuntime:
         Pass the arguments that produced *response*. The hints come newest first
         and are never part of the response. Finding none proves nothing. An
         abstained response gets none, and neither does a search where the planner
-        finds a date in any query.
+        finds a date in any query, unless the response comes from all dates.
         """
         self._require_exact_scope(scope)
         validate_later_limit(limit)
         hidden = _normalize_hidden_ids(hidden_memory_ids)
         kind_filter = _validate_optional_kind(kind)
         extra = normalize_reformulations(query, queries)
-        temporal = self._enable_planning and any(
-            _has_temporal_filter(plan)
-            for plan in (response.plan, *(plan_retrieval(text) for text in extra))
-        )
+        plans = (response.plan, *(plan_retrieval(text) for text in extra))
+        texts: tuple[str, ...] = (query, *extra)
+        if response.time_window_dropped:
+            texts = tuple(filter(None, map(_words_beside_period, plans)))
+            temporal = False
+        else:
+            temporal = self._enable_planning and any(map(_has_temporal_filter, plans))
         if not limit or response.abstained or not response.results or temporal:
             return ()
         await self._refresh_cache_if_needed()
@@ -1230,7 +1387,7 @@ class HybridMemoryRuntime:
 
         return find_later_related(
             self._fts_index,
-            (query, *extra),
+            texts,
             [hit.memory for hit in response.results],
             self._cached_active_records,
             limit=limit,
@@ -1360,7 +1517,7 @@ class SyncHybridMemoryRuntime:
         abstention: AbstentionConfig | None = None,
         decay: DecayConfig | None = None,
         enable_planning: bool = True,
-        enable_ppr: bool = True,
+        enable_ppr: bool = False,
         ppr_weight: float = 0.25,
         prefilter_threshold: int = DEFAULT_RUNTIME_PREFILTER_THRESHOLD,
         embedder: SemanticEmbedder | None = None,
@@ -1404,7 +1561,7 @@ class SyncHybridMemoryRuntime:
         abstention: AbstentionConfig | None = None,
         decay: DecayConfig | None = None,
         enable_planning: bool = True,
-        enable_ppr: bool = True,
+        enable_ppr: bool = False,
         ppr_weight: float = 0.25,
         prefilter_threshold: int = DEFAULT_RUNTIME_PREFILTER_THRESHOLD,
         embedder: SemanticEmbedder | None = None,
@@ -1487,8 +1644,9 @@ class SyncHybridMemoryRuntime:
         utility_scores: Mapping[str, float] | None = None,
         utility_weight: float = 0.0,
         abstention: AbstentionConfig | None = None,
+        drop_empty_time_window: bool = False,
     ) -> PlannedRetrievalResponse:
-        """Retrieve scoped records with intent-aware planning, FTS5/HDV, and PPR."""
+        """Sync facade for :meth:`HybridMemoryRuntime.recall_with_plan`."""
         return self._memory._run(
             lambda: self._runtime.recall_with_plan(
                 scope,
@@ -1500,6 +1658,7 @@ class SyncHybridMemoryRuntime:
                 utility_scores=utility_scores,
                 utility_weight=utility_weight,
                 abstention=abstention,
+                drop_empty_time_window=drop_empty_time_window,
             )
         )
 
@@ -1514,6 +1673,7 @@ class SyncHybridMemoryRuntime:
         kind: MemoryKind | None = None,
         reference_time: datetime | None = None,
         abstention: AbstentionConfig | None = None,
+        drop_empty_time_window: bool = False,
     ) -> PlannedRetrievalResponse:
         """Sync facade for :meth:`HybridMemoryRuntime.recall_multi_query`."""
         return self._memory._run(
@@ -1526,6 +1686,7 @@ class SyncHybridMemoryRuntime:
                 kind=kind,
                 reference_time=reference_time,
                 abstention=abstention,
+                drop_empty_time_window=drop_empty_time_window,
             )
         )
 

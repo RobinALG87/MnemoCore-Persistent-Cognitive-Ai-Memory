@@ -401,6 +401,11 @@ def gen_constants() -> str:
             "`DecayConfig`",
         ],
         [
+            "Kind-aware decay floor, which MCP, the CLI and REST use",
+            f"`min_factor={_num(DecayConfig.kind_aware().floor)}`",
+            "`DecayConfig.kind_aware()`",
+        ],
+        [
             "Kind-aware decay half-lives in days (`DecayConfig.kind_aware()`)",
             half_lives,
             "`DEFAULT_KIND_HALF_LIVES_DAYS`",
