@@ -270,9 +270,12 @@ async def recall(request: Request, body: V3RecallRequest):
     await _authorize(request, scope)
     factory, runtime = await _open(request, scope)
     try:
-        results = await runtime.recall(scope, body.query, limit=body.limit)
+        response = await runtime.recall_with_plan(
+            scope, body.query, limit=body.limit, drop_empty_time_window=True
+        )
         return {
             "scope_key": scope.scope_key,
+            **({"time_window_dropped": True} if response.time_window_dropped else {}),
             "results": [
                 {
                     "memory": serialize_record(result.memory),
@@ -280,7 +283,7 @@ async def recall(request: Request, body: V3RecallRequest):
                     "scoring_version": result.scoring_version,
                     "score_components": dict(result.score_components),
                 }
-                for result in results
+                for result in response.results
             ],
         }
     finally:

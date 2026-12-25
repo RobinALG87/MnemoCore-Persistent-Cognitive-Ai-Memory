@@ -191,7 +191,9 @@ def test_the_trust_tag_stays_on_the_response_and_text_matches_format(
             await server.close()
 
     compact_res, full_res = asyncio.run(run())
-    compact_payload = compact_res["structuredContent"]
+    # A client that finds structuredContent shows it instead of the framed text.
+    assert "structuredContent" not in compact_res
+    [compact_payload] = _search(db, {"query": "port"})
     assert compact_payload["trust"] == _surface.UNTRUSTED_CONTENT_TRUST_TAG
     assert compact_payload["count"] == 1
     compact_text = compact_res["content"][0]["text"]
@@ -355,12 +357,17 @@ def test_the_shared_budget_only_touches_responses_that_exceed_it(
                 f"{filler}Atlas worker {n} uses port {50_000 + n}. {filler}"
             )
     query = {"query": "Atlas port"}
-    default, whole, tight = _search(
+    default, tight = _search(
         db,
         query,
-        {**query, "max_total_chars": 0},
         {**query, "max_total_chars": 2_000},
         response_format="full",
+    )
+    [whole] = _search(
+        db,
+        {**query, "max_total_chars": 0},
+        response_format="full",
+        max_total_chars=0,
     )
     assert sum(len(h["content"]) for h in whole["results"]) > 150_000
     assert not any("content_truncated" in hit for hit in whole["results"])
@@ -674,8 +681,8 @@ def test_render_search_text_preserves_every_safety_warning_and_unknown_key(
 
     res = asyncio.run(run())
     text = res["content"][0]["text"]
-    structured = res["structuredContent"]
-    assert text == render_search_text(structured)
+    [payload] = _search(db, {"query": "Atlas port", "limit": 50, "max_total_chars": 0})
+    assert text == render_search_text(payload)
     for required_flag in (
         "source_revised_since_derivation=true",
         "stale_source_ids=[",
@@ -742,7 +749,7 @@ def test_render_search_text_blocks_frame_escape_and_header_spoofing(
     assert len(unindented) == 1
     assert unindented[0].startswith("[1] m-real ")
 
-    # Verify structuredContent remains exact JSON over MCP even with adversarial content.
+    # The same content over MCP: exact in the payload, framed in what is sent.
     db = tmp_path / "spoof.db"
     with SyncAgentMemory.open(db, scope=SCOPE) as memory:
         memory.remember(malicious_content, kind=MemoryKind.FACT)
@@ -767,7 +774,9 @@ def test_render_search_text_blocks_frame_escape_and_header_spoofing(
             await server.close()
 
     res = asyncio.run(run())
-    assert res["structuredContent"]["results"][0]["content"] == malicious_content
+    [payload] = _search(db, {"query": "Legit line"})
+    assert payload["results"][0]["content"] == malicious_content
+    assert "structuredContent" not in res
     mcp_text = res["content"][0]["text"]
     assert mcp_text.count("<<<END_UNTRUSTED_STORED_CONTENT>>>") == 1
     assert all(line.startswith("  ") for line in mcp_text.splitlines()[3:-1])
@@ -1278,3 +1287,142 @@ def test_render_search_text_handles_nan_and_infinity_safely() -> None:
         "neg": "-Infinity",
         "nested": [1.0, "NaN", {"v": "-Infinity"}],
     }
+
+
+def test_max_total_chars_caller_ceiling_clamps_bounded_server_only(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "ceiling.db"
+    filler = "calibration log filler line. " * 220
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        for i in range(4):
+            memory.remember(f"Atlas worker {i} uses port {51_000 + i}. {filler}")
+    query = {"query": "Atlas worker port", "limit": 10}
+
+    # Default server (6,000): 12,000 allowed silently; 50,000 and 0 clamped to 12,000.
+    default_ans, at_cap, over_cap, zero_cap = _search(
+        db,
+        query,
+        {**query, "max_total_chars": 12_000},
+        {**query, "max_total_chars": 50_000},
+        {**query, "max_total_chars": 0},
+    )
+    assert "max_total_chars_clamped" not in default_ans
+    assert "requested_max_total_chars" not in default_ans
+    assert "max_total_chars_clamped" not in at_cap
+    assert over_cap["max_total_chars_clamped"] is True
+    assert over_cap["requested_max_total_chars"] == 50_000
+    assert sum(len(h["content"]) for h in over_cap["results"]) <= 12_000
+    assert zero_cap["max_total_chars_clamped"] is True
+    assert zero_cap["requested_max_total_chars"] == 0
+    assert sum(len(h["content"]) for h in zero_cap["results"]) <= 12_000
+
+    rendered = render_search_text(over_cap)
+    assert "max_total_chars_clamped=true requested_max_total_chars=50000" in rendered
+
+    # Operator --max-total-chars 0 stays unlimited and silent.
+    [op_unlimited] = _search(db, {**query, "max_total_chars": 0}, max_total_chars=0)
+    assert "max_total_chars_clamped" not in op_unlimited
+    assert sum(len(h["content"]) for h in op_unlimited["results"]) > 20_000
+
+    # Operator --max-total-chars 30,000 stays authoritative and silent.
+    [op_high] = _search(
+        db, {**query, "max_total_chars": 30_000}, max_total_chars=30_000
+    )
+    assert "max_total_chars_clamped" not in op_high
+    assert sum(len(h["content"]) for h in op_high["results"]) > 12_000
+
+
+def test_mcp_memory_remember_supports_source_ids_end_to_end(tmp_path: Path) -> None:
+    db = tmp_path / "derived_mcp.db"
+
+    async def run() -> dict[str, Any]:
+        server = await V3StdioMCPServer.open(
+            db, scope=SCOPE, allow_write=True, admission_mode="strict"
+        )
+        try:
+            src = await server.call_tool(
+                "memory_remember",
+                {"content": "Atlas gateway listens on port 8080.", "kind": "fact"},
+            )
+            derived = await server.call_tool(
+                "memory_remember",
+                {
+                    "content": "Atlas runbook says to open port 8080.",
+                    "kind": "procedure",
+                    "source_ids": [src["id"]],
+                },
+            )
+            assert derived["metadata"]["provenance"]["derived_from"] == [src["id"]]
+            assert (
+                derived["metadata"]["provenance"]["source_trust"]
+                == "external_untrusted"
+            )
+
+            # Reject combining source_ids with valid_from/valid_to.
+            with pytest.raises(ValueError, match="valid_from"):
+                await server.call_tool(
+                    "memory_remember",
+                    {
+                        "content": "Invalid temporal derived note about Atlas.",
+                        "source_ids": [src["id"]],
+                        "valid_from": "2026-01-01T00:00:00Z",
+                    },
+                )
+            # Reject empty source_ids.
+            with pytest.raises(ValueError):
+                await server.call_tool(
+                    "memory_remember",
+                    {"content": "No sources note.", "source_ids": []},
+                )
+            # Strict admission still rejects secrets and duplicates on derived writes.
+            with pytest.raises(ValueError, match="Admission rejected"):
+                await server.call_tool(
+                    "memory_remember",
+                    {
+                        "content": "Atlas runbook says to open port 8080.",
+                        "kind": "procedure",
+                        "source_ids": [src["id"]],
+                    },
+                )
+
+            await server.call_tool(
+                "memory_supersede",
+                {
+                    "memory_id": src["id"],
+                    "content": "Atlas gateway listens on port 9090.",
+                },
+            )
+            found = await server.call_tool(
+                "memory_search",
+                {"query": "Atlas runbook port", "response_format": "compact"},
+            )
+            hit = next(h for h in found["results"] if h["id"] == derived["id"])
+            assert hit["source_revised_since_derivation"] is True
+            assert src["id"] in hit["stale_source_ids"]
+            return hit
+        finally:
+            await server.close()
+
+    asyncio.run(run())
+
+    # Foreign-scope source_id is rejected cleanly.
+    other = MemoryScope(tenant_id="local", user_id="other", agent_id="default")
+    with SyncAgentMemory.open(db, scope=other) as foreign_mem:
+        foreign_id = foreign_mem.remember("Foreign Atlas secret fact.").id
+
+    async def run_foreign() -> None:
+        server = await V3StdioMCPServer.open(db, scope=SCOPE, allow_write=True)
+        try:
+            with pytest.raises(Exception, match="not found"):
+                await server.call_tool(
+                    "memory_remember",
+                    {
+                        "content": "Attempted cross-scope derivation.",
+                        "source_ids": [foreign_id],
+                    },
+                )
+        finally:
+            await server.close()
+
+    asyncio.run(run_foreign())

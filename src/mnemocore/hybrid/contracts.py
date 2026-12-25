@@ -25,7 +25,9 @@ class RetrievalObservability:
     ``candidate_count`` counts the warm pool, which holds at most the runtime's
     candidate budget. ``pool_truncated`` is ``True`` when the scope holds more
     records than that pool; ``overflow_count`` is how many of the older records
-    a scope-wide lexical search added to this query.
+    a scope-wide lexical search added to this query. ``time_window_dropped`` is
+    ``True`` when nothing matched well enough in the period the query names and
+    the results come from a search of all dates.
     """
 
     candidate_count: int
@@ -37,6 +39,7 @@ class RetrievalObservability:
     fts_backend: str | None = None
     pool_truncated: bool = False
     overflow_count: int = 0
+    time_window_dropped: bool = False
 
     def __post_init__(self) -> None:
         if (

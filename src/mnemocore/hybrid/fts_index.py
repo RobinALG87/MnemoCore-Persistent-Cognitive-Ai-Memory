@@ -804,6 +804,11 @@ class ScopedFTSIndex:
                 conn.rollback()
                 self._doc_count = before
 
+    def has_search_words(self, text: str) -> bool:
+        """Return whether *text* holds a word that a search looks for."""
+        tokens = _tokens(text, nordic=is_nordic(self.language))
+        return any(token not in self.stopwords for token in tokens)
+
     def search(
         self,
         scope: MemoryScope,

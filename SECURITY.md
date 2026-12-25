@@ -187,8 +187,9 @@ headers, `[L1->2]` cross-references, or close the frame early. Spoofed frames
 are recognised even with fullwidth characters, similar angle brackets,
 combining marks, invisible characters, line breaks, and when the frame is
 truncated. Ordinary text like `cat <<EOF`, `a << 2` and `«…»` is left alone.
-The plain-text answer is not loss-free, but `structuredContent` and
-`response_format="full"` remain exact JSON objects.
+The plain-text answer is not loss-free, and it is the whole answer: a compact
+response has no `structuredContent`, since some clients would show the model
+that instead. `response_format="full"` returns exact JSON.
 
 ## Read-only `is_ready()` check (v8.0.0)
 

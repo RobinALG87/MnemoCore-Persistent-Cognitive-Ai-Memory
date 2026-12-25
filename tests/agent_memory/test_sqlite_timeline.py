@@ -441,9 +441,7 @@ async def test_supersede_rejects_non_active_fact_or_invalid_effective_time_witho
     path = tmp_path / f"{case}.db"
     store = await SQLiteMemoryStore.open(path)
     if case == "type":
-        source = await store.remember(
-            scope, "an observation", kind=MemoryKind.OBSERVATION
-        )
+        source = await store.remember(scope, "an episode", kind=MemoryKind.EPISODE)
         effective_at = EFFECTIVE_AT
     else:
         source = await _remember_fact(store, scope)

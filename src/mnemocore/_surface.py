@@ -50,6 +50,8 @@ if TYPE_CHECKING:
     from mnemocore.hybrid import HybridMemoryRuntime, HybridRecallResult
 
 UNTRUSTED_CONTENT_TRUST_TAG = "untrusted-stored-content"
+#: What a search says when it had to leave the period that the question names.
+TIME_WINDOW_DROPPED = "no good match in that period, so all dates were searched"
 DEFAULT_PAGE_SIZE = 1000
 MAX_REPORTED_VERIFY_IDS = 100
 

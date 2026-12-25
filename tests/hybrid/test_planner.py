@@ -168,6 +168,7 @@ async def test_runtime_recall_with_plan_recovers_historical_superseded_and_multi
             memory,
             scope=scope,
             decay=DecayConfig.kind_aware(),
+            enable_ppr=True,
         )
 
         # Historical query recovers superseded March 2026 fact!

@@ -334,7 +334,7 @@ async def test_recall_surfaces_hdv_rerank_failure_in_score_components(
 
 
 @pytest.mark.asyncio
-async def test_forget_on_superseded_memory_raises_memory_conflict_error(tmp_path):
+async def test_forget_on_superseded_memory_succeeds_and_rebuilds_cleanly(tmp_path):
     db_path = tmp_path / "forget-superseded.db"
     scope = MemoryScope(user_id="alice", agent_id="ops-bot")
 
@@ -344,18 +344,24 @@ async def test_forget_on_superseded_memory_raises_memory_conflict_error(tmp_path
             kind=MemoryKind.FACT,
             valid_from="2026-07-01T00:00:00Z",
         )
-        await memory.supersede(
+        replacement = await memory.supersede(
             source.id,
             "Launch date is July 27",
             effective_at="2026-07-10T00:00:00Z",
             reason="schedule update",
         )
 
-        with pytest.raises(MemoryConflictError, match="superseded"):
-            await memory.forget(source.id, reason="cannot forget superseded")
-
-        still_superseded = await memory.get(source.id, include_forgotten=True)
-        assert still_superseded.status is MemoryStatus.SUPERSEDED
+        forgotten = await memory.forget(source.id, reason="redact superseded value")
+        assert forgotten.status is MemoryStatus.FORGOTTEN
+        still_forgotten = await memory.get(source.id, include_forgotten=True)
+        assert still_forgotten.status is MemoryStatus.FORGOTTEN
+        assert (await memory.get(replacement.id)).status is MemoryStatus.ACTIVE
+        assert (await memory.verify_chain()).valid is True
+        assert (await memory.verify_commitments()).valid is True
+        assert await memory.rebuild() == 2
+        assert (
+            await memory.get(source.id, include_forgotten=True)
+        ).status is MemoryStatus.FORGOTTEN
 
 
 @pytest.mark.asyncio

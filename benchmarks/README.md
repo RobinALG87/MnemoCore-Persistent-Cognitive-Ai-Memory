@@ -152,7 +152,7 @@ The prices above are placeholders: pass the current per-million-token prices of 
 | Mode | What it does |
 | --- | --- |
 | `lexical` | `SyncAgentMemory.recall` (SQLite lexical retrieval). |
-| `hybrid_fts5` | `SyncHybridMemoryRuntime.recall_with_plan` (FTS5 + HDV fusion + PPR). Refused if this SQLite build has no FTS5. |
+| `hybrid_fts5` | `SyncHybridMemoryRuntime.recall_with_plan` (FTS5 + HDV fusion). Refused if this SQLite build has no FTS5. |
 | `hybrid_fts5_semantic` | Same plus a `SemanticEmbedder` (`fastembed`, `--embedder-model`, `--semantic-weight`). Exits with an install hint if `mnemocore[semantic]` is missing. |
 | `hybrid_fts5_extract` | Write-time fact extraction: each session is summarized by the LLM into atomic facts stored with `remember_derived` (provenance back to the raw turns). Retrieval then uses the extracted facts only, like Mem0. The raw turns stay in the database as provenance sources. |
 
@@ -192,6 +192,7 @@ PYTHONPATH=src python benchmarks/longmemeval_retrieval.py \
 ```
 
 - `--mode lexical` measures `SyncAgentMemory.recall`. `--enable-planning` reads time phrases relative to the question date.
+- `--as-shipped` uses the settings of the MCP server and the CLI, and gives every record the date of its session. Without it, ranking by age is off and all records are new. It keeps databases of its own in `--db-dir`.
 - Response times are only reported with `--workers 1`, because parallel processes disturb each other.
 - Use `--db-dir` when you compare versions. Exact ties in `--mode lexical` are ordered by random memory id, and versions up to `v7.4.0` with `--enable-planning` can move by about 0.2 points when the databases are written again.
 - The p-values are sign tests on the questions that changed. They are not corrected for the number of metrics.

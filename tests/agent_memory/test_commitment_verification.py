@@ -148,12 +148,22 @@ def test_erase_then_reimport_is_valid_and_unanchored(tmp_path: Path) -> None:
         assert memory.verify_commitments().valid is True
         bundle = memory.export_bundle()
         memory.erase([first.id])
-        memory.import_bundle(bundle)
+        # import_bundle() refuses to resurrect erased tombstones.
+        report = memory.import_bundle(bundle)
+        assert report.skipped_erased == 1
+        assert report.imported == 0
         result = memory.verify_commitments()
     assert result.valid is True
     assert result.mismatched_ids == ()
-    assert first.id in result.unanchored_ids
     assert second.id not in result.unanchored_ids
+    # Defense-in-depth: even if an erased ID is re-inserted directly, the
+    # pre-erasure journal anchor is discarded.
+    with closing(sqlite3.connect(db)) as conn:
+        from mnemocore.agent_memory.hashchain import _commitment_anchors
+
+        anchors = _commitment_anchors(conn, SCOPE.scope_key)
+        assert first.id not in anchors
+        assert second.id in anchors
 
 
 def test_lifecycle_entries_do_not_anchor_bundle_imported_memory(
@@ -366,12 +376,16 @@ def test_revalidation_does_not_survive_erase_and_reimport(tmp_path: Path) -> Non
         memory.revalidate(note_id)
         assert memory.source_revisions([note_id])[note_id].revalidated is True
         memory.erase([fact_id], cascade=True)
-        memory.import_bundle(bundle)
+        # import_bundle() refuses to resurrect erased IDs.
+        report = memory.import_bundle(bundle)
+        assert report.skipped_erased == 2
         verdicts = memory.source_revisions([note_id])
         result = memory.verify_commitments()
-    # The same id is back, with a fresh commitment and no live revalidation.
-    assert set(verdicts) == {note_id}
-    assert verdicts[note_id].revalidated is False
-    assert verdicts[note_id].source_revised_since_derivation is True
+    assert verdicts == {}
     assert result.valid is True
     assert result.revalidation_checked_count == 0
+    # Defense-in-depth: pre-erasure revalidation anchors are discarded in journal.
+    with closing(sqlite3.connect(db)) as conn:
+        from mnemocore.agent_memory.hashchain import _revalidation_anchors
+
+        assert note_id not in _revalidation_anchors(conn, SCOPE.scope_key)

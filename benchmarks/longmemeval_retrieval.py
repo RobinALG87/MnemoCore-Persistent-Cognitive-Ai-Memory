@@ -28,6 +28,10 @@ search can differ::
         --db-dir DBS --out old
     PYTHONPATH=src python benchmarks/longmemeval_retrieval.py --data PATH \\
         --db-dir DBS --out new --compare old/longmemeval-retrieval-hybrid_fts5-session.json
+
+``--as-shipped`` searches with the settings of the MCP server and the CLI, in
+databases whose records are as old as their sessions. The other runs leave out
+ranking by age, and write every record today, so they cannot show what it does.
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import hashlib
+import inspect
 import json
 import math
 import multiprocessing
@@ -47,8 +52,10 @@ import time
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
@@ -78,8 +85,16 @@ from benchmarks._public_eval import (  # noqa: E402
     write_report,
 )
 from benchmarks.longmemeval_eval import fixture, load_longmemeval  # noqa: E402
-from mnemocore.agent_memory import MemoryKind, MemoryWrite  # noqa: E402
-from mnemocore.hybrid import fts5_available  # noqa: E402
+from mnemocore.agent_memory import (  # noqa: E402
+    MemoryKind,
+    MemoryWrite,
+    sqlite_writes,
+)
+from mnemocore.hybrid import (  # noqa: E402
+    DecayConfig,
+    SyncHybridMemoryRuntime,
+    fts5_available,
+)
 
 _PACKAGE = str(Path(mnemocore.__file__).resolve().parent)
 # Worker processes start from a copy of sys.path. The harness import may have put
@@ -120,6 +135,7 @@ class Setup:
     db_dir: str | None
     timed: bool
     package: str
+    as_shipped: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -146,8 +162,9 @@ def score_question(
 
 
 def _open(setup: Setup, instance: Instance, path: Path, mode: str) -> EvalMemory:
-    return EvalMemory(
-        mode=mode,
+    shipped = setup.as_shipped and mode != "lexical"
+    memory = EvalMemory(
+        mode="lexical" if shipped else mode,
         instance_id=instance.instance_id,
         db_path=path,
         planning=setup.planning,
@@ -155,6 +172,21 @@ def _open(setup: Setup, instance: Instance, path: Path, mode: str) -> EvalMemory
         embedder=None,
         semantic_weight=0.0,
     )
+    if shipped:
+        # As V3StdioMCPServer.open() and the CLI do; everything else is a default.
+        memory.runtime = SyncHybridMemoryRuntime(
+            memory.memory,
+            scope=memory.scope,
+            candidate_budget=setup.candidate_budget,
+            decay=DecayConfig.kind_aware(),
+        )
+        search = memory.runtime.recall_with_plan
+        # Versions up to 8.0.0 have no such option.
+        if "drop_empty_time_window" in inspect.signature(search).parameters:
+            memory.runtime.recall_with_plan = partial(  # type: ignore[method-assign]
+                search, drop_empty_time_window=True
+            )
+    return memory
 
 
 def _remove(path: Path) -> None:
@@ -166,8 +198,10 @@ def _store(setup: Setup, instance: Instance, path: Path) -> None:
     """Write the haystack to *path*; a database is only ever there when complete."""
     part = path.with_suffix(".part")
     _remove(part)
-    writes = []
+    writes: list[MemoryWrite] = []
+    session_starts = []
     for session_index, session in enumerate(instance.sessions):
+        session_starts.append((len(writes), session.started_at))
         for index, chunk in enumerate(make_chunks(session, setup.granularity)):
             stamp = iso_utc(session.started_at + timedelta(seconds=index))
             writes.append(
@@ -186,8 +220,15 @@ def _store(setup: Setup, instance: Instance, path: Path) -> None:
             )
     memory = _open(setup, instance, part, "lexical")
     try:
-        for start in range(0, len(writes), _BATCH):
-            memory.memory.remember_many(writes[start : start + _BATCH])
+        if setup.as_shipped:
+            ends = [start for start, _ in session_starts[1:]] + [len(writes)]
+            for (start, moment), end in zip(session_starts, ends, strict=True):
+                with patch.object(sqlite_writes, "utc_now", return_value=moment):
+                    for at in range(start, end, _BATCH):
+                        memory.memory.remember_many(writes[at : min(at + _BATCH, end)])
+        else:
+            for start in range(0, len(writes), _BATCH):
+                memory.memory.remember_many(writes[start : start + _BATCH])
     finally:
         memory.close()
     os.replace(part, path)
@@ -285,10 +326,14 @@ def require_comparable(
     granularity: str,
     dataset: Mapping[str, Any],
     question_ids: Sequence[str],
+    *,
+    as_shipped: bool,
 ) -> None:
     """Refuse a report that measured other questions or other databases."""
     if old["config"]["granularity"] != granularity:
         raise UsageError("the compared run used another granularity")
+    if old["config"].get("as_shipped", False) != as_shipped:
+        raise UsageError("only one of the two runs used --as-shipped")
     if old["dataset"]["sha256"] != dataset["sha256"]:
         raise UsageError("the compared run used another dataset file")
     if [record["question_id"] for record in old["records"]] != list(question_ids):
@@ -326,6 +371,8 @@ def _row(label: str, n: int, means: Mapping[str, float]) -> str:
 def render_markdown(report: Mapping[str, Any]) -> str:
     config, summary = report["config"], report["summary"]
     planning = "on" if config["planning_enabled"] else "off"
+    if config["as_shipped"]:
+        planning += ", as shipped"
     lines = [
         f"## LongMemEval, retrieval only ({config['mode']}, {config['granularity']}, "
         f"planning {planning}, MnemoCore {report['environment']['mnemocore_version']})",
@@ -383,6 +430,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="read time phrases in the question, relative to the question date",
     )
+    parser.add_argument(
+        "--as-shipped",
+        action="store_true",
+        help="search as the MCP server and the CLI do, with records of their real "
+        "age; includes --enable-planning",
+    )
     parser.add_argument("--candidate-budget", type=int, default=10_000)
     parser.add_argument("--types", nargs="+", help="only these question types")
     parser.add_argument(
@@ -413,8 +466,8 @@ def _prepare(
         value = getattr(args, name)
         if value is not None and value < 1:
             raise UsageError(f"--{name.replace('_', '-')} must be >= 1")
-    if args.enable_planning and args.mode == "lexical":
-        raise UsageError("--enable-planning needs --mode hybrid_fts5")
+    if (args.enable_planning or args.as_shipped) and args.mode == "lexical":
+        raise UsageError("--enable-planning and --as-shipped need --mode hybrid_fts5")
     if args.mode != "lexical" and not fts5_available():
         raise UsageError("this SQLite build has no FTS5, which hybrid_fts5 measures")
     # Read first: the new report may replace this file.
@@ -448,18 +501,24 @@ def _prepare(
             args.granularity,
             dataset,
             [item.questions[0].question_id for item in scored],
+            as_shipped=args.as_shipped,
         )
     return scored, dataset, earlier
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    args.enable_planning = args.enable_planning or args.as_shipped
     try:
         instances, dataset, earlier = _prepare(args)
         db_dir = None
         if args.db_dir:
             # Named after the content, so another dataset or chunking never mixes in.
-            db_dir = Path(args.db_dir) / f"{dataset['sha256'][:12]}-{args.granularity}"
+            dated = "-dated" if args.as_shipped else ""
+            db_dir = (
+                Path(args.db_dir)
+                / f"{dataset['sha256'][:12]}-{args.granularity}{dated}"
+            )
             db_dir.mkdir(parents=True, exist_ok=True)
     except (UsageError, DatasetFormatError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -473,6 +532,7 @@ def main(argv: list[str] | None = None) -> int:
         db_dir=str(db_dir) if db_dir else None,
         timed=args.workers == 1,
         package=_PACKAGE,
+        as_shipped=args.as_shipped,
     )
     records = []
     for record in run_all(setup, instances, args.workers):
@@ -488,6 +548,7 @@ def main(argv: list[str] | None = None) -> int:
             "mode": args.mode,
             "granularity": args.granularity,
             "planning_enabled": args.enable_planning,
+            "as_shipped": args.as_shipped,
             "candidate_budget": args.candidate_budget,
             "types": args.types,
             "limit": args.limit,
@@ -509,6 +570,8 @@ def main(argv: list[str] | None = None) -> int:
         "records": records,
     }
     planning = "-planning" if args.enable_planning else ""
+    if args.as_shipped:
+        planning = "-as-shipped"
     dry = "-dry" if args.dry_run else ""
     name = f"longmemeval-retrieval-{args.mode}{planning}-{args.granularity}{dry}.json"
     path = write_report(Path(args.out), report, name)

@@ -87,6 +87,50 @@ def test_kept_databases_give_an_identical_second_run(tmp_path, monkeypatch) -> N
     assert not list((tmp_path / "dbs").rglob("*.part*"))
 
 
+def test_as_shipped_searches_like_the_server_among_records_of_their_real_age(
+    tmp_path, monkeypatch
+) -> None:
+    seen = []
+    retrieve = replay.EvalMemory.retrieve
+
+    def spy(memory, question, top_k):
+        runtime = memory.runtime._runtime
+        ages = {
+            record.updated_at.date() == record.observed_at.date()
+            for record in memory.memory.list(limit=100)
+        }
+        seen.append((runtime._decay, runtime._enable_planning, ages))
+        return retrieve(memory, question, top_k)
+
+    monkeypatch.setattr(replay.EvalMemory, "retrieve", spy)
+    report = run(tmp_path, "--as-shipped", "--granularity", "turn")
+
+    assert report["config"]["as_shipped"] is True
+    assert report["config"]["planning_enabled"] is True
+    assert seen
+    for decay, planning, ages in seen:
+        assert decay == replay.DecayConfig.kind_aware()
+        assert planning is True and ages == {True}
+
+
+def test_as_shipped_searches_all_dates_when_the_period_is_empty(tmp_path) -> None:
+    (raw,) = [item for item in synthetic_raw_fixture() if item["question_type"]][:1]
+    raw = {**raw, "question": f"{raw['question']} yesterday"}
+    data = tmp_path / "one.json"
+    data.write_text(json.dumps([raw]), encoding="utf-8")
+
+    found = {}
+    for option in ("--enable-planning", "--as-shipped"):
+        out = tmp_path / option.strip("-")
+        arguments = ["--data", str(data), "--granularity", "turn", "--out", str(out)]
+        assert replay.main([*arguments, option]) == 0
+        (path,) = out.glob("*.json")
+        (record,) = json.loads(path.read_text(encoding="utf-8"))["records"]
+        found[option] = bool(record["hits"])
+
+    assert found == {"--enable-planning": False, "--as-shipped": True}
+
+
 def test_a_comparison_counts_the_questions_that_changed(tmp_path) -> None:
     new = run(tmp_path)["records"]
     old = json.loads(json.dumps(new))
@@ -107,6 +151,8 @@ def test_a_run_that_cannot_be_compared_stops_before_measuring(
     options = ["--dry-run", "--out", str(tmp_path / "second"), "--compare"]
     assert replay.main([*options, str(earlier), "--granularity", "turn"]) == 2
     assert "granularity" in capsys.readouterr().err
+    assert replay.main([*options, str(earlier), "--as-shipped"]) == 2
+    assert "--as-shipped" in capsys.readouterr().err
     assert replay.main([*options, str(earlier), "--limit", "2"]) == 2
     assert "other questions" in capsys.readouterr().err
     data = tmp_path / "data.json"

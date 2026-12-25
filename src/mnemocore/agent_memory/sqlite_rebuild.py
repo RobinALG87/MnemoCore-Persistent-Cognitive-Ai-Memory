@@ -101,6 +101,7 @@ def _build_rebuild_plan(
     evidence: list[tuple[Any, ...]] = []
     relations: list[tuple[Any, ...]] = []
     active_lifecycle_positions: dict[str, int] = {}
+    superseded_lifecycle_positions: dict[str, int] = {}
     quarantined_lifecycle_positions: dict[str, int] = {}
     pending_derived_edges: list[tuple[MemoryRecord, str, str, tuple[str, ...]]] = []
     memory_ids: set[str] = set()
@@ -181,19 +182,25 @@ def _build_rebuild_plan(
             if (
                 event.memory_id is None
                 or event.memory_id not in records
-                or records[event.memory_id].status is not MemoryStatus.ACTIVE
+                or records[event.memory_id].status
+                not in (MemoryStatus.ACTIVE, MemoryStatus.SUPERSEDED)
             ):
                 raise StorageError(
-                    f"Forgotten event {event.id!r} has no remembered source in {path}"
+                    f"Forgotten event {event.id!r} has no active or superseded source in {path}"
                 )
             previous = records[event.memory_id]
-            active_position = active_lifecycle_positions[event.memory_id]
-            known_from = lifecycles[active_position][3]
+            prior_positions = (
+                active_lifecycle_positions
+                if previous.status is MemoryStatus.ACTIVE
+                else superseded_lifecycle_positions
+            )
+            prior_position = prior_positions[event.memory_id]
+            known_from = lifecycles[prior_position][3]
             if timestamp <= known_from:
                 raise StorageError(
                     f"Forgotten event {event.id!r} is out of order in {path}"
                 )
-            lifecycles[active_position][4] = timestamp
+            lifecycles[prior_position][4] = timestamp
             lifecycles.append(
                 [
                     event.memory_id,
@@ -220,7 +227,7 @@ def _build_rebuild_plan(
                 status=MemoryStatus.FORGOTTEN,
                 updated_at=event.occurred_at,
             )
-            del active_lifecycle_positions[event.memory_id]
+            del prior_positions[event.memory_id]
             histories.append(
                 (
                     f"{event.id}:history",
@@ -426,6 +433,7 @@ def _build_rebuild_plan(
                 ]
             )
             del active_lifecycle_positions[replay.source.id]
+            superseded_lifecycle_positions[replay.source.id] = len(lifecycles) - 2
             active_lifecycle_positions[replay.replacement.id] = len(lifecycles) - 1
             records[replay.source.id] = replay.source
             records[replay.replacement.id] = replay.replacement

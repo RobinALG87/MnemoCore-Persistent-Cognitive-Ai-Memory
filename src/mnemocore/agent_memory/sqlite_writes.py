@@ -1005,11 +1005,12 @@ def _forget(
                 record = _row_to_record(path, existing)
                 if record.status is MemoryStatus.FORGOTTEN:
                     return record
-                if record.status is not MemoryStatus.ACTIVE:
+                if record.status not in (MemoryStatus.ACTIVE, MemoryStatus.SUPERSEDED):
                     raise MemoryConflictError(
                         f"Memory {memory_id!r} cannot be forgotten because its status is "
                         f"{record.status.value!r}"
                     )
+                prior_status = record.status
 
                 now = _next_event_time(connection, scope, record, utc_now())
                 timestamp = _timestamp_to_storage(now)
@@ -1058,12 +1059,12 @@ def _forget(
                         timestamp,
                         scope.scope_key,
                         memory_id,
-                        MemoryStatus.ACTIVE.value,
+                        prior_status.value,
                     ),
                 )
                 if updated.rowcount != 1:
                     raise sqlite3.DatabaseError(
-                        "active memory projection changed during forget"
+                        "memory projection changed during forget"
                     )
                 lifecycle_updated = connection.execute(
                     """
@@ -1076,12 +1077,12 @@ def _forget(
                         timestamp,
                         memory_id,
                         scope.scope_key,
-                        MemoryStatus.ACTIVE.value,
+                        prior_status.value,
                     ),
                 )
                 if lifecycle_updated.rowcount != 1:
                     raise sqlite3.DatabaseError(
-                        "active memory lifecycle changed during forget"
+                        "memory lifecycle changed during forget"
                     )
                 connection.execute(
                     """
@@ -1202,7 +1203,7 @@ def _supersede(
     idempotency_key: Optional[str],
     hmac_key: bytes | str | None = None,
 ) -> MemoryRecord:
-    """Atomically supersede one active fact in one exact scope."""
+    """Atomically supersede one active non-episode memory in one exact scope."""
     try:
         with _connection_scope(path) as connection:
             connection.row_factory = sqlite3.Row
@@ -1252,8 +1253,8 @@ def _supersede(
                         f"Memory {memory_id!r} was not found in this scope"
                     )
                 source_before = _row_to_record(path, source_row)
-                if source_before.kind is not MemoryKind.FACT:
-                    raise MemoryConflictError("Only fact memories can be superseded")
+                if source_before.kind is MemoryKind.EPISODE:
+                    raise MemoryConflictError("Episode memories cannot be superseded")
                 if source_before.status is not MemoryStatus.ACTIVE:
                     raise MemoryConflictError(
                         f"Memory {memory_id!r} is no longer active"
@@ -1307,7 +1308,7 @@ def _supersede(
                 replacement = MemoryRecord(
                     id=replacement_id,
                     scope=scope,
-                    kind=MemoryKind.FACT,
+                    kind=source_before.kind,
                     content=content,
                     metadata=json.loads(metadata_json),
                     status=MemoryStatus.ACTIVE,
@@ -1396,7 +1397,7 @@ def _supersede(
                         timestamp,
                         scope.scope_key,
                         source.id,
-                        MemoryKind.FACT.value,
+                        source_before.kind.value,
                         MemoryStatus.ACTIVE.value,
                     ),
                 )

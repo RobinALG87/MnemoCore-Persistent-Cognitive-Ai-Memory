@@ -72,7 +72,7 @@ Minimal read-only `.mcp.json` example:
 }
 ```
 
-Using `${CLAUDE_PROJECT_DIR}` inside `.mcp.json` (JSON config only — **never** inside a shell `claude mcp add` command, where bash/PowerShell expands it to an empty string and writes `/memory.db`) resolves the database relative to the project root instead of whatever working directory a session starts in (on Windows, an absolute path with forward slashes such as `"<project-root>/.mnemocore/memory.db"` avoids backslash-escaping issues in JSON). Add `--allow-write --admission strict` when you want the agent to persist new memories. For explicit, on-demand, proposals-only review, use a **separate** MCP entry pointing at `mnemocore-mcp --memory-review assisted --workspace my-project --review-approved-file "${CLAUDE_PROJECT_DIR}/.mnemocore/review-approved-ids.txt"`.
+This server only reads, so a new database stays empty until you fill it with the CLI or Python, using the same `--agent` and `--workspace`. Using `${CLAUDE_PROJECT_DIR}` inside `.mcp.json` (JSON config only — **never** inside a shell `claude mcp add` command, where bash/PowerShell expands it to an empty string and writes `/memory.db`) resolves the database relative to the project root instead of whatever working directory a session starts in (on Windows, an absolute path with forward slashes such as `"<project-root>/.mnemocore/memory.db"` avoids backslash-escaping issues in JSON). Add `--allow-write --admission strict` to let the agent save memories itself; the [README](../README.md#mcp-client-claude-code-codex-cursor-windsurf) has that setup as one command. For explicit, on-demand, proposals-only review, use a **separate** MCP entry pointing at `mnemocore-mcp --memory-review assisted --workspace my-project --review-approved-file "${CLAUDE_PROJECT_DIR}/.mnemocore/review-approved-ids.txt"`.
 
 ### Automatic recall (experimental, opt-in)
 
@@ -104,7 +104,9 @@ PYTHONPATH=src python examples/assisted_memory_review_demo.py
 
 Both **Cursor** (`.cursor/mcp.json` in your project root or `~/.cursor/mcp.json`) and **Windsurf** (`~/.codeium/windsurf/mcp_config.json`) support stdio MCP servers directly.
 
-### Read-Only Default (Recommended Starting Point)
+### Read-Only Default
+
+This only reads: a new database stays empty until you fill it with the CLI or Python, using the same `--agent` and `--workspace`, or add the write flags below.
 
 Using `uvx` (no global install needed) or a local `mnemocore-mcp` binary:
 

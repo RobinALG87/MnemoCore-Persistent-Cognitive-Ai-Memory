@@ -98,7 +98,7 @@ response = retriever.retrieve_with_abstention(
 - When `utility_weight == 0.0` (default), ranking is bit-identical to pure evidence ranking; when `utility_weight > 0.0`, unclamped utility-adjusted ordering prevents `1.0`-clamp tie saturation among strong candidates.
 
 ### Kind-Aware Ebbinghaus Decay (`DecayConfig.kind_aware()`)
-`DecayConfig` is opt-in (`enabled=False` by default for deterministic benchmarks). Calling `DecayConfig.kind_aware()` activates per-kind half-lives (`DEFAULT_KIND_HALF_LIVES_DAYS`) floored at `min_factor=0.3`:
+`DecayConfig` is opt-in (`enabled=False` by default for deterministic benchmarks). Calling `DecayConfig.kind_aware()` activates per-kind half-lives (`DEFAULT_KIND_HALF_LIVES_DAYS`) floored at `min_factor=0.9`:
 
 | `MemoryKind` | Default Half-Life |
 | --- | --- |
@@ -117,7 +117,7 @@ In `"rrf"` mode, `strategy_boosts` (`"low"` / `"normal"` / `"high"`) adjusts eff
 
 ## 3. Bitemporal Associative Graph (`graph_builder` & `bitemporal_ppr`)
 
-Discover multi-hop supporting facts with zero LLM calls:
+Discover multi-hop supporting facts with zero LLM calls. The runtimes use it with `enable_ppr=True`; it is off by default, since it improved no measure on LongMemEval-S beyond chance and doubled the time of the first search ([figures](PERFORMANCE.md#with-the-settings-that-ship)):
 
 1. **`extract_entities(text)`** (`mnemocore.hybrid.graph_builder`): Extracts Unicode identifiers (`CamelCase`, `snake_case`, `kebab-case`), file paths, backticked symbols, issue/PR/CVE tokens, and proper-noun spans.
 2. **`infer_associative_edges(records, *, hdv_cache=None, synonymy_threshold=0.78, duplicate_ceiling=0.95, max_edges_per_node=8, min_shared_entities=1, max_entity_df=50, max_entity_df_ratio=0.5, max_hdv_candidates=256)`**:
@@ -164,7 +164,8 @@ Experimental: no shipped surface calls this. Import it from `mnemocore.experimen
 `HybridMemoryRuntime.recall_with_plan()` (and the sync equivalent) runs a deterministic, zero-LLM planner before scoring. `plan_retrieval(query, *, reference_time=None, enable_ppr=True, enable_temporal=True, enable_decay=True) -> RetrievalPlan` (`mnemocore.hybrid.planner`):
 
 - Strips temporal phrases into `effective_query` so FTS5/HDV scoring is not diluted by calendar words, and keeps the parsed window in `plan.temporal`.
-- Classifies `plan.intent` as `"exact_lookup"`, `"temporal"`, or `"associative_multihop"` (two or more entities or a relational cue such as `why` / `caused` / `depends` activates PPR via `plan.use_ppr`).
+- Classifies `plan.intent` as `"exact_lookup"`, `"temporal"`, or `"associative_multihop"` (with `enable_ppr=True`, two or more entities or a relational cue such as `why` / `caused` / `depends` activates PPR via `plan.use_ppr`).
+- A period in the query limits the search to it: to observations and episodes noted then, and to facts, decisions, procedures, preferences and summaries that were valid then. With `drop_empty_time_window=True`, as MCP, the CLI and REST pass it, a search that finds nothing is repeated for all dates with the other words of the query, and the response says `time_window_dropped`.
 - Turns recency decay off for explicit historical queries (`plan.use_decay`) and requests a lexical boost for technical identifiers (`plan.strategy_boosts`, effective in `"rrf"` mode).
 - The chosen intent is surfaced as `RetrievalObservability.intent` (alongside `ppr_used` and `fts_backend`) on `runtime.last_retrieval_observability`, and the full plan is on `PlannedRetrievalResponse.plan`. Disable planning with `HybridMemoryRuntime(..., enable_planning=False)`.
 
@@ -172,7 +173,7 @@ Experimental: no shipped surface calls this. Import it from `mnemocore.experimen
 `HybridMemoryRuntime` keeps the scope's active records, the `ScopedFTSIndex`, the `ScopedHDVCache`, and the `ScopedGraphIndex` warm between calls. They are refreshed only when the exact-scope watermark (`scope_watermark`) changes, and then only for the rows that differ: a write does not make the next recall read and index the whole scope again. Rows edited outside the API, and a `rebuild()` that repairs them, do not move the watermark; open a new runtime afterwards. Reads go through a pooled SQLite connection.
 
 ### Hybrid Sidecar & 1-Bit Quantization
-With `persist_projections=True` (or an explicit `ScopedProjectionStore`), the runtime persists derived state to the co-located `<db>.hybrid.db` instead of the authoritative `memory.db`: `quantized_embeddings` (1-bit sign-quantized vectors plus unit-norm `float32` vectors, used for the optional semantic lane), `graph_nodes`, `graph_edges`, and `projection_meta` (monotonic watermark). When an embedder is configured over a larger corpus, retrieval first screens candidates by Hamming similarity on the binary vectors, then reranks the survivors with exact cosine similarity. `mnemocore-mcp` opens the sidecar automatically (read-only unless `--allow-write`). The sidecar is rebuildable and is scrubbed by `erase()`; see [DEPLOYMENT.md](DEPLOYMENT.md).
+With `persist_projections=True` (or an explicit `ScopedProjectionStore`), the runtime persists the derived state it uses (vectors with an embedder, the graph with `enable_ppr=True`) to the co-located `<db>.hybrid.db` instead of the authoritative `memory.db`: `quantized_embeddings` (1-bit sign-quantized vectors plus unit-norm `float32` vectors, used for the optional semantic lane), `graph_nodes`, `graph_edges`, and `projection_meta` (monotonic watermark). When an embedder is configured over a larger corpus, retrieval first screens candidates by Hamming similarity on the binary vectors, then reranks the survivors with exact cosine similarity. `mnemocore-mcp` does not use the sidecar. The sidecar is rebuildable and is scrubbed by `erase()`; see [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ### Contradiction Detection (experimental)
 `find_contradictions(content, candidates, *, kind=FACT, config=None)` (pure) and `await detect_contradictions(memory, scope, content, *, kind=FACT, candidate_limit=32, config=None)` (`mnemocore.agent_memory.conflicts`, import from `mnemocore.experimental`) flag active `FACT` / `PREFERENCE` / `DECISION` / `PROCEDURE` records that a candidate write contradicts, using three explicit signals: `transition_update`, `polarity_inversion`, and `singular_slot_conflict`. Detection never writes. Opt in at write time with `AdmissionConfig(detect_contradictions=True, auto_supersede=True)` in `admit_or_skip()`; see [CONFIGURATION.md](CONFIGURATION.md) and [API.md](API.md).

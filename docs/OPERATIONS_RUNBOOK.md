@@ -76,12 +76,12 @@ mnemocore-v3 --db ./restored.db verify
 
 `<db>.hybrid.db` stores derived projections only (incremental graph nodes/edges, watermark, optional quantized embeddings). `memory.db` is always the source of truth.
 
-- **Read-only MCP (`mnemocore-mcp` without `--allow-write`):** Degrades gracefully to in-memory indexes if `<db>.hybrid.db` is missing or unreadable.
-- **Writable runtime / `erase()`:** Fails closed if `<db>.hybrid.db` is corrupt (aborting `erase()` **before** modifying `memory.db`).
+- **MCP (`mnemocore-mcp`):** does not use the file. One that is left from `v8.0.0` or earlier can be deleted.
+- **Writable runtime that uses the graph or an embedder, and `erase()`:** Fails closed if `<db>.hybrid.db` is corrupt (aborting `erase()` **before** modifying `memory.db`).
 - **Recovery steps:**
   1. Stop processes using `memory.db`.
   2. Delete `<db>.hybrid.db`, `<db>.hybrid.db-wal`, and `<db>.hybrid.db-shm`.
-  3. Reopen with `persist_projections=True` (or `mnemocore-mcp --allow-write`); the sidecar is recreated and repopulated incrementally from `memory.db`.
+  3. Reopen with `persist_projections=True`; if the runtime uses the graph or an embedder, the sidecar is recreated and repopulated incrementally from `memory.db`.
 
 ---
 

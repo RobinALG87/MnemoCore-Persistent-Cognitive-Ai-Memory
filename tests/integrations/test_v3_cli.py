@@ -1399,3 +1399,115 @@ def test_terminal_safe_normalizes_unicode_line_and_paragraph_separators(
     assert "\u2028" not in written
     assert "\u2029" not in written
     assert "zlzp\nsecond\nthird" in written
+
+
+def test_cli_forget_is_honest_and_erase_supports_dry_run_cascade_and_sidecar(
+    tmp_path: Path,
+) -> None:
+    from mnemocore.agent_memory import MemoryKind, MemoryScope, SyncAgentMemory
+    from mnemocore.hybrid import SyncHybridMemoryRuntime
+
+    db_path = tmp_path / "cli_erase.db"
+    scope = MemoryScope(tenant_id="local", user_id="default", agent_id="default")
+    with SyncAgentMemory.open(db_path, scope=scope) as mem:
+        src = mem.remember("SensitiveEraseToken root fact.", kind=MemoryKind.FACT)
+        derived = mem.remember_derived(
+            "SensitiveEraseToken derived summary.",
+            source_memory_ids=[src.id],
+        )
+        soft = mem.remember("SoftForgetText stays in SQLite.", kind=MemoryKind.FACT)
+        mem.upsert_block("directives", "Operator directive.")
+    with SyncHybridMemoryRuntime.open(
+        db_path, scope=scope, persist_projections=True
+    ) as rt:
+        rt.recall(scope, "SensitiveEraseToken")
+
+    # 1. forget output states text remains in SQLite and points to mnemocore-v3 erase.
+    forget_out = io.StringIO()
+    assert (
+        main(
+            ["--db", str(db_path), "forget", soft.id],
+            stdout=forget_out,
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    assert "remains in SQLite" in forget_out.getvalue()
+    assert f"mnemocore-v3 erase {soft.id}" in forget_out.getvalue()
+
+    # 2. erase rejects --dry-run combined with --yes.
+    err_both = io.StringIO()
+    assert (
+        main(
+            ["--db", str(db_path), "erase", src.id, "--dry-run", "--yes"],
+            stdout=io.StringIO(),
+            stderr=err_both,
+        )
+        == 1
+    )
+    assert "not both" in err_both.getvalue()
+
+    # 3. erase without --cascade fails when derived memory exists.
+    err_dep = io.StringIO()
+    assert (
+        main(
+            ["--db", str(db_path), "erase", src.id, "--dry-run"],
+            stdout=io.StringIO(),
+            stderr=err_dep,
+        )
+        == 1
+    )
+    assert "cascade" in err_dep.getvalue().lower()
+
+    # 4. erase default (dry-run) previews target IDs and blocks without mutating DB.
+    dry_out = io.StringIO()
+    assert (
+        main(
+            [
+                "--db",
+                str(db_path),
+                "--json",
+                "erase",
+                src.id,
+                "--cascade",
+                "--erase-blocks",
+            ],
+            stdout=dry_out,
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    dry_payload = json.loads(dry_out.getvalue())
+    assert dry_payload["dry_run"] is True
+    assert dry_payload["erased_count"] == 0
+    assert dry_payload["would_erase_count"] == 2
+    assert set(dry_payload["memory_ids"]) == {src.id, derived.id}
+    assert dry_payload["blocks_count"] == 1
+    assert b"SensitiveEraseToken" in db_path.read_bytes()
+
+    # 5. erase --yes physically scrubs SQLite and hybrid sidecar.
+    yes_out = io.StringIO()
+    assert (
+        main(
+            [
+                "--db",
+                str(db_path),
+                "--json",
+                "erase",
+                src.id,
+                "--cascade",
+                "--erase-blocks",
+                "--yes",
+            ],
+            stdout=yes_out,
+            stderr=io.StringIO(),
+        )
+        == 0
+    )
+    yes_payload = json.loads(yes_out.getvalue())
+    assert yes_payload["dry_run"] is False
+    assert yes_payload["erased_count"] == 2
+    assert b"SensitiveEraseToken" not in db_path.read_bytes()
+    sidecar = Path(f"{db_path}.hybrid.db")
+    if sidecar.exists():
+        assert b"SensitiveEraseToken" not in sidecar.read_bytes()

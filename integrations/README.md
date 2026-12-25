@@ -8,7 +8,7 @@ SQLite file — no REST server, no API key, no Docker required:
 | Surface | Where it lives | What it is |
 | --- | --- | --- |
 | **Stdio MCP server** | `mnemocore.mcp` (`mnemocore-mcp` / `python -m mnemocore.mcp.v3_stdio`) | JSON-RPC 2.0 over stdio, read-only by default |
-| **v3 CLI** | `mnemocore.cli` (`mnemocore-v3`, also aliased as `mnemocore-cli`) | <!-- BEGIN GENERATED: cli-command-names -->`remember` / `supersede` / `get` / `forget` / `recall` / `recall-hook` / `history` / `stats` / `mcp` / `verify` / `manifest` / `dream` / `onboard` / `export` / `import` / `blocks` / `compile-context` / `quarantine` / `restore` / `revalidate` / `trace-downstream` / `observe-inputs` / `relation`<!-- END GENERATED: cli-command-names --> |
+| **v3 CLI** | `mnemocore.cli` (`mnemocore-v3`, also aliased as `mnemocore-cli`) | <!-- BEGIN GENERATED: cli-command-names -->`remember` / `supersede` / `get` / `forget` / `erase` / `recall` / `recall-hook` / `history` / `stats` / `mcp` / `verify` / `manifest` / `dream` / `onboard` / `export` / `import` / `blocks` / `compile-context` / `quarantine` / `restore` / `revalidate` / `trace-downstream` / `observe-inputs` / `relation`<!-- END GENERATED: cli-command-names --> |
 | **Framework adapters** | `mnemocore.integrations` (`src/mnemocore/integrations/`) | `AgentMemoryBridge`, `LangGraphMemory`, `CrewAIMemoryTools`, `OpenClawMemory`, `MCPMemoryTools` |
 | **Optional HTTP API** | `mnemocore.api.v3_app.create_v3_app` (`mnemocore[server]`) | Scoped FastAPI `/v3/memories` routes with an injected `ScopeAuthorizer` |
 | **Client templates** | `integrations/claude_code/`, `integrations/codex/` (this directory) | Assisted memory-review subagent templates and an opt-in [recall hook](../docs/CLI.md#recall-hook) |
@@ -28,7 +28,7 @@ The full guide with flags and safety invariants is
     "mnemocore": {
       "command": "mnemocore-mcp",
       "args": [
-        "--db", "/absolute/path/to/memory.db",
+        "--db", "~/.mnemocore/memory.db",
         "--tenant", "local",
         "--user", "default",
         "--agent", "default"
@@ -38,7 +38,7 @@ The full guide with flags and safety invariants is
 }
 ```
 
-Read-only by default. Tools served and the flag that enables each:
+Read-only by default, so a new database stays empty until something else fills it. Add `"--allow-write", "--admission", "strict"` to let the agent save memories. Tools served and the flag that enables each:
 
 <!-- BEGIN GENERATED: mcp-tools -->
 | Tool | Mode | Enabled by | Description |
@@ -65,7 +65,7 @@ Read-only by default. Tools served and the flag that enables each:
 | `memory_remember` | write | `--allow-write` | Persist a new memory record in the bound scope. |
 | `memory_restore` | write | `--tools all` and `--allow-write` | Restore a previously quarantined memory record back to active status. |
 | `memory_revalidate` | write | `--tools all` and `--allow-write` | Re-affirm one active derived memory against the current revisions of its sources, clearing its source_revised_since_derivation flag until a source is revised again, and returning eligibility_changed_since_review and review_current. |
-| `memory_supersede` | write | `--allow-write` | Replace an active fact whose value changed. |
+| `memory_supersede` | write | `--allow-write` | Replace an active memory whose value changed (all kinds except 'episode'). |
 | `memory_export` | export | `--allow-export` | Export a portable hash-verified JSON memory bundle for the bound scope. |
 | `memory_maintenance_status` | review (proposals only) | `--memory-review assisted` (requires `--workspace`) | Return metadata-only assisted memory review eligibility, pending approved count, and session budget limits without exposing any stored note text. |
 | `memory_review_next` | review (proposals only) | `--memory-review assisted` (requires `--workspace`) | Fetch the next bounded, expiring batch of explicitly approved memories for proposals-only review. |
@@ -90,9 +90,10 @@ mnemocore-v3 --db ./memory.db --tenant local --user default --agent default stat
 | Command | Arguments and options | Description |
 | --- | --- | --- |
 | `mnemocore-v3 remember` | `<content>` `--kind` `--confidence` `--metadata` `--idempotency-key` `--valid-from` `--valid-to` | Persist a new memory. |
-| `mnemocore-v3 supersede` | `<memory_id>` `<content>` `--effective-at` `--reason` `--confidence` `--metadata` `--idempotency-key` | Replace an active fact with a new value, keeping the old one in history. |
+| `mnemocore-v3 supersede` | `<memory_id>` `<content>` `--effective-at` `--reason` `--confidence` `--metadata` `--idempotency-key` | Replace an active memory (all kinds except episode) with a new value, keeping the old one in history. |
 | `mnemocore-v3 get` | `<memory_id>` | Show one memory record by ID. |
-| `mnemocore-v3 forget` | `<memory_id>` `--reason` | Soft-forget an active memory: hidden from recall, kept in the history. |
+| `mnemocore-v3 forget` | `<memory_id>` `--reason` | Soft-forget an active or superseded memory: hidden from recall, text stays in SQLite. |
+| `mnemocore-v3 erase` | `<memory_ids>` `--cascade` `--erase-blocks` `--dry-run` `--yes` | Physically erase memories from SQLite and the hybrid sidecar (dry-run by default). |
 | `mnemocore-v3 recall` | `<query>` `--language` `--limit` `--kind` `--max-depth` | Search memories using hybrid lexical + HDV retrieval. |
 | `mnemocore-v3 recall-hook` | `--language` `--limit` `--max-chars` `--model` | Print the memories that answer a prompt, for a coding client's UserPromptSubmit hook (event as JSON on stdin). |
 | `mnemocore-v3 history` | `<memory_id>` | Show audit/event history for a memory ID. |

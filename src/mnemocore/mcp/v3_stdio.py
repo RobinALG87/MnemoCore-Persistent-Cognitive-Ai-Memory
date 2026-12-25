@@ -26,6 +26,7 @@ from mnemocore._surface import (
     MAX_PINNED_BYTES_LIMIT,
     MAX_PINNED_LINES_LIMIT,
     MAX_TAIL_TOKEN_BUDGET,
+    TIME_WINDOW_DROPPED,
     UNTRUSTED_CONTENT_TRUST_TAG,
     build_context_config,
     collect_stats,
@@ -54,7 +55,9 @@ from mnemocore.agent_memory import (
     AgentMemoryError,
     MemoryKind,
     MemoryScope,
+    MemoryStatus,
     OutcomeSource,
+    SourceTrust,
     StorageError,
 )
 from mnemocore.agent_memory.admission import (
@@ -328,6 +331,10 @@ DEFAULT_RESPONSE_FORMAT = "compact"
 #: conversations show the answer to 93.5% of 170 questions (94.1% with 8,000 and
 #: 97.6% without a limit), and ten that are single messages to 85.8% (85.8%, 85.8%).
 DEFAULT_MAX_TOTAL_CHARS = 6_000
+#: Upper bound on caller-supplied ``max_total_chars`` (including ``0`` for
+#: unlimited) when the server runs with a bounded budget <= this ceiling.
+#: Operators may still pass ``--max-total-chars 0`` or a value above it.
+MAX_CALLER_TOTAL_CHARS = 12_000
 #: Top-ranked hits guaranteed a passage when sharing the total budget.
 DEFAULT_GUARANTEE_TOP = 5
 MIN_TOTAL_CHARS = 1_000
@@ -483,6 +490,8 @@ def _search_warnings(observability: Mapping[str, Any]) -> dict[str, Any]:
     if observability["pool_truncated"]:
         warnings["pool_truncated"] = True
         warnings["overflow_count"] = observability["overflow_count"]
+    if observability["time_window_dropped"]:
+        warnings["time_window"] = TIME_WINDOW_DROPPED
     return warnings
 
 
@@ -547,10 +556,13 @@ _SUMMARY_KEY_ORDER = (
     "count",
     "omitted_tail",
     "score_kind",
+    "time_window",
     "abstained",
     "abstention_reason",
     "pool_truncated",
     "overflow_count",
+    "max_total_chars_clamped",
+    "requested_max_total_chars",
     "source_revisions_checked",
     "source_revisions_unchecked_ids",
 )
@@ -892,7 +904,12 @@ def _tool_definitions(
                         "maximum": MAX_TOTAL_CHARS,
                         "description": (
                             "Text of all results together: at least "
-                            f"{MIN_TOTAL_CHARS:,}, or 0 for no limit."
+                            f"{MIN_TOTAL_CHARS:,}, or 0 for no limit. "
+                            "When the server budget is bounded at or below "
+                            f"{MAX_CALLER_TOTAL_CHARS:,} characters (default "
+                            f"{DEFAULT_MAX_TOTAL_CHARS:,}), caller requests "
+                            f"above {MAX_CALLER_TOTAL_CHARS:,} or 0 are clamped "
+                            f"to {MAX_CALLER_TOTAL_CHARS:,}."
                         ),
                     },
                     "max_chars": {
@@ -1245,6 +1262,19 @@ def _tool_definitions(
                                     "(exclusive)."
                                 ),
                             },
+                            "source_ids": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": MAX_OBSERVATION_IDS,
+                                "items": {"type": "string", "minLength": 1},
+                                "description": (
+                                    "Optional IDs of active source memories in the "
+                                    "bound scope that this memory derives from. "
+                                    "Enables monotonic provenance and source-revision "
+                                    "staleness warnings; cannot be combined with "
+                                    "valid_from or valid_to."
+                                ),
+                            },
                         },
                         "required": ["content"],
                         "additionalProperties": False,
@@ -1253,18 +1283,19 @@ def _tool_definitions(
                 {
                     "name": "memory_supersede",
                     "description": (
-                        "Replace an active fact whose value changed. The old fact stops "
-                        "being returned as current but stays in the history, and the "
-                        "new one is linked to it. Use this instead of storing a second "
-                        "fact. Only kind 'fact' can be superseded. Returns the new "
-                        "record, with the replaced id in 'superseded_id'."
+                        "Replace an active memory whose value changed (all kinds "
+                        "except 'episode'). The old memory stops being returned as "
+                        "current but stays in the history, and the new one keeps "
+                        "its kind and is linked to it. Use this instead of storing "
+                        "a second record. Returns the new record, with the replaced "
+                        "id in 'superseded_id'."
                     ),
                     "inputSchema": {
                         "type": "object",
                         "properties": {
                             "memory_id": {
                                 "type": "string",
-                                "description": "ID of the active fact to replace.",
+                                "description": "ID of the active memory to replace.",
                             },
                             "content": {
                                 "type": "string",
@@ -1938,8 +1969,28 @@ class V3StdioMCPServer:
                     f"'max_chars' must be an integer between {MIN_RESULT_CHARS} "
                     f"and {MAX_RESULT_CHARS}"
                 )
-            max_total_chars = _validate_max_total_chars(
+            requested_max_total_chars = _validate_max_total_chars(
                 arguments.get("max_total_chars", self._max_total_chars)
+            )
+            max_total_chars = requested_max_total_chars
+            max_total_chars_clamped = False
+            if (
+                "max_total_chars" in arguments
+                and 0 < self._max_total_chars <= MAX_CALLER_TOTAL_CHARS
+                and (
+                    requested_max_total_chars == 0
+                    or requested_max_total_chars > MAX_CALLER_TOTAL_CHARS
+                )
+            ):
+                max_total_chars = MAX_CALLER_TOTAL_CHARS
+                max_total_chars_clamped = True
+            clamp_fields = (
+                {
+                    "max_total_chars_clamped": True,
+                    "requested_max_total_chars": requested_max_total_chars,
+                }
+                if max_total_chars_clamped
+                else {}
             )
             response_format = _validate_response_format(
                 arguments.get("response_format", self._response_format)
@@ -1956,7 +2007,10 @@ class V3StdioMCPServer:
                 hidden_memory_ids=hidden_ids,
                 kind=kind_filter,
                 abstention=AbstentionConfig(enabled=True) if use_abstention else None,
+                drop_empty_time_window=True,
             )
+            # Read before the next await: another call may search meanwhile.
+            observability = asdict(self._runtime.last_retrieval_observability)
             hits = response.results
             later = await self._runtime.find_later(
                 self._scope,
@@ -1986,7 +2040,6 @@ class V3StdioMCPServer:
                 if response_format == "compact"
                 else None,
             )
-            observability = asdict(self._runtime.last_retrieval_observability)
             language = self._runtime.fts_index.language
             pointers = [
                 _later_payload(item, revisions.get(item.memory.id), language=language)
@@ -2016,6 +2069,7 @@ class V3StdioMCPServer:
                     "results": kept_hits,
                     **({"later_related": pointers} if pointers else {}),
                     **_search_warnings(observability),
+                    **clamp_fields,
                 }
             return {
                 "scope": serialize_scope(self._scope),
@@ -2026,6 +2080,7 @@ class V3StdioMCPServer:
                 "results": payloads,
                 **({"later_related": pointers} if pointers else {}),
                 "observability": observability,
+                **clamp_fields,
             }
 
         if name == "memory_get":
@@ -2168,6 +2223,50 @@ class V3StdioMCPServer:
             metadata, confidence, idempotency_key = _parse_write_arguments(arguments)
             valid_from = _parse_time_argument(arguments, "valid_from")
             valid_to = _parse_time_argument(arguments, "valid_to")
+            raw_source_ids = arguments.get("source_ids")
+            source_ids: list[str] | None = None
+            if raw_source_ids is not None:
+                source_ids = validate_observation_ids(raw_source_ids, "'source_ids'")
+                if not source_ids:
+                    raise ValueError(
+                        "'source_ids' must be a non-empty list of memory IDs"
+                    )
+                if valid_from is not None or valid_to is not None:
+                    raise ValueError(
+                        "'valid_from' and 'valid_to' cannot be combined with 'source_ids'"
+                    )
+            if source_ids is not None:
+                if self._admission_mode == "strict":
+                    if self._admission_filter is None:
+                        raise RuntimeError("Admission filter is not initialized")
+                    self._screen_write(content, metadata)
+                    if self._admission_filter.config.dedup_enabled:
+                        existing = await self._memory.list(
+                            status=MemoryStatus.ACTIVE,
+                            limit=self._admission_filter.config.dedup_candidate_limit,
+                        )
+                        dedup = self._admission_filter.evaluate_dedup(content, existing)
+                        if not dedup.admitted:
+                            detail = (
+                                f" of {dedup.duplicate_of}"
+                                if dedup.duplicate_of
+                                else ""
+                            )
+                            raise ValueError(
+                                f"Admission rejected memory write: {dedup.reason}{detail}"
+                            )
+                else:
+                    self._screen_write(content)
+                record = await self._memory.remember_derived(
+                    content,
+                    source_memory_ids=source_ids,
+                    kind=kind,
+                    requested_trust=SourceTrust.EXTERNAL_UNTRUSTED,
+                    metadata=metadata,
+                    confidence=confidence,
+                    idempotency_key=idempotency_key,
+                )
+                return serialize_record(record)
             if self._admission_mode == "strict":
                 admission_result = await admit_or_skip(
                     self._memory,
@@ -2645,14 +2744,27 @@ class V3StdioMCPServer:
                 tool_name == "memory_search"
                 and arguments.get("response_format", self._response_format) == "compact"
             ):
-                text_content = render_search_text(result_payload)
-            else:
-                text_content = json.dumps(
-                    result_payload,
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                    allow_nan=False,
+                # Claude Code, Codex and VS Code show the model structuredContent
+                # and drop the text next to it, and with it the frame and the
+                # escaping. So the framed text goes alone.
+                return _jsonrpc_result(
+                    req_id,
+                    {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": render_search_text(result_payload),
+                            }
+                        ],
+                        "isError": False,
+                    },
                 )
+            text_content = json.dumps(
+                result_payload,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
             return _jsonrpc_result(
                 req_id,
                 {

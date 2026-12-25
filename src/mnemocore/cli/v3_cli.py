@@ -22,6 +22,7 @@ from mnemocore._surface import (
     DEFAULT_MAX_LINEAGE_DEPTH,
     MAX_LINEAGE_DEPTH,
     MAX_OBSERVATION_IDS,
+    TIME_WINDOW_DROPPED,
     build_context_config,
     collect_stats_sync,
     compile_context,
@@ -44,7 +45,9 @@ from mnemocore._version import __version__
 from mnemocore.agent_memory import (
     AgentMemoryError,
     BundleError,
+    MemoryConflictError,
     MemoryKind,
+    MemoryNotFoundError,
     MemoryScope,
     MemoryStatus,
     SyncAgentMemory,
@@ -54,6 +57,7 @@ from mnemocore.agent_memory.context import (
     neutralize_source_revised_marker,
     source_revision_marker,
 )
+from mnemocore.agent_memory.erasure import _component as _erasure_component
 from mnemocore.agent_memory.models import SourceRevision
 from mnemocore.agent_memory.portable import restrict_bundle_file_permissions
 from mnemocore.agent_memory.untrusted import strip_invisible
@@ -280,10 +284,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_supersede = subparsers.add_parser(
         "supersede",
-        help="Replace an active fact with a new value, keeping the old one in history.",
+        help="Replace an active memory (all kinds except episode) with a new value, keeping the old one in history.",
     )
     _add_common_options(p_supersede, suppress_defaults=True)
-    p_supersede.add_argument("memory_id", help="ID of the active fact to replace.")
+    p_supersede.add_argument("memory_id", help="ID of the active memory to replace.")
     p_supersede.add_argument("content", help="The complete new statement.")
     p_supersede.add_argument(
         "--effective-at",
@@ -314,11 +318,44 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_forget = subparsers.add_parser(
         "forget",
-        help="Soft-forget an active memory: hidden from recall, kept in the history.",
+        help="Soft-forget an active or superseded memory: hidden from recall, text stays in SQLite.",
     )
     _add_common_options(p_forget, suppress_defaults=True)
     p_forget.add_argument("memory_id", help="Memory record ID to forget.")
     p_forget.add_argument("--reason", default=None, help="Optional reason.")
+
+    p_erase = subparsers.add_parser(
+        "erase",
+        help="Physically erase memories from SQLite and the hybrid sidecar (dry-run by default).",
+    )
+    _add_common_options(p_erase, suppress_defaults=True)
+    p_erase.add_argument(
+        "memory_ids",
+        nargs="+",
+        metavar="MEMORY_ID",
+        help="One or more memory record IDs to physically erase.",
+    )
+    p_erase.add_argument(
+        "--cascade",
+        action="store_true",
+        help="Also erase memories linked by supersession or derivation.",
+    )
+    p_erase.add_argument(
+        "--erase-blocks",
+        action="store_true",
+        help="Also remove this scope's pinned memory blocks.",
+    )
+    p_erase.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview what would be erased without modifying the database (default).",
+    )
+    p_erase.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        help="Confirm physical erasure (irreversible).",
+    )
 
     p_recall = subparsers.add_parser(
         "recall", help="Search memories using hybrid lexical + HDV retrieval."
@@ -771,6 +808,7 @@ def build_parser() -> argparse.ArgumentParser:
 # bundle or "not found", which looks like a result.
 _EXISTING_DB_REQUIRED_COMMANDS = frozenset(
     {
+        "erase",
         "export",
         "forget",
         "get",
@@ -1091,7 +1129,97 @@ def main(
                 out,
                 serialize_record(record),
                 as_json=as_json,
-                text_lines=[f"Forgot {record.id} (status={record.status.value})"],
+                text_lines=[
+                    f"Forgot {record.id} (status={record.status.value}): hidden from recall; "
+                    f"text remains in SQLite. Run 'mnemocore-v3 erase {record.id}' to physically erase it."
+                ],
+            )
+            return 0
+
+        if args.command == "erase":
+            if args.dry_run and args.yes:
+                raise ValueError("pass either --dry-run or --yes, not both")
+            requested_ids = tuple(dict.fromkeys(mid.strip() for mid in args.memory_ids))
+            if not requested_ids or any(not mid for mid in requested_ids):
+                raise ValueError("MEMORY_ID values must be non-empty strings")
+            if not args.yes:
+                uri = f"{Path(db_path).resolve().as_uri()}?mode=ro"
+                with closing(sqlite3.connect(uri, uri=True, timeout=10)) as conn:
+                    placeholders = ",".join("?" for _ in requested_ids)
+                    owned = {
+                        str(row[0])
+                        for row in conn.execute(
+                            f"SELECT id FROM memories WHERE scope_key = ? AND id IN ({placeholders})",
+                            (scope.scope_key, *requested_ids),
+                        ).fetchall()
+                    }
+                    if owned != set(requested_ids):
+                        raise MemoryNotFoundError(
+                            "One or more memories were not found in this scope"
+                        )
+                    connected = _erasure_component(conn, scope.scope_key, owned)
+                    if connected != owned and not args.cascade:
+                        raise MemoryConflictError(
+                            "Erasure would leave dependent memories "
+                            "(supersession or derived); pass --cascade"
+                        )
+                    targets = tuple(sorted(connected if args.cascade else owned))
+                    blocks_count = 0
+                    if args.erase_blocks:
+                        has_blocks = conn.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_blocks'"
+                        ).fetchone()
+                        if has_blocks is not None:
+                            row = conn.execute(
+                                "SELECT COUNT(*) FROM memory_blocks WHERE scope_key = ?",
+                                (scope.scope_key,),
+                            ).fetchone()
+                            blocks_count = int(row[0]) if row is not None else 0
+                payload = {
+                    "dry_run": True,
+                    "scope_key": scope.scope_key,
+                    "requested_ids": list(requested_ids),
+                    "memory_ids": list(targets),
+                    "would_erase_count": len(targets),
+                    "erased_count": 0,
+                    "cascade": bool(args.cascade),
+                    "erase_blocks": bool(args.erase_blocks),
+                    "blocks_count": blocks_count,
+                }
+                lines = [
+                    f"Dry-run: would physically erase {len(targets)} memory record(s): "
+                    + ", ".join(targets),
+                ]
+                if args.erase_blocks:
+                    lines.append(f"Would also erase {blocks_count} pinned block(s).")
+                lines.append(
+                    "Nothing was erased. Re-run with --yes to physically erase."
+                )
+                _emit(out, payload, as_json=as_json, text_lines=lines)
+                return 0
+            with SyncAgentMemory.open(db_path, scope=scope) as memory:
+                erasure_receipt = memory.erase(
+                    requested_ids,
+                    cascade=bool(args.cascade),
+                    erase_blocks=bool(args.erase_blocks),
+                )
+            payload = {
+                **asdict(erasure_receipt),
+                "erased_at": (
+                    erasure_receipt.erased_at.isoformat()
+                    if erasure_receipt.erased_at is not None
+                    else None
+                ),
+                "dry_run": False,
+            }
+            _emit(
+                out,
+                payload,
+                as_json=as_json,
+                text_lines=[
+                    f"Erased {erasure_receipt.erased_count} memory record(s) (retained={erasure_receipt.retained_count}): "
+                    + ", ".join(erasure_receipt.memory_ids)
+                ],
             )
             return 0
 
@@ -1109,9 +1237,14 @@ def main(
                 ) as runtime,
             ):
                 kind_filter = MemoryKind(args.kind) if args.kind is not None else None
-                hits = runtime.recall(
-                    scope, args.query, limit=args.limit, kind=kind_filter
+                response = runtime.recall_with_plan(
+                    scope,
+                    args.query,
+                    limit=args.limit,
+                    kind=kind_filter,
+                    drop_empty_time_window=True,
                 )
+                hits = response.results
                 revisions = fetch_source_revisions_sync(
                     memory,
                     [hit.memory.id for hit in hits],
@@ -1120,6 +1253,11 @@ def main(
             payload = {
                 "scope": serialize_scope(scope),
                 "count": len(hits),
+                **(
+                    {"time_window_dropped": True}
+                    if response.time_window_dropped
+                    else {}
+                ),
                 "results": [
                     serialize_recall_hit(
                         hit, source_revision=revisions.get(hit.memory.id)
@@ -1136,6 +1274,8 @@ def main(
                 if hits
                 else ["No matching memories found."]
             )
+            if response.time_window_dropped and not as_json:
+                err.write(f"Note: {TIME_WINDOW_DROPPED}.\n")
             _emit(out, payload, as_json=as_json, text_lines=lines)
             return 0
 
@@ -1627,6 +1767,7 @@ def main(
             payload = asdict(report)
             lines = [
                 f"Imported={report.imported} skipped_existing={report.skipped_existing} "
+                f"skipped_erased={report.skipped_erased} "
                 f"blocks_imported={report.blocks_imported} sha256={report.body_sha256}"
             ]
             _emit(out, payload, as_json=as_json, text_lines=lines)

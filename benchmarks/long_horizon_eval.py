@@ -345,6 +345,7 @@ def _evaluate_long_horizon(
             db_path,
             scope=scope,
             decay=DecayConfig.kind_aware(),
+            enable_ppr=True,
             embedder=embedder,
             semantic_weight=0.55,
             persist_projections=True,

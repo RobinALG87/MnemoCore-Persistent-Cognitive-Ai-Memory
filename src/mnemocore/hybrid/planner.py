@@ -8,7 +8,7 @@ HippoRAG 2 (ICML 2025), and SYNAPSE (ACL 2026):
   is not diluted by calendar words.
 - Extracts structured entities via :func:`extract_entities` and detects
   multi-hop / relational cues to decide when to activate associative
-  :func:`bitemporal_ppr` graph traversal.
+  :func:`bitemporal_ppr` graph traversal, if the runtime has it on.
 - Automatically disables recency decay on explicit historical temporal
   queries so older memories inside the requested time window are not
   penalized behind unrelated recent records.
@@ -220,6 +220,28 @@ def record_matches_temporal_plan(
     return record.status is MemoryStatus.ACTIVE
 
 
+def dates_rule_out_period(
+    record: MemoryRecord, period: ParsedTemporalQuery, *, now: datetime
+) -> bool:
+    """Return True when the dates of *record* say that it did not hold in *period*.
+
+    The day a record was noted tells nothing about the time before, so only a
+    ``valid_from`` of its own counts as its beginning.
+    """
+    noted = _normalize_optional_utc(record.observed_at)
+    start = _normalize_optional_utc(record.valid_from)
+    end = _normalize_optional_utc(record.valid_to)
+    opens = _normalize_optional_utc(period.window_start)
+    closes = _normalize_optional_utc(period.window_end)
+    if closes is None and (opens is None or opens <= now):
+        closes = now  # "since May" reaches to today, "after 2040" further.
+    return (
+        (noted is not None and noted > now)
+        or (end is not None and opens is not None and end <= opens)
+        or (start is not None and closes is not None and start >= closes)
+    )
+
+
 def filter_records_by_temporal_plan(
     records: Sequence[MemoryRecord],
     temporal: ParsedTemporalQuery,
@@ -237,6 +259,7 @@ def filter_records_by_temporal_plan(
 __all__ = [
     "RetrievalIntent",
     "RetrievalPlan",
+    "dates_rule_out_period",
     "filter_records_by_temporal_plan",
     "plan_retrieval",
     "record_matches_temporal_plan",
