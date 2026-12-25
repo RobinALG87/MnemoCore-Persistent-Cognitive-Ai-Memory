@@ -17,13 +17,13 @@ retrieval, abstention, and graph reasoning.
 
 ## Current Status (`v8.1.0`)
 
-`v8.1.0` (in release preparation) consolidates repaired search defaults (`min_factor=0.9`, `enable_ppr=False`, compact MCP omitting `structuredContent`, `drop_empty_time_window=True`), `#93` MemROI `v8.0.0` results & onboarding docs, `#94` recall-hook/framing hardening, and five production fixes: server-enforced `max_total_chars` caller ceiling (`12,000`), erasure tombstones blocking bundle-import resurrection, CLI `mnemocore-v3 erase` (dry-run by default) with honest `forget` output, supersession for all `MemoryKind` except `episode` plus `forget()` on `superseded` records, and optional `source_ids` on MCP `memory_remember`. Live MemROI `v9-season1` results below remain measured on `v8.0.0` (`40.27`); `v8.1.0` has not yet been live-measured on MemROI.
+`v8.1.0` (released 2026-12-25) consolidates repaired search defaults (`min_factor=0.9`, `enable_ppr=False`, compact MCP omitting `structuredContent`, `drop_empty_time_window=True`), `#93` MemROI `v8.0.0` results & onboarding docs, `#94` recall-hook/framing hardening, and five production fixes: server-enforced `max_total_chars` caller ceiling (`12,000`), erasure tombstones blocking bundle-import resurrection, CLI `mnemocore-v3 erase` (dry-run by default) with honest `forget` output, supersession for all `MemoryKind` except `episode` plus `forget()` on `superseded` records, and optional `source_ids` on MCP `memory_remember`. Live MemROI `v9-season1` results below remain measured on `v8.0.0` (`40.27`); `v8.1.0` has not yet been live-measured on MemROI.
 
 **Breaking MCP default changes in `v8.0.0`:** use `--tools all --response-format full --max-total-chars 0 --later-related 0` to restore whole texts, all fields, and the full tool list (`max_chars: 0` returns whole texts from `memory_get`).
 
 ### What changed in `v8.0.0`
 
-- **Short search answers by default.** `memory_search` limits stored text to `max_total_chars=6_000`, shared across results, with the first five results always showing a passage. The 6,000 limit applies to both `compact` and `response_format="full"`. Validated on independent LongMemEval data (170+170 questions): with a 6,000-character budget and the first five results always showing a passage, **93.5%** of answers are visible in whole conversations and **85.8%** in individual messages, vs 94.1% / 85.8% at 8,000 (8,000 adds only +0.6 pp).
+- **Short search answers by default.** `memory_search` limits stored text to `max_total_chars=6_000`, shared across results, with the first five results always showing a passage in `compact` mode; `response_format="full"` reserves a minimum passage for every matched result, so responses with many hits can exceed `max_total_chars` (`v8.1.0` adds a server-enforced `12,000` caller ceiling). Validated on independent LongMemEval data (170+170 questions): with a 6,000-character budget and the first five results always showing a passage, **93.5%** of answers are visible in whole conversations and **85.8%** in individual messages, vs 94.1% / 85.8% at 8,000 (8,000 adds only +0.6 pp).
 - **Plain-text `render_search_text()`** for compact responses — frame-protected, original characters preserved (e.g. `"10²"` stays `"10²"`), spoofed frames recognised even with fullwidth, combining, and invisible characters. Not loss-free; `response_format="full"` is exact JSON.
 - **Fail-closed `omitted_tail`** — budget-emptied tail hits are omitted only when every key is in the `_SAFE_OMIT_HIT_KEYS` allowlist; any warning, revision flag, quarantine, provenance, confidence, expiry, `later_related` target, or unknown key keeps the hit. `content=None` is never treated as an empty omittable hit.
 - **Compact response format is the default** — default-valued fields, component scores, and repeated trust tags are omitted; every deviation is preserved.
@@ -34,22 +34,22 @@ retrieval, abstention, and graph reasoning.
 - **Zero dependencies** (`dependencies = []`) and **schema v3** (`SCHEMA_VERSION == 3`) preserved.
 - **MemROI benchmark (`v8.0.0`, `v9-season1`, 2026-12-24):** Post-re-audit (`c9cc724`) and `ledgermind 5.10.0` (`f889463`), MnemoCore `v8.0.0` ([PR #33](https://github.com/sl4m3/memroi/pull/33), [leaderboard](https://huggingface.co/spaces/memroi/memroi-leaderboard), [dataset](https://huggingface.co/datasets/memroi/memroi-benchmark/tree/v9-season1)) scores MemROI Index **40.27** (`k=1` **`#2/17`**, range `36.83–42.94`, `Q=0.782`; `k=10` **`#5/17`**), Manual **107.6/110** (`97.8%`, `W=2.4`, `U=0.0`, `stale=0.2`), Judged **108.8/110**, and Literal **100.8/110** (`91.6%`, **`#1/15`** memory arms, zero LLM judge), with `agent×=3.77` (`$0.0387`) and `build×=0.00` (`$0.0000`) — up from `v7.5.0` (`23.56`, `agent×=10.01`, `stale=1.0`). Leader: `ledgermind 5.10.0` (`44.18` `k=1` / `56.83` `k=10`). `24` probes, `5` repeats/arm, `λ=10`, `R=323/24`.
 
-### Release channel status (`v8.0.0`)
+### Release channel status (`v8.1.0`)
 
 | Channel | Status | Notes |
 | --- | --- | --- |
-| GitHub `main` | `8.0.0` | Live (`c69b1b77`, CI green on Python 3.10–3.13) |
-| GitHub Release | `v8.0.0` | Published 2026-12-24 (`release-publish.yml` green) |
-| PyPI (`mnemocore`) | `8.0.0` | Live; `Development Status :: 5 - Production/Stable` |
-| Hugging Face Model (`Granis87/MnemoCore`) | `8.0.0` | Synced via `hf-sync.yml` (`_version.py` == `8.0.0`) |
-| Hugging Face Space (`Granis87/MnemoCore-Demo`) | `8.0.0` | Live (`sdk: static`, synced via `hf-sync.yml`) |
-| Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`) | `8.0.0` | Active (`isLatest: true`), published via GitHub OIDC |
+| GitHub `main` | `8.1.0` | Live (`0a9727dc`, CI green on Python 3.10–3.13) |
+| GitHub Release | `v8.1.0` | Published 2026-12-25 (`release-publish.yml` green) |
+| PyPI (`mnemocore`) | `8.1.0` | Live; `Development Status :: 5 - Production/Stable` |
+| Hugging Face Model (`Granis87/MnemoCore`) | `8.1.0` | Synced via `hf-sync.yml` (`_version.py` == `8.1.0`) |
+| Hugging Face Space (`Granis87/MnemoCore-Demo`) | `8.1.0` | Live (`sdk: static`, synced via `hf-sync.yml`) |
+| Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`) | `8.1.0` | Active (`isLatest: true`), published via GitHub OIDC |
 
-### Planned for `v8.1`
+### Planned for a future release
 
-- **Removal of alternative experimental retriever and projections** (deferred from `v8.0.0`): `DeterministicHybridRetriever`, `MemoryTier`, `TierProjection`, `GraphProjection`, `rebuild_tier_projection`, and `rebuild_graph_projection` in `mnemocore.experimental` remain classified `remove` and are scheduled for removal in `v8.1` unless a benchmark demonstrates a capability not covered by `HybridRetriever` and `ScopedProjectionStore`.
+- **Removal of alternative experimental retriever and projections** (deferred from `v8.0.0` and `v8.1.0`): `DeterministicHybridRetriever`, `MemoryTier`, `TierProjection`, `GraphProjection`, `rebuild_tier_projection`, and `rebuild_graph_projection` in `mnemocore.experimental` remain classified `remove` and are scheduled for removal in a future release unless a benchmark demonstrates a capability not covered by `HybridRetriever` and `ScopedProjectionStore`.
 
-Evidence: Linux CI (`test-v3`, Python 3.10–3.13) reports **2,750 collected / 2,745 passed, 0 failed, 5 skipped** (coverage `88.27%` / `88.26%`); local Windows verification (CPython 3.12) reports **2,750 collected / 2,748 passed, 0 failed, 2 skipped** (plus clean `ruff`, `mypy`, `bandit`, `check_links.py`, and `gen_reference.py --check`). Prior baseline evidence on `v7.5.0` (`ed7af5e`) and `v7.1.0` (`2b63d0e`) is recorded in [TEST_LANES.md](TEST_LANES.md) and [PERFORMANCE.md](PERFORMANCE.md).
+Evidence: Linux CI on `v8.1.0` (`0a9727dc`, run `51784056654`, `test-v3`, Python 3.10–3.13) reports **2,838 collected / 2,833 passed, 0 failed, 5 skipped** (plus green `lint`, `security`, and `packaging-smoke`). Prior baseline evidence on `v8.0.0` (`c69b1b77`: `2,750` collected / `2,745 passed, 5 skipped` Linux CI; `2,748 passed, 2 skipped` Windows), `v7.5.0` (`ed7af5e`), and `v7.1.0` (`2b63d0e`) is recorded in [TEST_LANES.md](TEST_LANES.md) and [PERFORMANCE.md](PERFORMANCE.md).
 
 See [`CHANGELOG.md`](../CHANGELOG.md) for the per-release record,
 [`PERFORMANCE.md`](PERFORMANCE.md) for the single source of benchmark and latency

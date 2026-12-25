@@ -30,9 +30,10 @@ Measured on Linux CI (`ubuntu-latest`, Python 3.10-3.13, `v7.5.0` `ed7af5e`, wor
 | `v7.2.0` CI `test-v3` selection (measured on Windows 11, Python 3.12.10, 2026-12-18: adds JSONL export, `source_revisions_checked`, Wave 0-3 governance, property, fuzz, ops, HTTP-hardening, ASI06, duplicate-folding, multi-query tie-break, Nordic tokenization, preference eval, bitemporal relations, source-state ingestion, sidecar generation, and proposal-queue tests) | **1,679** (1,665 + 14 Hypothesis) |
 | `v7.4.0` (`3a2aa7a`) Linux CI `test-v3` selection (adds `v7.3.0` `observe_memory_inputs()`, receipt `revalidated`, coverage counts, `unavailable_source_ids`, and `v7.4.0` post-review eligibility visibility, `ANCESTOR_NOT_CURRENT`, `prior_quarantine_reason`, single-snapshot reads, `_SnapshotConnection` hardening, `max_depth` parity, and CLI/MCP `observe-inputs`) | **1,805** (`1,801 passed, 4 skipped`, `87.49%` coverage) |
 | `v7.5.0` (`ed7af5e`) Linux CI `test-v3` selection (adds recall completeness beyond candidate budget, repeatable ranking without random IDs, surface corrections `memory_supersede`, selectable Nordic profile, admission precision/secret fixes, shared-file Windows erasure, bundle fidelity, temporal phrase fixes, and `benchmarks/test_longmemeval_retrieval.py`) | **2,061** (`2,057 passed, 4 skipped`, `87.70%` coverage) |
-| Current `v8.0.0` local Windows CI `test-v3` selection (adds compact search, plain-text MCP rendering, `later_related` per-query anchors, `omitted_tail`, `recall-hook`, hardened snippet extraction, `benchmarks/test_changed_values_eval.py`, and `benchmarks/test_aba_comparison_bench.py`) | **2,750** (`2,748 passed, 2 skipped`, Windows CPython 3.12) |
+| `v8.0.0` (`c69b1b77`) Linux CI `test-v3` selection (adds compact search, plain-text MCP rendering, `later_related` per-query anchors, `omitted_tail`, `recall-hook`, hardened snippet extraction, `benchmarks/test_changed_values_eval.py`, and `benchmarks/test_aba_comparison_bench.py`) | **2,750** (`2,745 passed, 5 skipped` Linux CI 3.10–3.13; `2,748 passed, 2 skipped` Windows) |
+| Current `v8.1.0` (`0a9727dc`) Linux CI `test-v3` selection (run `51784056654`, adds repaired search defaults, server-enforced `max_total_chars` ceiling, import tombstone guard, CLI `erase`, non-`episode` supersession, MCP `source_ids`, and recall-hook/framing hardening) | **2,838** (`2,833 passed, 5 skipped`, Python 3.10–3.13) |
 
-The Hypothesis property and fuzz tests live in `tests/test_binary_hdv_properties.py` (4), `tests/test_security_and_core_properties.py` (5 Hypothesis + 1 unit), and `tests/integrations/test_mcp_and_bundle_fuzz.py` (5 Hypothesis + 1 unit). On `v7.5.0` (`ed7af5e`), Linux CI Python 3.10, 3.11, 3.12, and 3.13 all reported `2,057 passed, 4 skipped` with `87.70%` coverage (`fail_under = 80`). Update the `v8.0.0` row with Linux CI counts and coverage after the release PR runs.
+The Hypothesis property and fuzz tests live in `tests/test_binary_hdv_properties.py` (4), `tests/test_security_and_core_properties.py` (5 Hypothesis + 1 unit), and `tests/integrations/test_mcp_and_bundle_fuzz.py` (5 Hypothesis + 1 unit). On `v8.1.0` (`0a9727dc`, run `51784056654`), Linux CI Python 3.10, 3.11, 3.12, and 3.13 all reported `2,833 passed, 5 skipped` (`fail_under = 80`).
 
 ---
 
@@ -41,7 +42,7 @@ The Hypothesis property and fuzz tests live in `tests/test_binary_hdv_properties
 ### Linux / macOS (bash / zsh)
 
 ```bash
-# CI-equivalent test suite (2,750 collected on v8.0.0 Windows; Linux CI verifies Python 3.10-3.13)
+# CI-equivalent test suite (2,838 collected on v8.1.0 Linux CI, Python 3.10-3.13)
 PYTHONPATH=src python -m pytest \
   tests/agent_memory \
   tests/hybrid \
