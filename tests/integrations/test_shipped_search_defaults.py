@@ -428,10 +428,65 @@ def test_with_reformulations_the_period_is_dropped_only_when_all_are_empty(
     assert [hit["id"] for hit in response["results"]] == [port]
     assert "all dates" in response["time_window"]
 
-    # An undated wording answers by itself, so no period had to be dropped.
+    # MCP treats an undated wording as another way of asking the dated question.
     response = _mcp(db, {"query": dated[0], "queries": ["database port"]})
     assert [hit["id"] for hit in response["results"]] == [port]
-    assert "time_window" not in response
+    assert "all dates" in response["time_window"]
+
+    # Python callers can still ask independent questions by default.
+    with SyncHybridMemoryRuntime.open(db, scope=SCOPE) as rt:
+        independent = rt.recall_multi_query(SCOPE, dated[0], queries=["database port"])
+        assert [hit.memory.id for hit in independent.results] == [port]
+        strict = rt.recall_multi_query(
+            SCOPE, dated[0], queries=["database port"], inherit_primary_period=True
+        )
+        assert not strict.results
+
+
+@pytest.mark.parametrize("day", ["yesterday", "igår", "today", "idag"])
+def test_undated_reformulations_respect_scheduled_change(
+    db: Path, write: Callable[..., Any], day: str
+) -> None:
+    ((old, _),) = write(
+        "Production database port is 5432.",
+        days_ago=90,
+        kind=MemoryKind.FACT,
+        valid_from=_in_days(-90),
+    )
+    with SyncAgentMemory.open(db, scope=SCOPE) as mem:
+        mem.supersede(
+            old, "Production database port is 6432.", effective_at=_in_days(30)
+        )
+    args = {
+        "query": f"production database port {day}",
+        "queries": ["database port", "database port number", "production port"],
+    }
+    response = _mcp(db, args)
+    assert [hit["id"] for hit in response["results"]] == [old]
+    assert "time_window" not in response and "later_related" not in response
+
+
+@pytest.mark.parametrize("response_format", ["full", "compact"])
+@pytest.mark.parametrize("queries", [[], ["kiln firing temperature"]])
+def test_dropped_period_still_excludes_future_hints(
+    db: Path, write: Callable[..., Any], response_format: str, queries: list[str]
+) -> None:
+    write("The firing temperature of the kiln is 1010 C.", days_ago=90)
+    write(
+        "Checked the kiln: a firing temperature of 1010 C is right for the kiln.",
+        days_ago=80,
+    )
+    write("Done. Kiln **1010 -> 1040**.", days_ago=60, valid_from=_in_days(30))
+    response = _mcp(
+        db,
+        {
+            "query": "What is the firing temperature of the kiln today?",
+            "queries": queries,
+            "response_format": response_format,
+        },
+    )
+    assert len(response["results"]) == 2
+    assert "later_related" not in response
 
 
 @pytest.mark.parametrize(
@@ -560,6 +615,44 @@ def test_an_answer_from_all_dates_points_to_later_changes(
     ]
     assert dated["later_related"] == undated["later_related"]
 
+    # Keep eligible hints for a shared period, but skip ambiguous links
+    # when each wording explicitly names a different time window.
+    for day, expected in (("idag", True), ("yesterday", False)):
+        mixed = _mcp(
+            db,
+            {
+                "query": f"{question} today?",
+                "limit": 2,
+                "queries": [f"kiln firing temperature {day}"],
+            },
+        )
+        assert "all dates" in mixed["time_window"]
+        assert bool(mixed.get("later_related")) is expected
+
+
+def test_explicit_reformulation_keeps_its_own_period(
+    db: Path, write: Callable[..., Any]
+) -> None:
+    ((old, _),) = write(
+        "Production database port is 5432.",
+        days_ago=90,
+        kind=MemoryKind.FACT,
+        valid_from=_in_days(-90),
+    )
+    with SyncAgentMemory.open(db, scope=SCOPE) as mem:
+        new = mem.supersede(
+            old, "Production database port is 6432.", effective_at=_in_days(30)
+        )
+    result = _mcp(
+        db,
+        {
+            "query": "database port today",
+            "queries": [f"database port on {_in_days(45)[:10]}"],
+        },
+    )
+    assert {hit["id"] for hit in result["results"]} == {old, new.id}
+    assert "later_related" not in result
+
 
 def test_no_search_is_repeated_when_the_periods_are_dropped(
     db: Path, write: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
@@ -577,7 +670,7 @@ def test_no_search_is_repeated_when_the_periods_are_dropped(
     response = _mcp(db, {"query": queries[0], "queries": queries[1:]})
 
     assert "all dates" in response["time_window"]
-    assert searches == [*queries, "database port", "which port"]
+    assert searches == [*queries, "database port", "which port", "lunch menu"]
 
 
 def test_searches_at_the_same_time_keep_their_own_notes(

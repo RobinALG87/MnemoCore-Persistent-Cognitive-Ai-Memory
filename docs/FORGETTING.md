@@ -1,6 +1,6 @@
-# Memory Lifecycle, Decay, Quarantine & Cryptographic Erasure — v7.0.0
+# Memory Lifecycle, Decay, Quarantine & Cryptographic Erasure — v8.2.0
 
-MnemoCore v7.0.0 replaces legacy spaced repetition with **four explicit, auditable lifecycle and forgetting levers** designed for agent safety, counterfactual quality, and provable GDPR deletion.
+MnemoCore v8.2.0 replaces legacy spaced repetition with **four explicit, auditable lifecycle and forgetting levers** designed for agent safety, counterfactual quality, and provable GDPR deletion.
 
 ---
 
@@ -74,7 +74,7 @@ await mem.restore(suspect_id, reason="verified against primary source")
 
 ## 4. Counterfactual Utility Retirement & Dormancy
 
-Verified outcomes (`OutcomeSource.COUNTERFACTUAL` / `OutcomeSource.VERIFIED_CHECK`) drive automatic suppression of harmful memories without discarding audit trails:
+Verified outcomes (`OutcomeSource.COUNTERFACTUAL` / `OutcomeSource.VERIFIED_CHECK`) mark harmful memories in `memory_utility` without discarding audit trails. **Search does not act on these marks by itself.** Per-model hiding applies where a model is named: `--model` for the CLI and the MCP server, or `hidden_memory_ids=memory.hidden_for(model_id)` in Python. To leave out globally retired memories, pass `UtilityLedger.retired_ids(scope)` as `hidden_memory_ids`:
 
 - **2-distinct-task rule**: `PrunePolicy` requires `>= 2` distinct harmful `task_id`s and posterior `<= 0.3` before setting `retired = 1`.
 - **Cross-model isolation**: If a memory helps one model while harming another, global retirement is blocked (`retired = 0`) and `memory_utility_context.hidden` hides it only for the harmed model.

@@ -23,7 +23,7 @@ from .blocks import get_block as _get_block
 from .blocks import list_blocks as _list_blocks
 from .blocks import replace_block as _replace_block
 from .blocks import upsert_block as _upsert_block
-from .context import CONTEXT_LEVELS
+from .context import CONTEXT_LEVELS, holds_now
 from .erasure import ErasureReceipt, database_operation_lock, physically_erase
 from .errors import (
     ClosedStoreError,
@@ -89,6 +89,7 @@ from .sqlite_writes import (
     _connect,
     _connection_scope,
     _ConnectionHolder,
+    _counts,
     _forget,
     _get,
     _history,
@@ -99,11 +100,13 @@ from .sqlite_writes import (
     _register_connection_holder,
     _remember,
     _remember_many,
+    _replaced_after,
     _supersede,
     _thaw_json,
     _unregister_connection_holder,
+    _written_with_key,
 )
-from .store import MemoryWrite
+from .store import MemoryStore, MemoryWrite
 from .utility import OutcomeSource, PrunePolicy, UtilityLedger, UtilityStats
 
 if TYPE_CHECKING:
@@ -300,7 +303,7 @@ def _compile_context_sqlite(
             ids_by_scope: dict[MemoryScope, dict[str, None]] = {}
             for results in results_by_level.values():
                 for result in results:
-                    if result.memory.status is MemoryStatus.ACTIVE:
+                    if holds_now(result.memory):
                         ids_by_scope.setdefault(result.memory.scope, {})[
                             result.memory.id
                         ] = None
@@ -537,6 +540,36 @@ class SQLiteMemoryStore:
         whose mark equals the one in *known*, so only changed rows are decoded.
         """
         return await self._run(_active_changes, scope, known, limit=limit)
+
+    async def counts(
+        self, scope: MemoryScope
+    ) -> builtins.list[tuple[MemoryStatus, MemoryKind, int]]:
+        """Return how many records the scope has of each status and kind."""
+        return await self._run(_counts, scope)
+
+    async def written_with_key(
+        self, scope: MemoryScope, idempotency_key: str, *, superseding: bool = False
+    ) -> Optional[MemoryRecord]:
+        """Return the memory that a write with *idempotency_key* made, or ``None``.
+
+        With *superseding*, one that ``supersede()`` made counts as well.
+        """
+        return await self._run(
+            _written_with_key, scope, idempotency_key, superseding=superseding
+        )
+
+    async def replaced_after(
+        self, scope: MemoryScope, moment: datetime, *, limit: Optional[int] = None
+    ) -> builtins.list[tuple[MemoryRecord, tuple[str, ...]]]:
+        """Return superseded records whose validity ends after *moment*.
+
+        A correction can be made ahead of time: until it takes effect the old
+        record holds. Each record comes with the ids of its replacements. When
+        *limit* is ``None`` (the default), all matching rows are returned so
+        future-dated corrections are never silently truncated. When an integer
+        *limit* is given, records ending soonest are returned first.
+        """
+        return await self._run(_replaced_after, scope, moment, limit=limit)
 
     async def lexical_candidates(
         self,
@@ -1271,3 +1304,21 @@ __all__ = [
     "_thaw_json",
     "fingerprint_similarity",
 ]
+
+
+def store_read(store: MemoryStore, name: str) -> Callable[..., Any] | None:
+    """Return the store's optional read method *name*, or ``None``.
+
+    :class:`SQLiteMemoryStore` reads its tables directly there. When ``list()`` is
+    overridden, to hide records for example, those reads would go around it.
+    """
+    method = getattr(store, name, None)
+    if not callable(method):
+        return None
+    native = getattr(method, "__func__", None) is getattr(SQLiteMemoryStore, name)
+    list_is_native = getattr(
+        store.list, "__func__", None
+    ) is SQLiteMemoryStore.list and getattr(store.list, "__self__", None) is getattr(
+        method, "__self__", None
+    )
+    return method if list_is_native or not native else None

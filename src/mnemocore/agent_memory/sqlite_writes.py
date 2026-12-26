@@ -13,7 +13,7 @@ import weakref
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 from uuid import uuid4
@@ -1628,6 +1628,106 @@ def _list(
     except sqlite3.Error as error:
         raise StorageError(f"Failed to list memories from {path}: {error}") from error
     return [_row_to_record(path, row) for row in rows]
+
+
+def _counts(
+    path: Path, scope: MemoryScope
+) -> list[tuple[MemoryStatus, MemoryKind, int]]:
+    """Count the records of *scope* by status and kind."""
+    try:
+        with _connection_scope(path) as connection:
+            rows = connection.execute(
+                "SELECT status, kind, COUNT(*) FROM memories "
+                "WHERE scope_key = ? GROUP BY status, kind",
+                (scope.scope_key,),
+            ).fetchall()
+    except sqlite3.Error as error:
+        raise StorageError(f"Failed to count memories in {path}: {error}") from error
+    try:
+        return [(MemoryStatus(row[0]), MemoryKind(row[1]), row[2]) for row in rows]
+    except ValueError as error:
+        raise StorageError(f"Unknown status or kind in {path}: {error}") from error
+
+
+def _written_with_key(
+    path: Path, scope: MemoryScope, idempotency_key: str, *, superseding: bool
+) -> Optional[MemoryRecord]:
+    """Return the memory that an earlier write with *idempotency_key* made."""
+    key = _validate_idempotency_key(idempotency_key)
+    try:
+        with _connection_scope(path) as connection:
+            connection.row_factory = sqlite3.Row
+            row = connection.execute(
+                "SELECT * FROM memory_events "
+                "WHERE scope_key = ? AND idempotency_key = ?",
+                (scope.scope_key, key),
+            ).fetchone()
+            if row is None:
+                return None
+            event = _row_to_event(path, row)
+            memory_id = event.memory_id
+            if event.event_type is MemoryEventType.SUPERSEDED and superseding:
+                memory_id = parse_superseded_payload(event, path=path).replacement.id
+            elif event.event_type is not MemoryEventType.REMEMBERED:
+                return None
+            written = connection.execute(
+                "SELECT * FROM memories WHERE scope_key = ? AND id = ?",
+                (scope.scope_key, memory_id),
+            ).fetchone()
+    except sqlite3.Error as error:
+        raise StorageError(f"Failed to read memories in {path}: {error}") from error
+    return None if written is None else _row_to_record(path, written)
+
+
+def _replaced_after(
+    path: Path, scope: MemoryScope, moment: datetime, *, limit: Optional[int] = None
+) -> list[tuple[MemoryRecord, tuple[str, ...]]]:
+    """Read the superseded records that hold beyond *moment*, earliest end first.
+
+    Each comes with the ids of the records that replace it. When *limit* is
+    ``None``, all matching rows are returned so future-dated corrections are
+    never silently truncated.
+    """
+    if limit is not None and (
+        isinstance(limit, bool) or not isinstance(limit, int) or limit < 0
+    ):
+        raise ValidationError("limit must be a non-negative integer")
+    # Stored offsets differ, so the text comparison leaves a margin of two days.
+    try:
+        margin = moment.astimezone(timezone.utc) - timedelta(days=2)
+    except OverflowError:  # Next to the first or last year there is.
+        margin = moment.replace(tzinfo=timezone.utc)
+    from_day = margin.date().isoformat()
+    sql = f"""{_SELECT_WITH_PRIOR_INTERVAL}
+        WHERE m.scope_key = ? AND m.status = ? AND m.valid_to >= ?
+        ORDER BY m.valid_to ASC, m.id ASC
+    """
+    parameters: list[Any] = [scope.scope_key, MemoryStatus.SUPERSEDED.value, from_day]
+    if limit is not None:
+        sql += " LIMIT ?"
+        parameters.append(limit)
+    try:
+        with _connection_scope(path) as connection:
+            connection.row_factory = sqlite3.Row
+            rows = connection.execute(sql, parameters).fetchall()
+            records = [_row_to_record(path, row) for row in rows]
+            return [
+                (
+                    record,
+                    tuple(
+                        row["source_id"]
+                        for row in connection.execute(
+                            "SELECT source_id FROM memory_relations WHERE scope_key = ? "
+                            "AND target_id = ? AND relation_type = 'supersedes'",
+                            (scope.scope_key, record.id),
+                        )
+                    ),
+                )
+                for record in records
+                if record.valid_to is not None and record.valid_to > moment
+            ]
+    except sqlite3.Error as error:
+        raise StorageError(f"Failed to list memories in {path}: {error}") from error
 
 
 def _active_changes(

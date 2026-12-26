@@ -542,6 +542,42 @@ def _component(
     return component
 
 
+def _drop_reasons_of_erased_relations(
+    connection: sqlite3.Connection, scope_key: str
+) -> None:
+    """Erase why a relation ended when the relation itself is gone.
+
+    The event stands on the memory that the relation started from, which may stay,
+    but the reason is free text and can be about the erased one.
+    """
+    relations = {
+        row[0]
+        for row in connection.execute(
+            "SELECT id FROM memory_relations WHERE scope_key = ?", (scope_key,)
+        )
+    }
+    changed: list[tuple[str, str, str]] = []
+    for event_id, payload_json in connection.execute(
+        "SELECT id, payload_json FROM memory_events "
+        "WHERE scope_key = ? AND event_type = 'relation_invalidated'",
+        (scope_key,),
+    ):
+        payload = json.loads(payload_json)
+        if payload.get("relation_id") not in relations and "reason" in payload:
+            del payload["reason"]
+            changed.append(
+                (
+                    json.dumps(payload, sort_keys=True, separators=(",", ":")),
+                    event_id,
+                    scope_key,
+                )
+            )
+    connection.executemany(
+        "UPDATE memory_events SET payload_json = ? WHERE id = ? AND scope_key = ?",
+        changed,
+    )
+
+
 def physically_erase(
     path: Path,
     scope_key: str,
@@ -802,6 +838,7 @@ def physically_erase(
                         f"DELETE FROM memory_events WHERE scope_key = ? AND id IN ({event_marks})",
                         (scope_key, *event_chunk),
                     )
+            _drop_reasons_of_erased_relations(rewritten, scope_key)
             for trigger_name in (
                 "trg_memory_events_immutable_delete",
                 "trg_memory_events_immutable_update",

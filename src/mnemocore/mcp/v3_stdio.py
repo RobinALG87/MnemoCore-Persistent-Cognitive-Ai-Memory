@@ -64,9 +64,11 @@ from mnemocore.agent_memory.admission import (
     AdmissionFilter,
     _scan_metadata_for_secrets,
     admit_or_skip,
+    earlier_write,
+    records_valid_at,
 )
 from mnemocore.agent_memory.metadata_validation import validate_bounded_metadata
-from mnemocore.agent_memory.models import SourceRevision
+from mnemocore.agent_memory.models import SourceRevision, utc_now
 from mnemocore.agent_memory.recall_keywords import (
     MAX_KEYWORD_CHARS,
     MAX_RECALL_KEYWORDS,
@@ -2008,6 +2010,7 @@ class V3StdioMCPServer:
                 kind=kind_filter,
                 abstention=AbstentionConfig(enabled=True) if use_abstention else None,
                 drop_empty_time_window=True,
+                inherit_primary_period=True,
             )
             # Read before the next await: another call may search meanwhile.
             observability = asdict(self._runtime.last_retrieval_observability)
@@ -2240,12 +2243,23 @@ class V3StdioMCPServer:
                     if self._admission_filter is None:
                         raise RuntimeError("Admission filter is not initialized")
                     self._screen_write(content, metadata)
-                    if self._admission_filter.config.dedup_enabled:
+                    if (
+                        self._admission_filter.config.dedup_enabled
+                        and await earlier_write(
+                            self._memory,
+                            self._scope,
+                            # As remember_derived() reads it.
+                            (idempotency_key or "").strip() or None,
+                        )
+                        is None
+                    ):
                         existing = await self._memory.list(
                             status=MemoryStatus.ACTIVE,
                             limit=self._admission_filter.config.dedup_candidate_limit,
                         )
-                        dedup = self._admission_filter.evaluate_dedup(content, existing)
+                        dedup = self._admission_filter.evaluate_dedup(
+                            content, records_valid_at(existing, utc_now())
+                        )
                         if not dedup.admitted:
                             detail = (
                                 f" of {dedup.duplicate_of}"
@@ -2732,7 +2746,7 @@ class V3StdioMCPServer:
                         "isError": True,
                     },
                 )
-            except (AgentMemoryError, ValueError, TypeError) as exc:
+            except (AgentMemoryError, OverflowError, TypeError, ValueError) as exc:
                 return _jsonrpc_result(
                     req_id,
                     {

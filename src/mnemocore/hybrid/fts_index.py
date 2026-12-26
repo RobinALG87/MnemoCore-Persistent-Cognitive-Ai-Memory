@@ -21,6 +21,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from mnemocore.agent_memory import MemoryRecord, MemoryScope
@@ -45,6 +46,8 @@ _CREATE_FTS_MEMORIES = """
         memory_id UNINDEXED,
         content,
         keywords,
+        observed UNINDEXED,
+        created UNINDEXED,
         tokenize='unicode61'
     )
 """
@@ -54,9 +57,15 @@ _CREATE_FTS_MEMORIES_NO_DIACRITIC_FOLD = """
         memory_id UNINDEXED,
         content,
         keywords,
+        observed UNINDEXED,
+        created UNINDEXED,
         tokenize='unicode61 remove_diacritics 0'
     )
 """
+_INSERT_FTS_MEMORY = (
+    "INSERT INTO fts_memories (memory_id, content, keywords, observed, created) "
+    "VALUES (?, ?, ?, ?, ?)"
+)
 #: Search profiles. ``sv``, ``no`` and ``nordic`` are the same profile, and so are
 #: ``en`` and ``default``.
 SEARCH_LANGUAGES = ("default", "en", "nordic", "no", "sv")
@@ -222,12 +231,12 @@ def fts5_available() -> bool:
     return _FTS5_AVAILABLE
 
 
-def _tokens(text: str, *, nordic: bool) -> list[str]:
+def _tokens(text: str) -> list[str]:
     """Return the lowercased words of *text*.
 
-    In a Nordic index ``o`` followed by a separate mark is the letter ``ö``.
+    ``o`` followed by a separate mark is the letter ``ö``, not the end of a word.
     """
-    if nordic:
+    if not text.isascii():
         text = normalize_text("NFC", text)
     return _TOKEN_RE.findall(text.casefold())
 
@@ -238,7 +247,7 @@ def _tokenize(
     *,
     stem_nordic: bool = False,
 ) -> tuple[str, ...]:
-    raw = tuple(_tokens(text, nordic=stem_nordic))
+    raw = tuple(_tokens(text))
     if not raw:
         return ()
     filtered = tuple(tok for tok in raw if tok not in stopwords)
@@ -249,10 +258,19 @@ def _tokenize(
 
 
 def _prepare_fts_text(text: str, *, stem_nordic: bool) -> str:
-    """Return text prepared for FTS5 indexing (identity for default/English)."""
-    if not stem_nordic or not text:
+    """Return text prepared for FTS5 indexing.
+
+    For default/English mode, folds ``ß``/``ẞ`` to ``ss`` to match
+    :func:`_tokens` (``str.casefold``), since SQLite FTS5 ``unicode61`` does
+    not fold sharp S.
+    """
+    if not text:
         return text
-    tokens = _tokens(text, nordic=True)
+    if not stem_nordic:
+        if "ß" in text or "ẞ" in text:
+            return text.replace("ß", "ss").replace("ẞ", "ss")
+        return text
+    tokens = _tokens(text)
     if not tokens:
         return text
     return " ".join(stem_nordic_token(tok) for tok in tokens)
@@ -261,6 +279,22 @@ def _prepare_fts_text(text: str, *, stem_nordic: bool) -> str:
 def _keyword_text(record: MemoryRecord) -> str:
     """Indexed keyword text for *record* (empty when it has none or invalid ones)."""
     return " ".join(recall_keywords_of(record.metadata))
+
+
+_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_ONE_MICROSECOND = timedelta(microseconds=1)
+
+
+def _epoch_microseconds(moment: datetime) -> int:
+    """Return exact integer microseconds since UTC epoch without ``.timestamp()``."""
+    return (moment - _EPOCH_UTC) // _ONE_MICROSECOND
+
+
+def _arrival(record: MemoryRecord) -> tuple[int, int]:
+    """Return when *record* was observed and created, to put the newest of equals first."""
+    return _epoch_microseconds(record.observed_at), _epoch_microseconds(
+        record.created_at
+    )
 
 
 def _any_of(words: Sequence[str]) -> str:
@@ -364,6 +398,7 @@ class ScopedFTSIndex:
         # Fallback in-memory corpus: memory_id -> weighted term frequency
         # (content tokens count 1, keyword tokens KEYWORD_COLUMN_WEIGHT).
         self._fallback_docs: dict[str, dict[str, float]] = {}
+        self._fallback_arrival: dict[str, tuple[int, int]] = {}
         self._fallback_lengths: dict[str, float] = {}
         self._doc_count = 0
 
@@ -450,7 +485,7 @@ class ScopedFTSIndex:
             # A saved index holds stems, so other rules make it unsearchable.
             stored_stemmer = int(conn.execute("PRAGMA user_version").fetchone()[0])
             needs_rebuild = existing is not None and (
-                "keywords" not in existing_sql
+                "observed" not in existing_sql
                 or (self._nordic and "remove_diacritics 0" not in existing_sql)
                 or (not self._nordic and "remove_diacritics 0" in existing_sql)
                 or (self._nordic and stored_stemmer != _NORDIC_STEMMER_VERSION)
@@ -552,9 +587,13 @@ class ScopedFTSIndex:
                             _keyword_text(record), stem_nordic=self._nordic
                         )
                         cur = conn.execute(
-                            "INSERT INTO fts_memories (memory_id, content, keywords) "
-                            "VALUES (?, ?, ?)",
-                            (record.id, indexed_content, indexed_keywords),
+                            _INSERT_FTS_MEMORY,
+                            (
+                                record.id,
+                                indexed_content,
+                                indexed_keywords,
+                                *_arrival(record),
+                            ),
                         )
                         doc_rows.append((record.id, record.content, cur.lastrowid))
                     conn.executemany(
@@ -563,6 +602,7 @@ class ScopedFTSIndex:
                     )
             else:
                 self._fallback_docs.clear()
+                self._fallback_arrival.clear()
                 self._fallback_lengths.clear()
                 for record in materialized:
                     self._index_fallback(record)
@@ -605,9 +645,13 @@ class ScopedFTSIndex:
                         _keyword_text(record), stem_nordic=self._nordic
                     )
                     cur = conn.execute(
-                        "INSERT INTO fts_memories (memory_id, content, keywords) "
-                        "VALUES (?, ?, ?)",
-                        (record.id, indexed_content, indexed_keywords),
+                        _INSERT_FTS_MEMORY,
+                        (
+                            record.id,
+                            indexed_content,
+                            indexed_keywords,
+                            *_arrival(record),
+                        ),
                     )
                     conn.execute(
                         "INSERT OR REPLACE INTO fts_docs (memory_id, content, fts_rowid) VALUES (?, ?, ?)",
@@ -638,6 +682,7 @@ class ScopedFTSIndex:
                 weights[token] = weights.get(token, 0.0) + KEYWORD_COLUMN_WEIGHT
             length += KEYWORD_COLUMN_WEIGHT * len(keyword_tokens)
         self._fallback_docs[record.id] = weights
+        self._fallback_arrival[record.id] = _arrival(record)
         self._fallback_lengths[record.id] = length
 
     def delete(self, memory_id: str) -> None:
@@ -674,6 +719,7 @@ class ScopedFTSIndex:
             else:
                 if memory_id in self._fallback_docs:
                     del self._fallback_docs[memory_id]
+                    del self._fallback_arrival[memory_id]
                     del self._fallback_lengths[memory_id]
                     self._doc_count = max(0, self._doc_count - 1)
 
@@ -684,7 +730,7 @@ class ScopedFTSIndex:
         """
         terms = (
             stem_nordic_token(token) if self._nordic else token
-            for token in _tokens(query, nordic=self._nordic)
+            for token in _tokens(query)
             if token not in self._stopwords
         )
         return tuple(dict.fromkeys(terms))[:_MAX_QUERY_TERMS]
@@ -699,7 +745,7 @@ class ScopedFTSIndex:
         """
         words = [
             token
-            for token in dict.fromkeys(_tokens(query, nordic=self._nordic))
+            for token in dict.fromkeys(_tokens(query))
             if token not in self._stopwords
         ][:_MAX_QUERY_TERMS]
         beginnings: dict[str, None] = {}
@@ -724,7 +770,7 @@ class ScopedFTSIndex:
             else stem_nordic_token(token)
             if self._nordic
             else token
-            for token in _tokens(text, nordic=self._nordic)
+            for token in _tokens(text)
         )
 
     def document_counts(self, words: Sequence[str]) -> dict[str, int]:
@@ -774,6 +820,7 @@ class ScopedFTSIndex:
             before = self._doc_count
             if not self._use_fts5:
                 docs, lengths = dict(self._fallback_docs), dict(self._fallback_lengths)
+                arrival = dict(self._fallback_arrival)
                 try:
                     for record in materialized:
                         self._index_fallback(record)
@@ -781,6 +828,7 @@ class ScopedFTSIndex:
                     yield
                 finally:
                     self._fallback_docs, self._fallback_lengths = docs, lengths
+                    self._fallback_arrival = arrival
                     self._doc_count = before
                 return
             conn = self._require_open_conn()
@@ -788,14 +836,14 @@ class ScopedFTSIndex:
             try:
                 for record in materialized:
                     conn.execute(
-                        "INSERT INTO fts_memories (memory_id, content, keywords) "
-                        "VALUES (?, ?, ?)",
+                        _INSERT_FTS_MEMORY,
                         (
                             record.id,
                             _prepare_fts_text(record.content, stem_nordic=self._nordic),
                             _prepare_fts_text(
                                 _keyword_text(record), stem_nordic=self._nordic
                             ),
+                            *_arrival(record),
                         ),
                     )
                 self._doc_count = before + len(materialized)
@@ -806,7 +854,7 @@ class ScopedFTSIndex:
 
     def has_search_words(self, text: str) -> bool:
         """Return whether *text* holds a word that a search looks for."""
-        tokens = _tokens(text, nordic=is_nordic(self.language))
+        tokens = _tokens(text)
         return any(token not in self.stopwords for token in tokens)
 
     def search(
@@ -849,7 +897,7 @@ class ScopedFTSIndex:
             SELECT memory_id, bm25(fts_memories, 0.0, 1.0, ?) AS rank_score
             FROM fts_memories
             WHERE fts_memories MATCH ?
-            ORDER BY rank_score ASC, memory_id ASC
+            ORDER BY rank_score ASC, observed DESC, created DESC, memory_id ASC
             LIMIT ?
             """,
             (KEYWORD_COLUMN_WEIGHT, fts_expr, limit),
@@ -933,7 +981,10 @@ class ScopedFTSIndex:
             if matched_any:
                 scored.append((bm25_val, memory_id))
 
-        scored.sort(key=lambda item: (-item[0], item[1]))
+        scored.sort(key=lambda item: item[1])
+        scored.sort(
+            key=lambda item: (item[0], self._fallback_arrival[item[1]]), reverse=True
+        )
         top_hits = scored[:limit]
         scaled = _calibrated_scores(
             [bm25_val for bm25_val, _ in top_hits],

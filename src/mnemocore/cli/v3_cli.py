@@ -815,7 +815,12 @@ _EXISTING_DB_REQUIRED_COMMANDS = frozenset(
         "history",
         "manifest",
         "observe-inputs",
+        "quarantine",
+        "relation",
+        "restore",
+        "revalidate",
         "supersede",
+        "trace-downstream",
         "verify",
     }
 )
@@ -871,10 +876,10 @@ def _resolve_common(args: argparse.Namespace) -> tuple[str, MemoryScope, bool]:
         raise ValueError(
             f"--db path points to a directory, expected a SQLite database file: {db_path}"
         )
-    if (
-        getattr(args, "command", None) in _EXISTING_DB_REQUIRED_COMMANDS
-        and not Path(db_path).exists()
-    ):
+    needs_database = args.command in _EXISTING_DB_REQUIRED_COMMANDS or (
+        args.command == "blocks" and args.blocks_command != "set"
+    )
+    if needs_database and not Path(db_path).exists():
         raise ValueError(
             f"--db database file does not exist: {db_path} "
             f"('{args.command}' never creates one; check the path)"
@@ -2058,6 +2063,7 @@ def main(
         DreamProviderError,
         FileNotFoundError,
         OSError,
+        OverflowError,
         RecursionError,
         ValueError,
         json.JSONDecodeError,

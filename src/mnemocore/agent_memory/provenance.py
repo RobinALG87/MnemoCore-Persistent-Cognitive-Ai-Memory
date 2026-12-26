@@ -282,8 +282,12 @@ def derive_provenance(
     """Compute monotonic derived provenance without trust laundering or caveat loss.
 
     The effective trust is never higher than the minimum trust rank across
-    ``requested_trust`` and every source record's extracted trust. All source
-    caveats and ``extra_caveats`` are preserved and deduplicated.
+    ``requested_trust`` and every source record's extracted trust. Source caveats
+    and ``extra_caveats`` are deduplicated and preserved. Beyond
+    ``MAX_CAVEAT_COUNT``, source caveats are left out and one line says how many;
+    ``extra_caveats`` stay unless they fill ``MAX_CAVEAT_COUNT`` while sources
+    also carry caveats, in which case one slot is reserved for the truncation
+    marker.
     """
     if not isinstance(requested_trust, SourceTrust):
         raise ValidationError("requested_trust must be a SourceTrust")
@@ -322,13 +326,31 @@ def derive_provenance(
                     seen_caveats.add(caveat)
                     caveats.append(caveat)
 
+    own_caveats: list[str] = []
     for raw_caveat in extra_caveats:
         if not isinstance(raw_caveat, str) or not raw_caveat.strip():
             raise ValidationError("extra_caveats entries must be non-blank strings")
         cleaned = raw_caveat.strip()
         if cleaned not in seen_caveats:
             seen_caveats.add(cleaned)
-            caveats.append(cleaned)
+            own_caveats.append(cleaned)
+
+    kept = MAX_CAVEAT_COUNT - len(own_caveats) - 1
+    if len(caveats) + len(own_caveats) > MAX_CAVEAT_COUNT:
+        if kept >= 0:
+            # Each source is valid by itself; say what is missing instead of failing.
+            # The writer's own caveats stay: no source has them.
+            caveats[kept:] = [
+                f"{len(caveats) - kept} more caveats left out; see the sources"
+            ]
+        elif caveats and len(own_caveats) == MAX_CAVEAT_COUNT:
+            # Caller filled MAX_CAVEAT_COUNT while sources also carry caveats;
+            # reserve one slot for the truncation marker so the output stays
+            # within MAX_CAVEAT_COUNT without silently dropping source loss.
+            omitted = len(caveats) + 1
+            own_caveats = own_caveats[: MAX_CAVEAT_COUNT - 1]
+            caveats = [f"{omitted} more caveats left out; see the sources"]
+    caveats.extend(own_caveats)
 
     effective_trust = requested_trust
     if source_trusts:

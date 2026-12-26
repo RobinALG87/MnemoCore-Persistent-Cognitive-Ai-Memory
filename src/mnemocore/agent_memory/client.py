@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Optional, TypeGuard, TypeVar
 from uuid import uuid4
 
 from .blocks import MemoryBlock
-from .context import CONTEXT_LEVELS, compile_context_pack
+from .context import CONTEXT_LEVELS, compile_context_pack, holds_now
 from .erasure import ErasureReceipt
 from .errors import (
     AgentMemoryError,
@@ -316,10 +316,7 @@ async def _recall_source_revisions(
     ids_by_scope: dict[MemoryScope, dict[str, None]] = {}
     for results in results_by_level.values():
         for result in results:
-            if (
-                isinstance(result, RecallResult)
-                and result.memory.status is MemoryStatus.ACTIVE
-            ):
+            if isinstance(result, RecallResult) and holds_now(result.memory):
                 memory = result.memory
                 ids_by_scope.setdefault(memory.scope, {})[memory.id] = None
     revisions: dict[str, SourceRevision] = {}

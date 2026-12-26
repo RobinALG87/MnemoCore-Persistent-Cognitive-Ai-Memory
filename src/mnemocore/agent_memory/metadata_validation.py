@@ -43,9 +43,9 @@ def _validate_metadata_key(key: Any, *, path: str) -> None:
     if not isinstance(key, str):
         raise ValueError(f"Metadata key at '{path}' must be a string")
     if len(key) > METADATA_MAX_KEY_LENGTH:
-        raise ValueError(f"Metadata key '{key[:20]}...' is too long")
+        raise ValueError(f"Metadata key {key[:20] + '...'!r} is too long")
     if METADATA_KEY_PATTERN.fullmatch(key) is None:
-        raise ValueError(f"Metadata key '{key}' contains invalid characters")
+        raise ValueError(f"Metadata key {key!r} contains invalid characters")
     if key.startswith("_") or key.casefold().startswith("internal_"):
         raise ValueError(f"Metadata key '{key}' is reserved for internal use")
 

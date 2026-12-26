@@ -12,7 +12,6 @@ Pure stdlib, zero schema changes (``SCHEMA_VERSION == 3`` frozen). Preserves:
 from __future__ import annotations
 
 import json
-import math
 import re
 import sqlite3
 from collections.abc import Callable
@@ -32,6 +31,7 @@ from .tx import write_tx
 
 _RELATION_TYPE_RE = re.compile(r"^[a-z0-9][a-z0-9_:-]{0,63}$")
 _SYSTEM_RELATION_TYPES = frozenset({"supersedes", "derived_from"})
+_MAX_SQLITE_INTEGER = 2**63 - 1
 _MAX_TIMELINE_LIMIT = 500
 
 
@@ -95,8 +95,7 @@ def _validate_confidence(confidence: float) -> float:
     if (
         isinstance(confidence, bool)
         or not isinstance(confidence, (int, float))
-        or not math.isfinite(confidence)
-        or not 0.0 <= float(confidence) <= 1.0
+        or not 0.0 <= confidence <= 1.0
     ):
         raise ValidationError("confidence must be a finite number in [0.0, 1.0]")
     return float(confidence)
@@ -117,7 +116,10 @@ def _normalize_required_ts(value: datetime | str, name: str) -> str:
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValidationError(f"{name} must be timezone-aware")
         return format_utc_micro(value)
-    return format_utc_micro(_timestamp_from_input(value, name))
+    parsed = _timestamp_from_input(value, name)
+    if parsed is None:
+        raise ValidationError(f"{name} is required")
+    return format_utc_micro(parsed)
 
 
 def _row_to_relation(row: Any, scope: MemoryScope) -> MemoryRelation:
@@ -555,8 +557,12 @@ def relation_timeline_sync(
         or not 1 <= limit <= _MAX_TIMELINE_LIMIT
     ):
         raise ValidationError(f"limit must be an integer in [1, {_MAX_TIMELINE_LIMIT}]")
-    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
-        raise ValidationError("offset must be a non-negative integer")
+    if (
+        isinstance(offset, bool)
+        or not isinstance(offset, int)
+        or not 0 <= offset <= _MAX_SQLITE_INTEGER
+    ):
+        raise ValidationError("offset must be a non-negative 64-bit integer")
 
     clauses = ["scope_key = ?"]
     params: list[Any] = [scope.scope_key]
@@ -565,6 +571,8 @@ def relation_timeline_sync(
         clauses.append("(source_id = ? OR target_id = ?)")
         params.extend((mid, mid))
     if relation_type is not None:
+        if not isinstance(relation_type, str):
+            raise ValidationError("relation_type must be a string")
         rt = relation_type.strip().lower()
         if not rt or _RELATION_TYPE_RE.fullmatch(rt) is None:
             raise ValidationError("relation_type contains invalid characters")

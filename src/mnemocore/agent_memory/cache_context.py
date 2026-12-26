@@ -59,6 +59,7 @@ from .context import (
     SOURCE_REVISED_PLACEHOLDER,
     SOURCE_UNAVAILABLE_PLACEHOLDER,
     estimate_tokens,
+    holds_now,
     neutralize_source_revised_marker,
     source_revision_marker,
 )
@@ -598,7 +599,7 @@ def _pack_dynamic_tail(
     metadata_by_id: dict[str, Mapping[str, Any]] = {}
     for entry in dynamic_hits:
         if isinstance(entry, HybridRecallResult):
-            if entry.memory.status is not MemoryStatus.ACTIVE:
+            if not holds_now(entry.memory):
                 continue
             if entry.memory.id in exclude_ids:
                 continue
@@ -615,7 +616,7 @@ def _pack_dynamic_tail(
                 metadata_by_id.setdefault(entry.item_id, entry.metadata)
             packable.append(entry)
         elif isinstance(entry, MemoryRecord):
-            if entry.status is not MemoryStatus.ACTIVE:
+            if not holds_now(entry):
                 continue
             if entry.id in exclude_ids:
                 continue
@@ -806,12 +807,12 @@ def compile_cache_stable_context(
         max_lines=cfg.max_pinned_lines,
     )
 
-    # 2. Append-only ACTIVE observation log ordered strictly ascending by (created_at, id),
+    # 2. Append-only observation log of the records that hold, ordered strictly ascending by (created_at, id),
     # deduplicated by rec.id so duplicate input entries never emit duplicate lines.
     raw_eligible = [
         rec
         for rec in records
-        if rec.status is MemoryStatus.ACTIVE
+        if holds_now(rec)
         and (cfg.compact_before is None or rec.created_at >= cfg.compact_before)
     ]
     raw_eligible.sort(key=lambda rec: (rec.created_at, rec.id))
@@ -841,6 +842,10 @@ def compile_cache_stable_context(
         )
         # Charged on the unmarked line: a verdict never changes what fits.
         line_tokens = estimate_tokens(budget_line)
+        if line_tokens > cfg.observation_token_budget:
+            # Too long for any log. Its own length decides that, so leaving it out
+            # keeps the prefix stable, and the records after it still get in.
+            continue
         if used_obs_tokens + line_tokens > cfg.observation_token_budget:
             # Keep the oldest observations (prefix-stable) and flag the rest as
             # explicitly truncated instead of dropping them silently.

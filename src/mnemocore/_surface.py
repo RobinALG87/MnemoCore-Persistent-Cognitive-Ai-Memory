@@ -15,6 +15,7 @@ from collections.abc import (
     AsyncIterator,
     Callable,
     Coroutine,
+    Iterable,
     Mapping,
     Sequence,
 )
@@ -45,6 +46,7 @@ from mnemocore.agent_memory.sqlite_revision import (
     DEFAULT_MAX_LINEAGE_DEPTH,
     MAX_LINEAGE_DEPTH,
 )
+from mnemocore.agent_memory.sqlite_store import store_read
 
 if TYPE_CHECKING:
     from mnemocore.hybrid import HybridMemoryRuntime, HybridRecallResult
@@ -433,24 +435,26 @@ async def list_all(
 
 async def collect_stats(memory: AgentMemory, scope: MemoryScope) -> dict[str, Any]:
     """Count records by status (and active records by kind) for *scope*."""
-    by_status: dict[str, int] = {}
+    by_status: dict[str, int] = {status.value: 0 for status in MemoryStatus}
     active_by_kind: dict[str, int] = {}
-    total = 0
-    for status in MemoryStatus:
-        status_count = 0
-        async for page in iter_pages(memory, status=status):
-            status_count += len(page)
-            if status is MemoryStatus.ACTIVE:
-                for rec in page:
-                    kind = rec.kind.value
-                    active_by_kind[kind] = active_by_kind.get(kind, 0) + 1
-        by_status[status.value] = status_count
-        total += status_count
+    count = store_read(memory._store, "counts")
+    if count is not None:
+        groups = await count(scope)
+    else:
+        groups = [
+            (status, record.kind, 1)
+            for status in MemoryStatus
+            for record in await list_all(memory, status=status)
+        ]
+    for status, kind, number in groups:
+        by_status[status.value] += number
+        if status is MemoryStatus.ACTIVE:
+            active_by_kind[kind.value] = active_by_kind.get(kind.value, 0) + number
     return {
         "scope": serialize_scope(scope),
-        "total": total,
+        "total": sum(by_status.values()),
         "by_status": by_status,
-        "active_by_kind": active_by_kind,
+        "active_by_kind": dict(sorted(active_by_kind.items())),
     }
 
 
@@ -596,6 +600,39 @@ async def verify_integrity(memory: AgentMemory) -> dict[str, Any]:
     }
 
 
+def split_corrections(
+    rows: Iterable[tuple[MemoryRecord, Sequence[str]]], moment: datetime
+) -> tuple[tuple[MemoryRecord, ...], frozenset[str]]:
+    """Return the records still valid at *moment* although replaced, and the ids
+    of the replacements that do not hold yet.
+
+    ``supersede()`` can take effect later. Until then the old value is the
+    answer, and the new one would be wrong. *rows* come from the store's
+    ``replaced_after``.
+    """
+    still_valid: list[MemoryRecord] = []
+    not_yet: set[str] = set()
+    for record, replacements in rows:
+        if record.valid_to is not None and record.valid_to > moment:
+            not_yet.update(replacements)
+            if record.valid_from is None or record.valid_from <= moment:
+                still_valid.append(record)
+    return tuple(still_valid), frozenset(not_yet)
+
+
+async def _records_that_hold(
+    memory: AgentMemory, scope: MemoryScope, active: Sequence[MemoryRecord]
+) -> list[MemoryRecord]:
+    """Return *active* with the old value of each correction that comes later."""
+    read = store_read(memory._store, "replaced_after")
+    if read is None:
+        return list(active)
+    # A replacement made just now may start within the same second.
+    moment = utc_now() + timedelta(seconds=1)
+    still_valid, not_yet = split_corrections(await read(scope, moment), moment)
+    return [r for r in (*active, *still_valid) if r.id not in not_yet]
+
+
 async def compile_context(
     memory: AgentMemory,
     scope: MemoryScope,
@@ -613,8 +650,8 @@ async def compile_context(
     Records hidden for *model_id* are removed from both the stable prefix and
     the dynamic tail.  When *query* is set and no *runtime* is supplied, a
     temporary exact-scope runtime searching in *language* is used for the tail
-    recall (it never closes the borrowed *memory*).  Source revision verdicts for every candidate are
-    read in one call, so stale derived records carry the staleness marker; a
+    recall (it never closes the borrowed *memory*).  Source revision verdicts for every record shown
+    are read in one call, so stale derived records carry the staleness marker; a
     legacy facade or store without ``source_revisions`` yields a result with
     ``source_revisions_checked=False`` instead of failing.
     """
@@ -631,6 +668,7 @@ async def compile_context(
             active_records = await list_all(memory)
     else:
         active_records = await list_all(memory)
+    active_records = await _records_that_hold(memory, scope, active_records)
     blocks = await memory.list_blocks()
     hidden_ids = await memory.hidden_for(model_id) if model_id else None
     if hidden_ids:
@@ -657,26 +695,28 @@ async def compile_context(
                 )
             finally:
                 temp_runtime._release_projections()
-    # A legacy facade or store without ``source_revisions`` is never checked:
-    # pass None so the result says so instead of looking checked and clean.
-    source_revisions: Mapping[str, SourceRevision] | None = None
-    if source_revisions_available(memory):
-        source_revisions = await fetch_source_revisions(
-            memory,
-            [
-                *(record.id for record in active_records),
-                *(hit.memory.id for hit in dynamic_hits),
-            ],
-            max_depth=depth,
+
+    def compiled(
+        source_revisions: Mapping[str, SourceRevision] | None,
+    ) -> CacheStableContextResult:
+        return compile_cache_stable_context(
+            active_records,
+            blocks=blocks,
+            dynamic_hits=dynamic_hits,
+            config=config,
+            history_by_id=history_by_id,
+            source_revisions=source_revisions,
         )
-    return compile_cache_stable_context(
-        active_records,
-        blocks=blocks,
-        dynamic_hits=dynamic_hits,
-        config=config,
-        history_by_id=history_by_id,
-        source_revisions=source_revisions,
-    )
+
+    # A verdict never changes what fits, so a first pass without them tells which
+    # few of the scope's records are shown and need one.
+    unchecked = compiled(None)
+    if not source_revisions_available(memory):
+        # A legacy facade or store without ``source_revisions`` is never checked:
+        # the result says so instead of looking checked and clean.
+        return unchecked
+    shown = (*unchecked.observation_ids, *unchecked.tail_ids)
+    return compiled(await fetch_source_revisions(memory, shown, max_depth=depth))
 
 
 # ---------------------------------------------------------------------------

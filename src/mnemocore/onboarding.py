@@ -40,6 +40,7 @@ from types import MappingProxyType
 from typing import Any, Literal
 
 from mnemocore.agent_memory.admission import AdmissionConfig, AdmissionFilter
+from mnemocore.agent_memory.models import MemoryStatus
 
 ONBOARDING_SCHEMA_VERSION = 1
 MAX_LIST_ITEMS = 24
@@ -608,6 +609,7 @@ def apply_onboarding(
             raise OnboardingError(f"unknown onboarding action {step.action!r}")
 
     applied: list[str] = []
+    skipped = list(plan.skipped)
     for action, target, kwargs in validated_steps:
         if action == "set_block":
             upsert_block(
@@ -618,9 +620,14 @@ def apply_onboarding(
                 read_only=kwargs["read_only"],
             )
         else:
-            remember(kwargs["content"])
+            status = getattr(remember(kwargs["content"]), "status", None)
+            if status not in (None, MemoryStatus.ACTIVE):
+                # An earlier onboarding wrote it, and somebody has removed or
+                # replaced it since. That decision stands.
+                skipped.append((target, f"{status.value} since an earlier onboarding"))
+                continue
         applied.append(target)
-    return OnboardingReceipt(applied=tuple(applied), skipped=plan.skipped)
+    return OnboardingReceipt(applied=tuple(applied), skipped=tuple(skipped))
 
 
 __all__ = [

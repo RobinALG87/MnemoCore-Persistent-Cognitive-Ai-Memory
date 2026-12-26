@@ -20,6 +20,7 @@ from mnemocore.agent_memory import MemoryKind, MemoryRecord
 from mnemocore.agent_memory.models import utc_now
 from mnemocore.agent_memory.provenance import extract_provenance, extract_trust
 from mnemocore.agent_memory.recall_keywords import recall_keywords_of
+from mnemocore.agent_memory.untrusted import normalize_text
 
 from .contracts import ExactScopeError, HybridRecallResult, RetrievalRequest
 from .eligibility import (
@@ -130,6 +131,8 @@ def _fold_exact_duplicates(
 
 
 def _tokens(text: str) -> tuple[str, ...]:
+    if not text.isascii():
+        text = normalize_text("NFC", text)
     return tuple(_TOKEN_PATTERN.findall(text.casefold()))
 
 
@@ -993,6 +996,7 @@ class HybridRetriever:
         semantic_weight: float | None = None,
         historical: bool = False,
         dedupe_exact_content: bool | None = None,
+        allow_prefilter: bool = True,
     ) -> HybridRetrievalResponse:
         """Retrieve scoped records with FTS5/BM25 + HDV fusion and abstention.
 
@@ -1006,6 +1010,8 @@ class HybridRetriever:
         - ``embedder`` + ``embedding_cache`` + ``semantic_weight``: optional
           pluggable dense semantic similarity blended into raw evidence strictly
           before abstention and utility reranking.
+        - ``allow_prefilter=False``: score every record although *fts_index* is given,
+          as when the index is built here.
         """
         if vector_cache is not None and vector_cache.scope != request.scope:
             raise ExactScopeError(
@@ -1077,6 +1083,7 @@ class HybridRetriever:
         # retrieval is active (zero-lexical-overlap synonyms would be lost).
         use_prefilter = (
             fts_index is not None
+            and allow_prefilter
             and len(scoped_records) > self._prefilter_threshold
             and not semantic_active
         )
@@ -1092,13 +1099,17 @@ class HybridRetriever:
             active_index = fts_index
 
         try:
-            hidden_pad = len(hidden_memory_ids) if hidden_memory_ids else 0
+            # Matches that are hidden or of another kind take up places too.
+            filtered_pad = max(
+                len(hidden_memory_ids) if hidden_memory_ids else 0,
+                active_index.document_count - len(scoped_records),
+            )
             base_fts_limit = (
                 max(request.limit * 20, self._prefilter_max_candidates)
                 if use_prefilter
                 else max(request.limit * 4, 50)
             )
-            fts_limit = base_fts_limit + hidden_pad
+            fts_limit = base_fts_limit + filtered_pad
             fts_matches = active_index.search(
                 request.scope, request.query, limit=fts_limit
             )
