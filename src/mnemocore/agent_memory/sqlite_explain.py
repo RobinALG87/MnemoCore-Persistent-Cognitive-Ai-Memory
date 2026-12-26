@@ -31,6 +31,7 @@ from .sqlite_codecs import (
     _timestamp_to_storage,
 )
 from .sqlite_rebuild import _record_from_remembered_event
+from .sqlite_relations import _SYSTEM_RELATION_TYPES
 from .sqlite_writes import _connection_scope
 from .timeline import normalize_timeline_query, parse_superseded_payload
 
@@ -104,36 +105,35 @@ def _collect_upstream_dag(
     edge_cache: Mapping[str, tuple[tuple[str, str], ...]],
     path: Path,
 ) -> tuple[set[str], set[str]]:
+    """Return everything upstream of *root_memory_id*; a cycle is corruption.
+
+    Every revision of a memory adds one level, so the walk keeps its own stack:
+    the interpreter's recursion limit must not decide how often a value may change.
+    """
     visited: set[str] = set()
-    active: set[str] = set()
+    active: set[str] = {root_memory_id}
     upstream_memory_ids: set[str] = set()
     edge_event_ids: set[str] = set()
-
-    def visit(memory_id: str) -> None:
-        if memory_id in active:
-            raise StorageError(f"Memory evidence provenance in {path} contains a cycle")
-        if memory_id in visited:
-            return
-        if len(active) >= 1000:
-            raise StorageError(f"Memory evidence provenance in {path} is too deep")
-        active.add(memory_id)
-        for source_memory_id, event_id in edge_cache.get(memory_id, ()):
+    stack = [(root_memory_id, iter(edge_cache.get(root_memory_id, ())))]
+    while stack:
+        memory_id, edges = stack[-1]
+        for source_memory_id, event_id in edges:
             if source_memory_id in active:
                 raise StorageError(
                     f"Memory evidence provenance in {path} contains a cycle"
                 )
-            visit(source_memory_id)
             upstream_memory_ids.add(source_memory_id)
             edge_event_ids.add(event_id)
-        active.remove(memory_id)
-        visited.add(memory_id)
-
-    try:
-        visit(root_memory_id)
-    except RecursionError as error:
-        raise StorageError(
-            f"Memory evidence provenance in {path} is too deep"
-        ) from error
+            if source_memory_id not in visited:
+                active.add(source_memory_id)
+                stack.append(
+                    (source_memory_id, iter(edge_cache.get(source_memory_id, ())))
+                )
+                break
+        else:
+            stack.pop()
+            active.remove(memory_id)
+            visited.add(memory_id)
 
     return upstream_memory_ids, edge_event_ids
 
@@ -657,15 +657,12 @@ def _explain(
                 for _, _, _, relation_row in relation_rows_with_order:
                     source_id = relation_row["source_id"]
                     target_id = relation_row["target_id"]
-                    if relation_row["relation_type"] == "derived_from":
-                        if source_id not in lineage_memory_id_set:
-                            raise StorageError(
-                                f"Receipt provenance in {path} has malformed relation endpoints"
-                            )
-                    elif (
-                        source_id not in lineage_memory_id_set
-                        or target_id not in lineage_memory_id_set
-                    ):
+                    relation_type = relation_row["relation_type"]
+                    inside = source_id in lineage_memory_id_set and (
+                        relation_type == "derived_from"
+                        or target_id in lineage_memory_id_set
+                    )
+                    if not inside and relation_type in _SYSTEM_RELATION_TYPES:
                         raise StorageError(
                             f"Receipt provenance in {path} has malformed relation endpoints"
                         )
@@ -687,6 +684,10 @@ def _explain(
                         scope,
                         relation_row["event_id"],
                     )
+                    if not inside:
+                        # A relation that a user drew to another memory. An import
+                        # ties it to the event of its source, so it turns up here.
+                        continue
                     relation = _row_to_relation(path, relation_row, scope)
                     relations.append(relation)
                     evidence_event_ids.add(relation.event_id)

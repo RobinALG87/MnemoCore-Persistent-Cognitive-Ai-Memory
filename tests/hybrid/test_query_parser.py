@@ -20,6 +20,32 @@ _REF = datetime(2026, 6, 15, 14, 30, 0, tzinfo=timezone.utc)
 
 
 class TestParseTemporalQuery:
+    @pytest.mark.parametrize(
+        "word, english",
+        [
+            ("idag", "today"),
+            ("i dag", "today"),
+            ("IGÅR", "yesterday"),
+            ("i går", "yesterday"),
+        ],
+    )
+    def test_swedish_days(self, word: str, english: str) -> None:
+        parsed = parse_temporal_query(f"port {word}", reference_time=_REF)
+        expected = parse_temporal_query(f"port {english}", reference_time=_REF)
+        assert parsed.window_start == expected.window_start
+        assert parsed.window_end == expected.window_end
+        assert parsed.cleaned_query == "port"
+
+    def test_swedish_previous_calendar_week(self) -> None:
+        ref = datetime(2026, 1, 1, 11, tzinfo=timezone.utc)
+        parsed = parse_temporal_query("port förra veckan", reference_time=ref)
+        assert parsed.window_start == datetime(2025, 12, 22, tzinfo=timezone.utc)
+        assert parsed.window_end == datetime(2025, 12, 29, tzinfo=timezone.utc)
+        assert parsed.cleaned_query == "port"
+        assert not parse_temporal_query(
+            "idagstidning", reference_time=ref
+        ).matched_phrases
+
     def test_today_and_yesterday(self) -> None:
         q_today = parse_temporal_query("What deployed today?", reference_time=_REF)
         assert q_today.window_start == datetime(2026, 6, 15, 0, 0, tzinfo=timezone.utc)
@@ -232,12 +258,11 @@ class TestParseTemporalQuery:
         assert q_rel.window_start < q_rel.window_end
         assert q_rel.window_start <= q_rel.valid_at < q_rel.window_end
 
-        # Boundary point from two named periods clamps to a non-empty window.
-        q_point = parse_temporal_query("Events yesterday today", reference_time=_REF)
-        assert q_point.window_start == datetime(2026, 6, 15, 0, 0, tzinfo=timezone.utc)
-        assert q_point.window_end is not None
-        assert q_point.window_start < q_point.window_end
-        assert q_point.window_start <= q_point.valid_at < q_point.window_end
+        # Two named periods that follow each other count together.
+        q_both = parse_temporal_query("Events yesterday today", reference_time=_REF)
+        assert q_both.window_start == datetime(2026, 6, 14, 0, 0, tzinfo=timezone.utc)
+        assert q_both.window_end == datetime(2026, 6, 16, 0, 0, tzinfo=timezone.utc)
+        assert q_both.window_start <= q_both.valid_at < q_both.window_end
 
     def test_equal_between_and_disjoint_multi_phrase_never_produce_empty_window(
         self,

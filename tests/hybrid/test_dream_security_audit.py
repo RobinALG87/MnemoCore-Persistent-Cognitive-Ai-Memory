@@ -31,8 +31,10 @@ from mnemocore.hybrid.dream import (
     DreamError,
     DreamLedger,
     DreamPlan,
+    DreamProposal,
     DreamSettings,
     ModelProfile,
+    _verify_proposal_slots,
     estimate_dream_tokens,
     plan_dream,
     render_cluster_prompt,
@@ -603,6 +605,18 @@ def test_dream_ledger_allows_rejects_invalid_token_counts() -> None:
             "negation",
         ),
         (
+            "Session tokens are signed with RS256 in production",
+            "Session tokens are signed using RS256 in production",
+            "Session tokens are signed with HS256 in production",
+            "value tokens",
+        ),
+        (
+            "Backups are kept in eu-central for a month",
+            "Backups are stored in eu-central for a month",
+            "Backups are kept in us-east for a month",
+            "value tokens",
+        ),
+        (
             "CobaltGateway routes session tokens through RedisShard77",
             "CobaltGateway routes session tokens via RedisShard77",
             "Buy fresh bananas at the farmers market tomorrow",
@@ -650,6 +664,19 @@ def test_run_dream_rejects_hallucinated_slots_and_ungrounded_proposals(
     assert any(expected_fragment in err for err in report.errors)
     # Invalid / hallucinated payloads must NEVER be cached!
     assert cache == {}
+
+
+def test_a_hyphen_is_no_new_value_in_a_proposal() -> None:
+    proposal = DreamProposal(
+        op="merge",
+        target_ids=("m-1",),
+        text="The public API is read-only for guests",
+        confidence=0.9,
+    )
+
+    sources = ["The public API is read only for guests"]
+    assert _verify_proposal_slots(proposal, sources) is None
+    assert _verify_proposal_slots(proposal, ["The public API is for guests"])
 
 
 # ---------------------------------------------------------------------------

@@ -16,6 +16,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlsplit
 
@@ -23,6 +24,7 @@ from .client import AgentMemory
 from .conflicts import ContradictionConfig, detect_contradictions, find_contradictions
 from .errors import MemoryConflictError, ScopeError, ValidationError
 from .models import MemoryKind, MemoryRecord, MemoryScope, MemoryStatus, utc_now
+from .sqlite_codecs import _timestamp_from_input
 from .untrusted import normalize_text
 
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -1309,6 +1311,55 @@ def evaluate(
     )
 
 
+def records_valid_at(
+    records: Iterable[MemoryRecord], moment: datetime
+) -> list[MemoryRecord]:
+    """Leave out what does not hold at *moment*: it says nothing about that time."""
+    return [
+        record
+        for record in records
+        if (record.valid_from is None or record.valid_from <= moment)
+        and (record.valid_to is None or record.valid_to > moment)
+    ]
+
+
+def records_overlapping(
+    records: Iterable[MemoryRecord],
+    starts: datetime | None,
+    ends: datetime | None = None,
+) -> list[MemoryRecord]:
+    """Leave out records whose validity interval does not overlap ``[starts, ends)``."""
+    return [
+        record
+        for record in records
+        if (starts is None or record.valid_to is None or record.valid_to > starts)
+        and (ends is None or record.valid_from is None or record.valid_from < ends)
+    ]
+
+
+async def earlier_write(
+    memory: AgentMemory,
+    scope: MemoryScope,
+    idempotency_key: str | None,
+    *,
+    superseding: bool = False,
+) -> MemoryRecord | None:
+    """Return what a write with *idempotency_key* already stored, if anything.
+
+    A repeated request has to get its memory back. The duplicate check would turn
+    it down as a copy of that very memory.
+    """
+    if idempotency_key is None:
+        return None
+    lookup = getattr(memory._store, "written_with_key", None)  # noqa: SLF001
+    if not callable(lookup):
+        return None
+    record: MemoryRecord | None = await lookup(
+        scope, idempotency_key, superseding=superseding
+    )
+    return record
+
+
 async def admit_or_skip(
     memory: AgentMemory,
     scope: MemoryScope,
@@ -1356,14 +1407,41 @@ async def admit_or_skip(
                 record=None,
             )
 
+    written = await earlier_write(
+        memory,
+        scope,
+        idempotency_key,
+        superseding=active_filter.config.auto_supersede,
+    )
+    if written is not None:
+        return AdmissionResult(
+            decision=AdmissionDecision(admitted=True, reason="admitted"),
+            record=written,
+        )
+
     existing_records: list[MemoryRecord] | None = None
+    comparable: list[MemoryRecord] | None = None
     if active_filter.config.dedup_enabled:
         existing_records = await memory.list(
             status=MemoryStatus.ACTIVE,
             limit=active_filter.config.dedup_candidate_limit,
         )
+        starts = (
+            _timestamp_from_input(valid_from, "valid_from")
+            or _timestamp_from_input(observed_at, "observed_at")
+            or utc_now()
+        )
+        ends = _timestamp_from_input(valid_to, "valid_to")
+        if ends is not None and ends <= starts:
+            starts = ends - timedelta(microseconds=1)  # It held until then.
+        if valid_from is not None or valid_to is not None or observed_at is not None:
+            comparable = records_overlapping(existing_records, starts, ends)
+        else:
+            # Undated writes check what holds right now so a future-dated
+            # schedule entry does not block recording the current fact.
+            comparable = records_valid_at(existing_records, starts)
 
-    decision = active_filter.evaluate_dedup(content, existing_records)
+    decision = active_filter.evaluate_dedup(content, comparable)
     check_conflicts = (
         active_filter.config.detect_contradictions
         or active_filter.config.auto_supersede

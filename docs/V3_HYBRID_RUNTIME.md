@@ -1,4 +1,4 @@
-# MnemoCore v8.0.0 Hybrid Runtime & Retrieval Reference
+# MnemoCore v8.2.0 Hybrid Runtime & Retrieval Reference
 
 MnemoCore's hybrid retrieval layer (`mnemocore.hybrid`) runs 100% offline using only the Python standard library over SQLite `AgentMemory`. It combines lexical BM25 (`ScopedFTSIndex`), cached <!-- BEGIN GENERATED: hdv-bits -->256<!-- END GENERATED: hdv-bits -->-bit `BinaryHDV` vectors (`ScopedHDVCache`), bitemporal associative graph traversal (`bitemporal_ppr`), temporal/metadata query parsing, and kind-aware decay. Ground-truth sleep, conformal risk control and contradiction detection also live in this package but are **experimental** (see sections 5 to 7 and [FEATURES.md](FEATURES.md)).
 
@@ -168,6 +168,35 @@ Experimental: no shipped surface calls this. Import it from `mnemocore.experimen
 - A period in the query limits the search to it: to observations and episodes noted then, and to facts, decisions, procedures, preferences and summaries that were valid then. With `drop_empty_time_window=True`, as MCP, the CLI and REST pass it, a search that finds nothing is repeated for all dates with the other words of the query, and the response says `time_window_dropped`.
 - Turns recency decay off for explicit historical queries (`plan.use_decay`) and requests a lexical boost for technical identifiers (`plan.strategy_boosts`, effective in `"rrf"` mode).
 - The chosen intent is surfaced as `RetrievalObservability.intent` (alongside `ppr_used` and `fts_backend`) on `runtime.last_retrieval_observability`, and the full plan is on `PlannedRetrievalResponse.plan`. Disable planning with `HybridMemoryRuntime(..., enable_planning=False)`.
+
+### Periods in reformulations
+
+MCP treats undated reformulations as alternate wordings of the original question.
+For example, searching for "database port yesterday" with "postgres port" as
+a second wording searches yesterday in both cases. Python callers can select
+this behavior with `recall_multi_query(..., inherit_primary_period=True)`.
+The Python default keeps each wording independent. An explicit date in a
+reformulation always selects its own period, so results can cover both periods.
+Use separate calls when you need to distinguish their answers.
+
+The parser recognizes Swedish `idag`, `i dag`, `igår`, `i går` and `förra veckan`.
+All use UTC. The last expression denotes the previous calendar week from
+Monday inclusive to the following Monday exclusive. English `last week`
+retains its existing rolling window. `sedan`, `sen`, `efter`, `före`, `innan`,
+`till`, `fram till` and `till och med` before a period bound it like `since`,
+`after`, `before` and `until`.
+
+Whole periods that follow each other count as one: "yesterday and today" and
+"March 2026 and April 2026" search both. So do the ends of a range, with what
+lies between them: "from March 2026 to May 2026", "från i går till i dag".
+Other periods with a gap between them do not: only the first limits the search.
+
+### Corrections that take effect later
+`supersede(..., effective_at=...)` can lie ahead. Until then a question without
+a period, or with one that reaches to now ("since May"), finds the old value,
+which still holds, and not the new one. So does the log of `compile-context`. A record
+that `remember()` stored with a `valid_from` ahead is found as before, with its
+dates: "the conference is in March" is worth finding in January.
 
 ### Warm FTS5 / PPR Runtime Cache
 `HybridMemoryRuntime` keeps the scope's active records, the `ScopedFTSIndex`, the `ScopedHDVCache`, and the `ScopedGraphIndex` warm between calls. They are refreshed only when the exact-scope watermark (`scope_watermark`) changes, and then only for the rows that differ: a write does not make the next recall read and index the whole scope again. Rows edited outside the API, and a `rebuild()` that repairs them, do not move the watermark; open a new runtime afterwards. Reads go through a pooled SQLite connection.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Optional
@@ -47,7 +48,12 @@ def _fts_match_query(query: str) -> str:
         raise ValidationError("query must be a string")
     if len(query) > _MAX_QUERY_LENGTH:
         raise ValidationError(f"query must be at most {_MAX_QUERY_LENGTH} characters")
-    tokens = re.findall(r"\w+", query.casefold())
+    if not query.isascii():
+        # Compose macOS NFD marks so \w+ does not split inside words like "Göteborg".
+        query = unicodedata.normalize("NFC", query)
+    # The index holds "straße", which casefold() turns into "strasse".
+    lowered, folded = query.lower(), query.casefold()
+    tokens = re.findall(r"\w+", folded if lowered == folded else f"{lowered} {folded}")
     if not tokens:
         raise ValidationError("query must contain at least one searchable word")
     informative = [token for token in tokens if token not in DEFAULT_STOPWORDS]

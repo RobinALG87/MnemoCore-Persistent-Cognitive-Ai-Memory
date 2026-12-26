@@ -1,6 +1,6 @@
 # MnemoCore CLI Reference
 
-> **Version**: 8.0.0 &nbsp;|&nbsp; **Entry Points**: `mnemocore-v3`, `mnemocore-cli`, or `python -m mnemocore.cli.v3_cli` &nbsp;|&nbsp; **Dependencies**: Zero (Python 3.10+ stdlib)
+> **Version**: 8.2.0 &nbsp;|&nbsp; **Entry Points**: `mnemocore-v3`, `mnemocore-cli`, or `python -m mnemocore.cli.v3_cli` &nbsp;|&nbsp; **Dependencies**: Zero (Python 3.10+ stdlib)
 
 `mnemocore-v3` is MnemoCore's local-first, zero-daemon command-line interface for exact-scope bitemporal SQLite memory, pinned core blocks, cache-stable context compilation, quarantine and lineage inspection, audit-journal verification, portable bundles, and stdio MCP hosting.
 
@@ -149,7 +149,7 @@ echo '{"hook_event_name": "UserPromptSubmit", "prompt": "Which SQLite journal mo
 - **Never stops a prompt:** every failure, a misspelled command or option included, exits with `1` and a line on `stderr`. Exit code `2` would make the client reject what the user wrote. **MnemoCore before 8.0.0 does exit with `2`, because it does not know the command.**
 - **Time:** about a second. MnemoCore processes take turns on one database, so a large write in another one is waited for. The client's `timeout` is the limit; after it the prompt is sent without memories.
 - **Cost:** up to about 2,000-2,500 tokens for each prompt (default `--max-chars` is `8000`; the Codex example uses `6000`), and the text stays in the conversation. Lower `--max-chars` or `--limit` if that is too much. Claude Code replaces hook output above 10,000 characters with a preview, and Codex does so at about 2,500 tokens by default.
-- **Paths & Windows:** Use `${CLAUDE_PROJECT_DIR}/memory.db` (Claude Code) or an absolute `--db` path (Codex) instead of `./memory.db`, matching your MCP server scope. On Windows, quote paths containing spaces, prefer forward slashes (or escaped `\\`) in JSON, and note that direct hook invocation needs `mnemocore-v3.exe` (`pip` install), not a `.cmd`/`.bat` wrapper. `uvx --from mnemocore mnemocore-v3 recall-hook ...` works when `mnemocore-v3` is not on `PATH`, though cold-start latency counts against the hook `timeout`.
+- **Paths & Windows:** Give the hook the same `--db` path and scope as your MCP server; otherwise it reads another database and finds nothing. The README and the hook examples in `integrations/` use `~/.mnemocore/memory.db`. A path like `./memory.db` depends on the folder that the client starts in. On Windows, quote paths containing spaces, prefer forward slashes (or escaped `\\`) in JSON, and note that direct hook invocation needs `mnemocore-v3.exe` (`pip` install), not a `.cmd`/`.bat` wrapper. `uvx --from mnemocore mnemocore-v3 recall-hook ...` works when `mnemocore-v3` is not on `PATH`, though cold-start latency counts against the hook `timeout`.
 - **Trust:** stored text reaches the model without the agent asking for it. It is marked as data and cannot close its frame, and characters that show nothing are removed, but do not point the command at a scope that untrusted sources write to.
 
 ### `history`
@@ -446,7 +446,7 @@ mnemocore-v3 --db ./memory.db --tenant local --user default --agent default \
   mcp --allow-write --allow-export --model claude-sonnet
 
 # Every stdio flag is forwarded, including the assisted review and admission flags
-mnemocore-v3 --db ./memory.db mcp --admission content \
+mnemocore-v3 --db ./memory.db --workspace my-project mcp --admission content \
   --memory-review assisted --review-approved-file approved-ids.txt
 ```
 

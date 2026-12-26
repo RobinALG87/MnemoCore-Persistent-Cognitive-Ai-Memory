@@ -5,6 +5,69 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.2.0] - 2026-12-26
+
+Temporal search, concurrency, Unicode, erasure, and context-packing hardening release. LongMemEval-S retrieval parity is verified identical to `8.1.0` across all 500 questions (`--as-shipped`, turn granularity: `86.0%` R@1, `95.0%` R@5, `75.0%` turn@5, 0 better / 0 worse). Live MemROI `v9-season1` results remain measured on `v8.0.0` (`40.27`); `v8.2.0` has not yet been live-measured on MemROI.
+
+### Added
+
+- Temporal search recognizes Swedish words for today, yesterday and the previous calendar week (UTC).
+
+### Changed
+
+- MCP search now applies the primary question's period to undated reformulations. Explicit dates keep their own periods. Python callers can opt in with `inherit_primary_period=True` on `recall_multi_query`.
+- When a search falls back to all dates, `later_related` excludes changes whose dates rule out the requested period. A fallback involving several distinct time windows omits these hints.
+- `sedan`, `sen`, `efter`, `före`, `innan`, `till`, `fram till` and `till och med` before a period now bound it. "före idag" used to search today.
+- REST `supersede` accepts the kind of the memory it replaces. It said that only facts can be superseded, which stopped being true in 8.1.0.
+
+### Fixed
+
+Search:
+
+- **A correction made ahead of time hid the value that still holds.** After `supersede(..., effective_at=<next week>)` a search gave next week's value as today's, the prompt-cache context of `compile-context` listed only next week's value, and the Python `compile_context()` gave neither. The old value now answers until the new one takes effect.
+- **"yesterday and today" searched only yesterday,** and "from March 2026 to May 2026" only March. Whole periods that follow each other now count as one, and a range covers what lies between its ends.
+- `förra veckan` now sets `valid_at` to the end of the previous week; overlapping periods joined by punctuation or conjunctions merge without dropping earlier days and advance `valid_at`; mixed ISO/relative and reversed ranges preserve both endpoints; and dangling conjunctions between stripped temporal spans no longer trigger fallback search.
+- German `ß`/`ẞ` now folds to `ss` in default FTS5 indexing (`ScopedFTSIndex`), and arrival tie-breaking avoids Windows pre-1970 `.timestamp()` errors.
+- Core `AgentMemory.recall()` now NFC-normalizes queries so macOS NFD accents (e.g. `Göteborg`, `Ångström`, `går`) match cleanly.
+- Interval-overlap deduplication, concurrent refresh, and future-correction hardening.
+- Among equal matches, a search kept those with the lowest random ids. It now keeps the newest. Indexes saved by `persist_projections=True` are built again once.
+- A search for one `kind` could miss matches, because records of other kinds took places in the candidate list.
+- Letters written with separate accents, as macOS file names have them, did not match the same letters in one piece ("igår", "Zoë").
+- `recall_multi_query()` with a `limit` above 100 raised an error.
+- A search that ran beside a `supersede()` could miss both the old and the new value until the next write.
+- A dated search with several wordings builds one index for their common period instead of one each.
+
+Context:
+
+- **Packing took a correction for a copy.** "port 5432" and "port 6432", or "is allowed" and "is not allowed", were alike enough for one of them to be left out. Texts now count as copies only if their numbers and negations agree and one of them has all words of the other, in the same order.
+- One record longer than the observation budget emptied the whole log of `compile-context`.
+- A supersession chain of about 1,000 changes made `recall()`, `explain()` and `compile_context()` fail with "too deep".
+
+Storage:
+
+- **Erasing a memory left the reason why a relation to it had ended**, which is free text and can be about the erased memory. That text is now erased as well.
+- A bundle with a relation from a value written by `supersede()`, or with a block that holds only white space, could not be imported. After the import of a relation, `explain()` and `recall()` could report corruption.
+- With admission on, a repeated request with the same `idempotency_key` was turned down as a duplicate of itself. It gets its memory back.
+- Admission turned down a fact as a duplicate of one that has expired or is not valid yet.
+- `remember_derived()` failed when its sources had more than 64 caveats together. Those of the summary itself are kept, and one line says how many of the sources' were left out.
+- `recall()` in the Python library did not find words with "ß".
+
+Interfaces:
+
+- MCP relation tools answered odd arguments with an internal error, as did a number too large for a float in any tool.
+- The MCP server refused the first message of clients that send a byte order mark.
+- `quarantine`, `restore`, `revalidate`, `trace-downstream`, `relation`, `blocks list` and `blocks append` created an empty database when `--db` was mistyped.
+- `onboard --apply` reported seed facts as written that somebody had forgotten or replaced since. They stay as they are, and the receipt says so.
+- REST answered metadata keys with broken Unicode with status 500, now 422.
+- `pre_compaction_flush()` stored one memory per character when given one string instead of a list. It now refuses.
+- `run_dream()` accepted proposals that changed a name with a value in it, such as RS256 to HS256.
+
+### Faster
+
+- `memory_stats` and `mnemocore-v3 stats` count in the database: 2 ms instead of 300 ms at 5,000 records.
+- `compile-context` checks the sources only of the records it shows, and per-model hiding asks the database once instead of once per record.
+- Revision checks no longer read the whole scope: 10 ms instead of 72 ms at 20,000 records.
+
 ## [8.1.0] - 2026-12-25
 
 Production memory release consolidating the repaired search defaults (after `v8.0.0`), the `v8.0.0` MemROI benchmark and onboarding documentation (#93), recall-hook/framing hardening (#94), and five targeted production fixes. Note: live MemROI `v9-season1` results remain measured on `v8.0.0` (`40.27` Index, `#2/17` `k=1`, `#5/17` `k=10`); `v8.1.0` has not yet been live-measured on MemROI.
@@ -18,7 +81,7 @@ On LongMemEval-S, with the settings of the MCP server and the CLI and records as
 - **With `abstention` switched on, more searches come back empty:** 36 of 470 LongMemEval-S questions that have an answer (20 in 8.0.0), and 5 of 30 that have none (2 in 8.0.0). The graph step used to soften that check. Abstention itself is still off by default.
 - **The MCP server no longer writes `<db>.hybrid.db`**, because that file holds the graph and the vectors of an embedder, and the server uses neither. One that is there from an earlier version can be deleted; `erase()` still cleans it.
 - **A compact `memory_search` over MCP no longer has `structuredContent`.** Some clients, Claude Code and Codex among them, show the model that field and drop the text beside it, and with it the frame and the neutralized delimiters that mark stored text as data. Programs that read the field ask for `response_format: "full"`, or start the server with `--response-format full`; that answer is unchanged, and so are all other tools.
-- **Supersession now supports all memory kinds except `episode`, and `forget()` accepts `superseded` memories.** `supersede()` preserves the source record's `kind` across `fact`, `observation`, `preference`, `decision`, `procedure`, and `summary` (only `episode` remains immutable). `forget()` now soft-forgets `superseded` records cleanly while keeping hash-chain, lifecycle, and `rebuild()` invariants intact (`contradicted` still raises `MemoryConflictError`). `mnemocore-v3 forget` text output now states clearly that stored text remains in SQLite and points to `mnemocore-v3 erase`.
+- **Supersession now supports all memory kinds except `episode`, and `forget()` accepts `superseded` memories.** `supersede()` preserves the source record's `kind` across `fact`, `observation`, `preference`, `decision`, `procedure`, and `summary` (only `episode` remains immutable). `forget()` now soft-forgets `superseded` records cleanly while keeping hash-chain, lifecycle, and `rebuild()` invariants intact (`contradicted` still raises `MemoryConflictError`). `mnemocore-v3 forget` text output now states clearly that stored text remains in SQLite and points to `mnemocore-v3 erase`. **Do not go back to 8.0.0 on the same database after using this:** where 8.1.0 superseded anything but a fact, `recall()` and `rebuild()` of the 8.0.0 Python library raise `StorageError`, and where it forgot a superseded record, `rebuild()` does.
 - **Server-enforced `max_total_chars` caller ceiling (`12,000`) on MCP `memory_search`.** When the server runs with a bounded budget `<= 12,000` (including the default `6,000`), caller requests above `12,000` or `0` (unlimited) are clamped to `12,000` with `max_total_chars_clamped: true` and `requested_max_total_chars` emitted only when clamped. Explicit operator `--max-total-chars 0` or values above `12,000` remain authoritative.
 
 ### Added

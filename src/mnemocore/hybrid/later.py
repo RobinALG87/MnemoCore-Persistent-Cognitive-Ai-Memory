@@ -74,6 +74,11 @@ def _moment(record: MemoryRecord) -> tuple[datetime, datetime]:
     return record.observed_at, record.created_at
 
 
+def _order(record: MemoryRecord) -> tuple[tuple[datetime, datetime], str, str]:
+    """Order by time. Ids are random, so they decide only between equal texts."""
+    return _moment(record), record.content, record.id
+
+
 def _links(words: Sequence[str], asked: AbstractSet[str]) -> dict[str, None]:
     """Words next to the places where most of the question's words meet.
 
@@ -169,7 +174,7 @@ def _find_for_query(
         and _moment(record) > _moment(newest)
         and eligible(record)
     ]
-    later.sort(key=lambda record: (_moment(record), record.id), reverse=True)
+    later.sort(key=_order, reverse=True)
     found: list[LaterRelated] = []
     for record in later[:_MAX_CHECKED]:
         words = _meeting_words(read(record), asked_keys, links)
@@ -206,8 +211,7 @@ def _merge_per_query(
         ranked_tier = sorted(
             tier.values(),
             key=lambda pair: (
-                _moment(pair[1].memory),
-                pair[1].memory.id,
+                _order(pair[1].memory),
                 len(pair[1].words),
                 -pair[0],
             ),
@@ -220,7 +224,7 @@ def _merge_per_query(
                 break
         if len(chosen) == limit:
             break
-    chosen.sort(key=lambda item: (_moment(item.memory), item.memory.id), reverse=True)
+    chosen.sort(key=lambda item: _order(item.memory), reverse=True)
     return tuple(chosen)
 
 

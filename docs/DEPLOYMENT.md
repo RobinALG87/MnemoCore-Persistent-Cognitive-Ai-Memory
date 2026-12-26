@@ -1,6 +1,6 @@
 # MnemoCore Deployment Guide
 
-MnemoCore v7 is a **local-first, zero-dependency, single-file SQLite memory engine** for Python 3.10+. There is no mandatory daemon, no Docker container, no Redis, and no external vector database required for the core engine, CLI, or stdio MCP server.
+MnemoCore v8 is a **local-first, zero-dependency, single-file SQLite memory engine** for Python 3.10+. There is no mandatory daemon, no Docker container, no Redis, and no external vector database required for the core engine, CLI, or stdio MCP server.
 
 For step-by-step backup, restore, sidecar rebuild, upgrade/rollback, and platform support matrix details, see [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md). For EU AI Act Article 12 record-keeping capability mapping and limits, see [compliance/article-12-mapping.md](compliance/article-12-mapping.md).
 

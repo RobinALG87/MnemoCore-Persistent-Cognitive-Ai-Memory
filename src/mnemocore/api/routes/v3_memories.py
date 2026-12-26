@@ -107,18 +107,15 @@ class V3RememberRequest(V3ScopeRequest):
 
 
 class V3SupersedeRequest(V3RememberRequest):
-    """A replacement for one active fact; ``kind`` is always ``fact``."""
+    """A replacement for one active record, which keeps that record's kind.
+
+    ``kind`` can be left out. Anything but ``fact``, the default, must be the
+    kind that the record has.
+    """
 
     kind: MemoryKind = MemoryKind.FACT
     effective_at: str | None = Field(default=None, min_length=1, max_length=64)
     reason: str | None = Field(default=None, min_length=1, max_length=1000)
-
-    @field_validator("kind")
-    @classmethod
-    def validate_kind_is_fact(cls, value: MemoryKind) -> MemoryKind:
-        if value is not MemoryKind.FACT:
-            raise ValueError("only facts can be superseded")
-        return value
 
 
 class V3RecallRequest(V3ScopeRequest):
@@ -297,6 +294,13 @@ async def supersede(memory_id: str, request: Request, body: V3SupersedeRequest):
     await _authorize(request, scope)
     factory, runtime = await _open(request, scope)
     try:
+        if body.kind is not MemoryKind.FACT:
+            current = await runtime.get(memory_id)
+            if current.kind is not body.kind:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"kind must be {current.kind.value!r}, as in the memory it replaces",
+                )
         record = await supersede_memory(
             runtime._memory,  # noqa: SLF001 - request-owned runtime
             memory_id,

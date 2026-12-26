@@ -110,8 +110,12 @@ _NEGATIVE_OUTCOME_RE = re.compile(
     r"\b(?:failed|fails|failure|error|disabled|off|unhealthy|red)\b",
     re.IGNORECASE,
 )
+_COMPOUND_VALUE_RE = re.compile(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)+")
 _NEGATION_RE = re.compile(
     r"\b(?:not|no|never|none|cannot|without|absent|forbidden|"
+    r"inte|ej|icke|ikke|aldrig|aldri|ingen|inga|inget|intet|utan|uten|uden|"
+    r"nicht|kein|keine|keinen|keinem|keiner|keines|nie|niemals|ohne|"
+    r"pas|jamais|aucun|aucune|sans|"
     r"(?:don|doesn|didn|won|can|isn|aren|shouldn|mustn|"
     r"wasn|weren|haven|hasn|hadn|wouldn|couldn)['\u2019]t)\b",
     re.IGNORECASE,
@@ -817,21 +821,40 @@ def _verify_proposal_slots(
         return "proposal has no target member text for grounding"
 
     source_numbers: set[str] = set()
+    source_values: set[str] = set()
+    normalized_sources: list[str] = []
     source_polarities: set[str] = set()
     source_tokens: set[str] = set()
     for text in target_texts:
-        numbers, _values, polarity = _slot_sets(text)
+        numbers, values, polarity = _slot_sets(text)
         source_numbers.update(numbers)
+        source_values.update(values)
+        normalized_sources.append(_normalize_text(text).lower())
         source_polarities.update(polarity)
         source_tokens.update(_grounding_tokens(text))
 
-    prop_numbers, _prop_values, prop_polarity = _slot_sets(proposal.text)
+    prop_numbers, prop_values, prop_polarity = _slot_sets(proposal.text)
     prop_pol_set = set(prop_polarity)
     prop_tokens = _grounding_tokens(proposal.text)
 
     invented_numbers = prop_numbers - source_numbers
     if invented_numbers:
         return "proposal introduces ungrounded numeric slots"
+    for value in prop_values - source_values:
+        # "read-only" / "read_only" is no new value when "read only" appears
+        # contiguously in the same source text (not scattered across clauses).
+        if not _COMPOUND_VALUE_RE.fullmatch(value):
+            return "proposal introduces ungrounded value tokens"
+        parts = re.split(r"[-_]+", value)
+        phrase_re = re.compile(
+            r"(?<![A-Za-z0-9_])"
+            + r"\s+".join(re.escape(part) for part in parts)
+            + r"(?![A-Za-z0-9_])"
+        )
+        if len(parts) < 2 or not any(
+            phrase_re.search(src) for src in normalized_sources
+        ):
+            return "proposal introduces ungrounded value tokens"
 
     if ("negated" in prop_pol_set) != ("negated" in source_polarities):
         return "proposal flips negation polarity relative to target members"

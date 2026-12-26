@@ -13,9 +13,11 @@ from .models import (
     ContextPack,
     MemoryKind,
     MemoryReceipt,
+    MemoryRecord,
     MemoryStatus,
     RecallResult,
     SourceRevision,
+    utc_now,
 )
 
 _ASCII_SYMBOLS = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
@@ -246,6 +248,29 @@ def render_context_item(item: ContextItem) -> str:
     return content
 
 
+def holds_now(memory: MemoryRecord) -> bool:
+    """Whether *memory* may be shown as current.
+
+    A correction can take effect later. Until then the replaced memory holds
+    (provided its own validity interval has begun), and future-dated
+    superseded or derived replacements do not. Standalone future-dated memories
+    remain visible.
+    """
+    now = utc_now()
+    if memory.status is MemoryStatus.ACTIVE:
+        if memory.valid_from is not None and memory.valid_from > now:
+            provenance = memory.metadata.get("provenance")
+            if isinstance(provenance, Mapping) and provenance.get("derived_from"):
+                return False
+        return True
+    return (
+        memory.status is MemoryStatus.SUPERSEDED
+        and (memory.valid_from is None or memory.valid_from <= now)
+        and memory.valid_to is not None
+        and memory.valid_to > now
+    )
+
+
 def compile_context_pack(
     query: str,
     *,
@@ -308,7 +333,7 @@ def compile_context_pack(
                     f"results_by_level[{level!r}] must contain only RecallResult instances"
                 )
             memory = result.memory
-            if memory.status is not MemoryStatus.ACTIVE:
+            if not holds_now(memory):
                 continue
             if memory.id in seen_memory_ids:
                 continue

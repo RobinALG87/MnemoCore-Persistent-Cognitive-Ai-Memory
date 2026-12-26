@@ -157,12 +157,14 @@ class _LineageGraph:
         if not pending:
             return
         revisions: dict[str, set[str]] = {mid: {mid} for mid in pending}
+        # The unary plus keeps the planner on the primary key: with the index on
+        # scope_key it reads every row of the scope.
         for chunk in iter_chunks(pending):
             for origin, node in self._connection.execute(
                 f"""
                 WITH RECURSIVE revision(origin, node) AS (
                     SELECT id, id FROM memories
-                    WHERE scope_key = ? AND id IN ({_placeholders(chunk)})
+                    WHERE +scope_key = ? AND id IN ({_placeholders(chunk)})
                     UNION
                     SELECT revision.origin, relation.target_id
                     FROM revision
@@ -182,7 +184,7 @@ class _LineageGraph:
             marks = _placeholders(chunk)
             for memory_id, status, metadata_json in self._connection.execute(
                 f"SELECT id, status, metadata_json FROM memories "
-                f"WHERE scope_key = ? AND id IN ({marks})",
+                f"WHERE +scope_key = ? AND id IN ({marks})",
                 (self._scope_key, *chunk),
             ):
                 self.status[str(memory_id)] = str(status)

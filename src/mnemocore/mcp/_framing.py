@@ -140,6 +140,8 @@ def read_framed_message(
                 framing="ndjson",
                 fatal=not drained,
             )
+        # Some Windows clients open the stream with a byte order mark.
+        first_line = first_line.removeprefix(b"\xef\xbb\xbf")
         if first_line in (b"\r\n", b"\n"):
             continue
         break

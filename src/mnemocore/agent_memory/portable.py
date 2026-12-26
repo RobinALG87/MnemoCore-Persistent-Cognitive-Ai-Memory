@@ -268,6 +268,8 @@ def _assert_no_floats(value: Any, path: str = "body", *, _depth: int = 0) -> Non
 
 
 def _check_secret_string(text: str, location: str) -> None:
+    if not text.strip():
+        return  # Nothing to hide, and the filter turns down blank text.
     if len(text) > MAX_CONTENT_LENGTH:
         raise BundleError(
             f"bundle rejected at {location}: length ({len(text)}) exceeds "
@@ -1805,6 +1807,19 @@ def import_bundle(
                     """,
                     (source_id, scope.scope_key),
                 ).fetchone()
+                if event_row is None:
+                    # A memory made by supersede() was written by the event of the
+                    # memory that it replaced.
+                    event_row = conn.execute(
+                        """
+                        SELECT event_id
+                        FROM memory_lifecycle
+                        WHERE memory_id = ? AND scope_key = ?
+                        ORDER BY known_from ASC, event_id ASC
+                        LIMIT 1
+                        """,
+                        (source_id, scope.scope_key),
+                    ).fetchone()
                 if event_row is None:
                     raise BundleError(
                         f"relation {rel_id!r} source {source_id!r} has no event in scope"

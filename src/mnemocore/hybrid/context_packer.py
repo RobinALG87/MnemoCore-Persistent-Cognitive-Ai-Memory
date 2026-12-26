@@ -24,31 +24,49 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 
 from mnemocore.agent_memory.context import estimate_tokens as _unicode_estimate_tokens
-from mnemocore.agent_memory.untrusted import (
-    _CACHE_BREAKPOINT_RE,
-    _ESCAPED_MEMORY_BLOCK_CLOSE,
-    _EXACT_MEMORY_BLOCK_CLOSE,
-    _MEMORY_BLOCK_TAG_RE,
-    BREAKPOINT_PLACEHOLDER,
-    MEMORY_BLOCK_PLACEHOLDER,
-    neutralize_delimiters,
-)
+from mnemocore.agent_memory.context import holds_now
+from mnemocore.agent_memory.untrusted import sanitize_block_text
 
 from .contracts import HybridRecallResult
-from .eligibility import is_retrievable
 from .fts_index import DEFAULT_STOPWORDS
 from .retrieval import BinaryHDV
 
 _TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
-
-
-def _neutralize_untrusted_content(text: str) -> str:
-    """Neutralize prompt framing delimiters, memory_block tags, and breakpoints."""
-    cleaned = neutralize_delimiters(text)
-    cleaned = cleaned.replace(_EXACT_MEMORY_BLOCK_CLOSE, _ESCAPED_MEMORY_BLOCK_CLOSE)
-    cleaned = _MEMORY_BLOCK_TAG_RE.sub(MEMORY_BLOCK_PLACEHOLDER, cleaned)
-    cleaned = _CACHE_BREAKPOINT_RE.sub(BREAKPOINT_PLACEHOLDER, cleaned)
-    return cleaned
+# A word with a digit in it (with sign); an operator, currency or status marker;
+# a contraction such as "can't"; a word.
+_VALUE_OR_WORD_RE = re.compile(
+    r"(?<!\w)[-\u2212]?\w*\d\w*"
+    r"|==|!=|<=|>=|[<>]"
+    r"|[\$\u20ac\u00a3\u00a5]"
+    r"|[\u2705\u274c]"
+    r"|[^\W\d_]+n['\u2019]t\b"
+    r"|[^\W\d_]+",
+    re.UNICODE,
+)
+_NEGATIONS = frozenset(
+    """
+    not no never none cannot without nor neither true false
+    inte ej icke ikke aldrig aldri ingen inga inget intet ingenting utan uten uden
+    nicht kein keine keinen keinem keiner keines nie niemals ohne
+    pas jamais aucun aucune sans non
+    """.split()
+)
+_SIGNIFICANT_SYMBOLS = frozenset(
+    (
+        "==",
+        "!=",
+        "<=",
+        ">=",
+        "<",
+        ">",
+        "$",
+        "\u20ac",
+        "\u00a3",
+        "\u00a5",
+        "\u2705",
+        "\u274c",
+    )
+)
 
 
 def estimate_tokens(text: str) -> int:
@@ -74,6 +92,24 @@ def _content_tokens(text: str) -> frozenset[str]:
         return frozenset()
     filtered = frozenset(tok for tok in raw if tok not in DEFAULT_STOPWORDS)
     return filtered if filtered else frozenset(raw)
+
+
+def _values_and_negations(text: str) -> tuple[str, ...]:
+    """Return the numbers, operators, markers and negations of *text*, in order."""
+    return tuple(
+        word.replace("\u2212", "-")
+        for word in _VALUE_OR_WORD_RE.findall(text.casefold())
+        if word in _NEGATIONS
+        or word in _SIGNIFICANT_SYMBOLS
+        or word.endswith(("n't", "n\u2019t"))
+        or any(char.isdigit() for char in word)
+    )
+
+
+def _repeats(words: Sequence[str], others: Sequence[str]) -> bool:
+    """Whether *others* has all of *words*, in the same order."""
+    remaining = iter(others)
+    return all(word in remaining for word in words)
 
 
 def _jaccard(left: frozenset[str], right: frozenset[str]) -> float:
@@ -134,7 +170,7 @@ class PackedContext:
             raise TypeError("escape_untrusted must be a bool")
         if escape_untrusted:
             return separator.join(
-                _neutralize_untrusted_content(item.content) for item in self.items
+                sanitize_block_text(item.content) for item in self.items
             )
         return separator.join(item.content for item in self.items)
 
@@ -146,6 +182,8 @@ class _Candidate:
     cost: int
     stripped_content: str
     tokens: frozenset[str]
+    words: tuple[str, ...]
+    values: tuple[str, ...]
     hdv: int
 
 
@@ -158,8 +196,22 @@ def _is_redundant_pair(
     chosen: _Candidate,
     threshold: float,
 ) -> bool:
+    """Whether *candidate* repeats *chosen* and can be left out.
+
+    A correction looks like a copy: "port 5432" and "port 6432", "is allowed" and
+    "is not allowed". Leaving one out would hide that the two disagree, so texts
+    count as copies only if their numbers and negations are the same and one of
+    them has all words of the other, in the same order.
+    """
     if candidate.stripped_content == chosen.stripped_content:
         return True
+    if candidate.values != chosen.values:
+        return False
+    if not (
+        _repeats(candidate.words, chosen.words)
+        or _repeats(chosen.words, candidate.words)
+    ):
+        return False
     if _jaccard(candidate.tokens, chosen.tokens) >= threshold:
         return True
     # Require at least minimal token overlap before HDV near-duplicate check
@@ -494,7 +546,7 @@ def pack_context(
     candidates: list[_Candidate] = []
     seen_ids: set[str] = set()
     for entry in hits:
-        if isinstance(entry, HybridRecallResult) and not is_retrievable(entry.memory):
+        if isinstance(entry, HybridRecallResult) and not holds_now(entry.memory):
             continue
         item, recall_result = _extract_item(entry)
         if item.item_id in seen_ids:
@@ -512,6 +564,8 @@ def pack_context(
                 cost=cost,
                 stripped_content=item.content.strip(),
                 tokens=_content_tokens(item.content),
+                words=tuple(_TOKEN_RE.findall(item.content.casefold())),
+                values=_values_and_negations(item.content),
                 hdv=BinaryHDV.encode(item.content),
             )
         )

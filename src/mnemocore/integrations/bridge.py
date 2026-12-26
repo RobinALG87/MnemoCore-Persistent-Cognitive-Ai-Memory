@@ -201,6 +201,8 @@ class AgentMemoryBridge:
         """
         if not isinstance(flush_id, str) or not flush_id.strip():
             raise IntegrationError("flush_id must be a non-empty string")
+        if isinstance(transcript, (str, bytes)):
+            raise IntegrationError("transcript must be a sequence of strings")
         if (
             isinstance(max_items, bool)
             or not isinstance(max_items, int)

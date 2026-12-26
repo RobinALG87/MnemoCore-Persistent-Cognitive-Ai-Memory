@@ -22,6 +22,7 @@ import bisect
 import calendar
 import math
 import re
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -60,8 +61,18 @@ _ISO_DATE = (
 )
 
 _BETWEEN_RE = re.compile(
-    rf"\b(?:between|from)\s+{_ISO_DATE.format(name='start')}\s+"
-    rf"(?:and|to|through)\s+{_ISO_DATE.format(name='end')}",
+    rf"\b(?:between|from|mellan|från)\s+{_ISO_DATE.format(name='start')}\s+"
+    rf"(?:and|to|through|until|och|(?:fram\s+)?till(?:\s+och\s+med)?)\s+"
+    rf"{_ISO_DATE.format(name='end')}",
+    re.IGNORECASE,
+)
+_RANGE_ISO_OPEN_RE = re.compile(
+    rf"\b(?:between|from|mellan|från)\s+{_ISO_DATE.format(name='date')}",
+    re.IGNORECASE,
+)
+_RANGE_ISO_CLOSE_RE = re.compile(
+    rf"\b(?:and|to|through|until|och|(?:fram\s+)?till(?:\s+och\s+med)?)\s+"
+    rf"{_ISO_DATE.format(name='date')}",
     re.IGNORECASE,
 )
 _SINCE_RE = re.compile(
@@ -102,15 +113,42 @@ _THIS_PERIOD_RE = re.compile(
     re.IGNORECASE,
 )
 _TODAY_YESTERDAY_RE = re.compile(
-    r"\b(?P<word>today|yesterday)\b",
+    r"\b(?P<word>today|yesterday|i\s*(?:dag|går))\b",
     re.IGNORECASE,
 )
+_PREVIOUS_WEEK_SV_RE = re.compile(r"\bförra\s+veckan\b", re.IGNORECASE)
 # "since yesterday", "before March 2026": the word in front of a period decides
-# which side of it is meant.
+# which side of it is meant. The same goes for "sedan i går" and "före idag".
 _PERIOD_PREPOSITION_RE = re.compile(
-    r"\b(?P<prep>since|after|before|until)\s+(?:the\s+)?$", re.IGNORECASE
+    r"\b(?P<prep>since|after|before|until|sedan|sen|efter|före|innan"
+    r"|(?:fram\s+)?till(?:\s+och\s+med)?)\s+(?:the\s+)?$",
+    re.IGNORECASE,
 )
-_GAP_CONNECTOR_RE = re.compile(r"^\s*(?:,|;|and|or|to)\s*$", re.IGNORECASE)
+_SWEDISH_PREPOSITIONS = {
+    "sedan": "since",
+    "sen": "since",
+    "efter": "after",
+    "före": "before",
+    "innan": "before",
+}
+# "from yesterday to today", "från i går till i dag", "between May 2026 and June 2026".
+_RANGE_OPENING_RE = re.compile(
+    r"\b(?P<word>from|från|between|mellan)\s+$", re.IGNORECASE
+)
+_RANGE_GAP_RE = re.compile(
+    r"^(?:to|through|until|(?:fram\s+)?till(?:\s+och\s+med)?)$", re.IGNORECASE
+)
+_UNION_CONNECTOR_RE = re.compile(
+    r"^\s*(?:[,;]\s*(?:(?:and|or|och|eller)\b)?|"
+    r"(?:\band\b|\bor\b|\boch\b|\beller\b))\s*$",
+    re.IGNORECASE,
+)
+_GAP_CONNECTOR_RE = re.compile(
+    r"^\s*(?:[,;]\s*(?:(?:and|or|och|eller)\b)?|"
+    r"(?:\band\b|\bor\b|\boch\b|\beller\b|\bto\b|\bthrough\b|\buntil\b|"
+    r"(?:fram\s+)?till(?:\s+och\s+med)?\b))\s*$",
+    re.IGNORECASE,
+)
 _MIN_UTC = datetime(1, 1, 1, tzinfo=timezone.utc)
 _MAX_UTC = datetime(9999, 12, 31, 23, 59, 59, 999999, tzinfo=timezone.utc)
 _MAX_TEMPORAL_CANDIDATES = 64
@@ -264,6 +302,7 @@ def _bound_by_preposition(
     span = (match.start(), end)
     phrase = query[span[0] : end]
     prep = match.group("prep").casefold()
+    prep = _SWEDISH_PREPOSITIONS.get(prep, prep)
     if prep in ("since", "after"):
         # "after last week" reaches back from now, so the whole period counts.
         lower = last if prep == "after" and last < ref else first
@@ -271,6 +310,60 @@ def _bound_by_preposition(
     upper = first if prep == "before" else last
     valid_at = _safe_subtract_timedelta(upper, timedelta(seconds=1))
     return (priority, confidence, span, phrase, valid_at, None, upper)
+
+
+def _range_of(query: str, first: _Candidate, second: _Candidate) -> _Candidate | None:
+    """Join two periods that a question names as the ends of one, if it does."""
+    priority, confidence, (start, end), _phrase, at1, opens1, ends1 = first
+    span, _second_phrase, at2, opens2, ends2 = second[2:]
+    if opens1 is None or ends1 is None or opens2 is None or ends2 is None:
+        return None
+    opening = _RANGE_OPENING_RE.search(query, max(0, start - 16), start)
+    if (
+        opening is None
+        and _PERIOD_PREPOSITION_RE.search(query, max(0, start - 32), start) is not None
+    ):
+        return None
+    word = opening.group("word").casefold() if opening is not None else ""
+    gap = query[end : span[0]].strip().casefold()
+    named = _RANGE_GAP_RE.match(gap) is not None or (
+        word in ("between", "mellan") and gap in ("and", "och")
+    )
+    if not named:
+        return None
+    win_start = min(opens1, opens2)
+    win_end = max(ends1, ends2)
+    valid_at = at2 if (at2 is not None and (at1 is None or ends2 >= ends1)) else at1
+    if opening is not None:
+        start = opening.start()
+    whole = (start, span[1])
+    return (
+        max(priority, second[0]),
+        min(confidence, second[1]),
+        whole,
+        query[start : span[1]],
+        valid_at,
+        win_start,
+        win_end,
+    )
+
+
+def _has_union_gap(
+    query: str,
+    span: tuple[int, int],
+    merged_spans: Sequence[tuple[int, int]],
+) -> bool:
+    """Whether *span* is linked to any span in *merged_spans* by a union connector."""
+    for other_start, other_end in merged_spans:
+        if other_end <= span[0]:
+            gap = query[other_end : span[0]]
+        elif span[1] <= other_start:
+            gap = query[span[1] : other_start]
+        else:
+            continue
+        if _UNION_CONNECTOR_RE.match(gap):
+            return True
+    return False
 
 
 def _spans_overlap(left: tuple[int, int], right: tuple[int, int]) -> bool:
@@ -294,7 +387,8 @@ def parse_temporal_query(
     2026-06-01"``), ALL of them are applied: their windows are intersected
     (max of lower bounds, min of upper bounds) so the result is the documented
     half-open window ``[window_start, window_end)`` with ``valid_at`` clamped
-    into it. A degenerate point intersection (``since X before X``) is
+    into it. Two whole periods that follow each other (``"yesterday and today"``)
+    count together. A degenerate point intersection (``since X before X``) is
     explicitly clamped to ``[X, X + 1 microsecond)`` so ``window_start <
     window_end`` always holds; strictly disjoint phrases leave the primary
     window untouched instead of producing an empty or inverted range.
@@ -302,10 +396,14 @@ def parse_temporal_query(
     if not isinstance(query, str):
         raise TypeError("query must be a string")
     ref = _normalize_utc(reference_time)
+    original = query
+    if not query.isascii():
+        # Some systems write "å" as "a" and a separate mark.
+        query = unicodedata.normalize("NFC", query)
     stripped = query.strip()
     if not stripped:
         return ParsedTemporalQuery(
-            original_query=query,
+            original_query=original,
             cleaned_query="",
             valid_at=None,
             window_start=None,
@@ -533,12 +631,26 @@ def parse_temporal_query(
             start_dt = day_start.replace(month=1, day=1)
         candidates.append((65, 0.85, m.span(), m.group(0), ref, start_dt, ref))
 
+    # Swedish "förra veckan" is the previous Monday-to-Monday calendar week.
+    for idx_m, m in enumerate(_PREVIOUS_WEEK_SV_RE.finditer(query)):
+        if idx_m >= _MAX_TEMPORAL_CANDIDATES:
+            break
+        monday = _safe_subtract_timedelta(
+            day_start, timedelta(days=day_start.weekday())
+        )
+        prior = _safe_subtract_timedelta(monday, timedelta(days=7))
+        if prior < monday:
+            end_of_week = _safe_subtract_timedelta(monday, timedelta(seconds=1))
+            candidates.append(
+                (70, 0.85, m.span(), m.group(0), end_of_week, prior, monday)
+            )
+
     # 11. Today / Yesterday
     for idx_m, m in enumerate(_TODAY_YESTERDAY_RE.finditer(query)):
         if idx_m >= _MAX_TEMPORAL_CANDIDATES:
             break
         word = m.group("word").casefold()
-        if word == "today":
+        if word == "today" or word.endswith("dag"):
             candidates.append(
                 (
                     60,
@@ -564,12 +676,34 @@ def parse_temporal_query(
                 )
             )
 
-    candidates[explicit:] = [
-        _bound_by_preposition(query, item, ref) for item in candidates[explicit:]
-    ]
+    # Tentative ISO dates appearing strictly in a range-opening or range-closing
+    # position. They are kept ONLY when paired with another endpoint by
+    # _range_of(), so phrases like "copy from 2026-03-01 to prod" never match.
+    tentative_open: list[_Candidate] = []
+    tentative_close: list[_Candidate] = []
+    for regex, bucket in (
+        (_RANGE_ISO_OPEN_RE, tentative_open),
+        (_RANGE_ISO_CLOSE_RE, tentative_close),
+    ):
+        for idx_m, m in enumerate(regex.finditer(query)):
+            if idx_m >= _MAX_TEMPORAL_CANDIDATES:
+                break
+            parsed = _parse_iso_timestamp(m.group("date"))
+            if parsed is not None:
+                dt, has_time = parsed
+                if has_time:
+                    end_dt = _safe_add_timedelta(dt, timedelta(seconds=1))
+                    valid_at = dt
+                else:
+                    end_dt = _safe_add_timedelta(dt, timedelta(days=1))
+                    valid_at = _safe_subtract_timedelta(end_dt, timedelta(seconds=1))
+                bucket.append(
+                    (85, 0.95, m.span("date"), m.group("date"), valid_at, dt, end_dt)
+                )
+
     if not candidates:
         return ParsedTemporalQuery(
-            original_query=query,
+            original_query=original,
             cleaned_query=stripped,
             valid_at=None,
             window_start=None,
@@ -580,14 +714,20 @@ def parse_temporal_query(
 
     # Greedily select non-overlapping matches by priority, confidence, span length
     # using bisect on sorted accepted spans so overlap checks stay O(log M).
-    candidates.sort(
-        key=lambda item: (-item[0], -item[1], -(item[2][1] - item[2][0]), item[2][0])
+    candidates_indexed = list(enumerate(candidates))
+    candidates_indexed.sort(
+        key=lambda pair: (
+            -pair[1][0],
+            -pair[1][1],
+            -(pair[1][2][1] - pair[1][2][0]),
+            pair[1][2][0],
+        )
     )
-    accepted: list[_Candidate] = []
+    accepted_pairs: list[tuple[int, _Candidate]] = []
     accepted_starts: list[int] = []
     accepted_spans: list[tuple[int, int]] = []
-    for cand in candidates:
-        if len(accepted) >= _MAX_TEMPORAL_CANDIDATES:
+    for orig_idx, cand in candidates_indexed:
+        if len(accepted_pairs) >= _MAX_TEMPORAL_CANDIDATES:
             break
         span = cand[2]
         pos = bisect.bisect_left(accepted_starts, span[0])
@@ -600,6 +740,53 @@ def parse_temporal_query(
             continue
         accepted_starts.insert(pos, span[0])
         accepted_spans.insert(pos, span)
+        accepted_pairs.append((orig_idx, cand))
+
+    # Add non-overlapping tentative ISO range endpoints only for range pairing.
+    tentative_ids: set[int] = set()
+    tagged: list[tuple[int, _Candidate]] = list(accepted_pairs)
+    for role, bucket in ((-1, tentative_open), (-2, tentative_close)):
+        for cand in bucket:
+            span = cand[2]
+            pos = bisect.bisect_left(accepted_starts, span[0])
+            if (pos > 0 and _spans_overlap(span, accepted_spans[pos - 1])) or (
+                pos < len(accepted_spans) and _spans_overlap(span, accepted_spans[pos])
+            ):
+                continue
+            tentative_ids.add(id(cand))
+            tagged.append((role, cand))
+
+    # Pair range endpoints BEFORE _bound_by_preposition so reversed ranges
+    # ("från idag till igår", "from May 2026 to March 2026") keep both full
+    # period bounds instead of collapsing or losing an endpoint.
+    in_order: list[tuple[int, _Candidate]] = []
+    for role, cand in sorted(tagged, key=lambda pair: pair[1][2][0]):
+        if in_order:
+            prev_role, prev_cand = in_order[-1]
+            # Allow open-ISO -> real, real -> close-ISO, and real -> real.
+            can_pair = (
+                prev_role not in (-2, -3)
+                and role != -1
+                and not (prev_role == -1 and role == -2)
+                and (prev_role == -1 or prev_role >= explicit)
+                and (role == -2 or role >= explicit)
+            )
+            whole = _range_of(query, prev_cand, cand) if can_pair else None
+        else:
+            whole = None
+        if whole is None:
+            in_order.append((role, cand))
+        else:
+            in_order[-1] = (-3, whole)
+
+    # Drop any unpaired tentative ISO endpoint; bind remaining standalone periods
+    # with any leading preposition ("since yesterday", "before March 2026").
+    accepted: list[_Candidate] = []
+    for role, cand in in_order:
+        if id(cand) in tentative_ids:
+            continue
+        if role >= explicit:
+            cand = _bound_by_preposition(query, cand, ref)
         accepted.append(cand)
 
     # Combine compatible bounds from ALL accepted phrases by intersecting their
@@ -608,17 +795,23 @@ def parse_temporal_query(
     # in the query). When the intersection of two phrases is strictly disjoint
     # (start > end), the extra phrase is skipped so the primary window stays
     # intact. When the intersection degenerates to a single point (start ==
-    # end, e.g. "since X before X", or two half-open windows that only
-    # *touch* such as "yesterday today"), the upper bound is explicitly
-    # clamped one microsecond past the lower bound so the half-open window
+    # end, e.g. "since X before X"), the upper bound is explicitly clamped one
+    # microsecond past the lower bound so the half-open window
     # [window_start, window_end) is never empty, mirroring the equal-timestamp
-    # "between" handling above. After combining, valid_at is clamped into
-    # [window_start, window_end) whenever both bounds exist.
+    # "between" handling above. Two closed periods that touch or that overlap
+    # across a union connector (`,`, `and`, `or`, `och`, `eller`) are joined
+    # instead, advancing `valid_at` to the later candidate's anchor. After
+    # combining, valid_at is clamped into [window_start, window_end) whenever
+    # both bounds exist.
     accepted.sort(key=lambda item: (-item[0], -item[1], item[2][0]))
     primary = accepted[0]
-    _prio, conf, _span, _phrase, sel_valid_at, win_start, win_end = primary
-    for extra in accepted[1:]:
-        _ep, _ec, _es, _ephrase, e_valid, e_start, e_end = extra
+    _prio, conf, primary_span, _phrase, sel_valid_at, win_start, win_end = primary
+    merged_spans: list[tuple[int, int]] = [primary_span]
+    remaining = accepted[1:]
+    skipped: list[_Candidate] = []
+    while remaining:
+        extra = remaining.pop(0)
+        _ep, _ec, e_span, _ephrase, e_valid, e_start, e_end = extra
         cand_start = (
             e_start
             if win_start is None
@@ -629,10 +822,24 @@ def parse_temporal_query(
             if win_end is None
             else (min(win_end, e_end) if e_end is not None else win_end)
         )
+        both_closed = None not in (win_start, win_end, e_start, e_end)
+        union_connected = both_closed and _has_union_gap(query, e_span, merged_spans)
         if cand_start is not None and cand_end is not None:
             if cand_start > cand_end:
                 # Strictly disjoint phrase: skip narrowing so the primary valid
                 # window stays intact (never empty or inverted).
+                skipped.append(extra)
+                continue
+            if both_closed and (cand_start == cand_end or union_connected):
+                cand_start = min(win_start, e_start)
+                cand_end = max(win_end, e_end)
+                if e_valid is not None and (
+                    sel_valid_at is None or e_valid > sel_valid_at
+                ):
+                    sel_valid_at = e_valid
+                win_start, win_end = cand_start, cand_end
+                merged_spans.append(e_span)
+                remaining, skipped = skipped + remaining, []
                 continue
             if cand_start == cand_end:
                 # Degenerate point intersection: clamp the upper bound one
@@ -646,6 +853,7 @@ def parse_temporal_query(
         ):
             sel_valid_at = e_valid
         win_start, win_end = cand_start, cand_end
+        merged_spans.append(e_span)
 
     if (
         win_start is not None
@@ -664,7 +872,7 @@ def parse_temporal_query(
     phrases = tuple(item[3] for item in accepted_by_pos)
     cleaned = _strip_spans(query, spans)
     return ParsedTemporalQuery(
-        original_query=query,
+        original_query=original,
         cleaned_query=cleaned,
         valid_at=sel_valid_at,
         window_start=win_start,

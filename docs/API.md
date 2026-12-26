@@ -1,6 +1,6 @@
-# MnemoCore v8.0.0 API Reference
+# MnemoCore v8.2.0 API Reference
 
-This reference covers the v8.0.0 public Python API, the `mnemocore-mcp` stdio JSON-RPC tool contract, and the optional `mnemocore[server]` FastAPI endpoints. Entries marked **(experimental)** are not covered by semantic versioning and are imported from `mnemocore.experimental`; see [section 4](#4-experimental-api-mnemocoreexperimental) and [FEATURES.md](FEATURES.md).
+This reference covers the v8.2.0 public Python API, the `mnemocore-mcp` stdio JSON-RPC tool contract, and the optional `mnemocore[server]` FastAPI endpoints. Entries marked **(experimental)** are not covered by semantic versioning and are imported from `mnemocore.experimental`; see [section 4](#4-experimental-api-mnemocoreexperimental) and [FEATURES.md](FEATURES.md).
 
 ---
 
@@ -130,7 +130,7 @@ A client is given the tools a model needs: `memory_search`, `memory_get`, `memor
 | **Read-only** | `memory_verify` | Verify the scope's `audit_journal` hash chain and that stored contents still match their commitments. `valid` needs both; `chain_valid` and `commitments` give the parts. |
 | **Read-only** | `memory_manifest` | Return content-free self-hashing `StoreManifest` (`mnemocore-manifest-1`). |
 | **`--allow-write`** | `memory_remember` | Persist a new memory (screened when `--admission content\|strict`). Optional `keywords` (up to 8) are indexed for search only; see [Recall keywords](#recall-keywords). |
-| **`--allow-write`** | `memory_supersede` | Replace an active `fact` whose value changed: the old one leaves current recall but stays in the history. Optional `effective_at` (default: now), `reason`, `metadata`, `keywords`, `confidence`, `idempotency_key`; screened like `memory_remember`. |
+| **`--allow-write`** | `memory_supersede` | Replace an active memory (any kind except `episode`) whose value changed: the old one leaves current recall when the change takes effect, but stays in the history. Optional `effective_at` (default: now), `reason`, `metadata`, `keywords`, `confidence`, `idempotency_key`; screened like `memory_remember`. |
 | **`--allow-write`** | `memory_forget` | Soft-forget an active memory record. |
 | **`--allow-write`** | `memory_quarantine` | Quarantine an active memory record (removes from search/list/export/review). |
 | **`--allow-write`** | `memory_restore` | Restore a quarantined memory back to active status. |
@@ -156,6 +156,13 @@ A client is given the tools a model needs: `memory_search`, `memory_get`, `memor
 - **`full`** has every field of every result, the scope and the `observability` block, as exact JSON in both the text content and `structuredContent`. Use it from programs.
 
 A period in a question, such as "last week", limits the search to it: to observations and episodes noted then, and to facts, decisions, procedures, preferences and summaries that were valid then. If nothing is found, all dates are searched for the other words of the question, and the answer says so: `time_window` in `compact`, `observability.time_window_dropped` in `full`. Records whose own dates say that they did not hold in the period stay out of the results.
+
+In MCP, an undated wording in `queries` inherits the period in `query`. Explicit
+dates in different wordings can produce a combined result covering several
+periods. Use separate calls for separate timelines. After a fallback to all
+dates, `later_related` excludes changes ruled out by the requested period and
+is omitted for multiple distinct periods. See [periods in reformulations](V3_HYBRID_RUNTIME.md#periods-in-reformulations)
+for Swedish time phrases and Python options.
 
 Long texts are cut to the passages that match the question best, over all results together, within `max_total_chars` (default 6,000 for both `compact` and `response_format="full"`). The first five results always show a passage, so with very tight budgets the limit can be exceeded to keep them; later hits whose text is emptied by the budget can be omitted from `results` in `compact` responses and counted in `omitted_tail`. Omission is fail-closed: only hits whose keys are a subset of the neutral allowlist (`id`, `kind`, `observed_at`, `valid_from`, `created_at`, `score`, `content`, `content_length`, `content_truncated`) and that carry `content_truncated` or `content_length` can be omitted; `content=None`, warnings, revision flags, quarantine, provenance, confidence, expiry, `later_related` targets, and unknown keys always keep the hit in the response. A passage counts for the one wording in `query` and `queries` it answers best, so several questions can share one search. A text is not cut to leave out less than a passage if there is room for it. Passages are verbatim and joined by `…`, and a cut splits no number or word of up to 64 characters. A path or address of up to 64 characters is also kept whole, unless `max_chars` leaves no room for it. `content_length` is then the length of the whole text (`full` also says `content_truncated: true`), and `memory_get` reads it.
 
@@ -187,7 +194,7 @@ Built via `mnemocore.api.v3_app.create_v3_app(sqlite_path, scope_authorizer=...)
 | --- | --- | --- |
 | `POST` | `/v3/memories` | Persist one scoped memory (`201 Created`; bounded JSON metadata validated). |
 | `POST` | `/v3/memories/recall` | Run exact-scope hybrid recall (`query`, `limit` in `1..100`). `time_window_dropped: true` in the answer says that nothing matched in the period the query names, and that all dates were searched. |
-| `POST` | `/v3/memories/{memory_id}/supersede` | Replace one active fact (`content`, optional `effective_at`, `reason`, `confidence`, `metadata`); `201 Created` with `superseded_id` and the new `memory`. |
+| `POST` | `/v3/memories/{memory_id}/supersede` | Replace one active memory of any kind except `episode`, which keeps its kind (`content`, optional `effective_at`, `reason`, `confidence`, `metadata`); `201 Created` with `superseded_id` and the new `memory`. |
 | `GET` | `/v3/memories/{memory_id}` | Fetch one active scoped memory (`404` if missing or out-of-scope). |
 | `DELETE` | `/v3/memories/{memory_id}` | Soft-forget one scoped memory (`reason` optional). |
 

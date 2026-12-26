@@ -882,9 +882,23 @@ class UtilityLedger:
         if not mod or not memory_ids:
             return set()
         active_policy = PrunePolicy() if policy is None else policy
+        # Without an outcome or a hidden flag for this model nothing is hidden, and
+        # that holds for nearly every memory: ask once instead of once per memory.
+        recorded = {
+            str(row[0])
+            for row in self._conn.execute(
+                "SELECT memory_id FROM memory_outcome_observations "
+                "WHERE scope_key = ? AND model_id = ? "
+                "UNION SELECT memory_id FROM memory_utility_context "
+                "WHERE scope_key = ? AND model_id = ? AND hidden = 1",
+                (scope_key, mod, scope_key, mod),
+            )
+        }
         hidden: set[str] = set()
         for raw_mid in dict.fromkeys(memory_ids):
             mid = _validate_non_blank(raw_mid, "memory_id")
+            if mid not in recorded:
+                continue
             h, u, new_harmful, has_rows = self._task_observation_summary(
                 scope_key, mid, model_id=mod
             )
