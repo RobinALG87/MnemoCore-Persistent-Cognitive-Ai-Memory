@@ -1508,17 +1508,28 @@ def _migrate_v2_to_v3(connection: sqlite3.Connection) -> None:
         )
 
 
-def _is_up_to_date(connection: sqlite3.Connection) -> bool:
-    """Validate a database of this version, and say whether nothing is missing."""
+def _is_up_to_date(
+    connection: sqlite3.Connection,
+    *,
+    require_optional_indexes: bool = True,
+) -> bool:
+    """Validate a database of this version, and say whether nothing is missing.
+
+    Read-only inspection surfaces (such as ``doctor`` and ``session-brief``)
+    may pass ``require_optional_indexes=False`` so valid v3 databases created
+    by an earlier minor release pass schema checks before a writable open adds
+    optional performance indexes.
+    """
     if connection.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
         return False
-    wanted = {
-        statement.split("IF NOT EXISTS ", 1)[1].split()[0]
-        for statement in _PERFORMANCE_INDEX_STATEMENTS_V3
-    }
-    rows = connection.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
-    if not wanted <= {row[0] for row in rows}:
-        return False
+    if require_optional_indexes:
+        wanted = {
+            statement.split("IF NOT EXISTS ", 1)[1].split()[0]
+            for statement in _PERFORMANCE_INDEX_STATEMENTS_V3
+        }
+        rows = connection.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
+        if not wanted <= {row[0] for row in rows}:
+            return False
     _validate_schema(connection, SCHEMA_VERSION)
     return True
 

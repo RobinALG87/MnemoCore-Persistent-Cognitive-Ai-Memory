@@ -30,7 +30,12 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+_EMPTY_FROZEN_MAPPING: Mapping[str, Any] = MappingProxyType({})
+
+
 def _reject_surrogates(value: str, name: str) -> None:
+    if value.isascii():
+        return
     reject_surrogates(value, "{} must not contain lone UTF-16 surrogates", name)
 
 
@@ -67,6 +72,8 @@ def _normalize_datetime(
         if required:
             raise ValidationError(f"{name} is required")
         return None
+    if type(value) is datetime and value.tzinfo is timezone.utc:
+        return value
     if not isinstance(value, datetime):
         raise ValidationError(f"{name} must be a datetime")
     try:
@@ -93,11 +100,12 @@ def _freeze_json_value(
         raise ValidationError(
             f"{name} exceeds the maximum nesting depth of {MAX_JSON_NESTING_DEPTH}"
         )
-    if isinstance(value, (Mapping, list, tuple)):
+    if isinstance(value, Mapping):
+        if not value:
+            return _EMPTY_FROZEN_MAPPING
         if id(value) in _ancestors:
             raise ValidationError(f"{name} contains a cyclic reference")
         _ancestors = _ancestors | {id(value)}
-    if isinstance(value, Mapping):
         frozen: dict[str, Any] = {}
         for key, item in value.items():
             if not isinstance(key, str):
@@ -108,6 +116,11 @@ def _freeze_json_value(
             )
         return MappingProxyType(frozen)
     if isinstance(value, (list, tuple)):
+        if not value:
+            return ()
+        if id(value) in _ancestors:
+            raise ValidationError(f"{name} contains a cyclic reference")
+        _ancestors = _ancestors | {id(value)}
         return tuple(
             _freeze_json_value(item, name, _depth + 1, _ancestors) for item in value
         )

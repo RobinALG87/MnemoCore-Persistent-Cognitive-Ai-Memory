@@ -10,6 +10,7 @@ stored text is made inert, and the whole output stays below what clients accept.
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 from collections.abc import Mapping, Sequence
@@ -18,23 +19,47 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from mnemocore.agent_memory import MemoryScope
+from mnemocore.agent_memory import MemoryRecord, MemoryScope
+from mnemocore.agent_memory.recall_keywords import recall_keywords_of
 from mnemocore.agent_memory.schema import SCHEMA_VERSION, _is_up_to_date
+from mnemocore.agent_memory.untrusted import escape_tags
+from mnemocore.hybrid.fts_index import is_nordic
 from mnemocore.hybrid.multi_query import (
     MAX_REFORMULATIONS,
     MAX_TOTAL_REFORMULATION_CHARS,
 )
 from mnemocore.hybrid.query_parser import parse_temporal_query
-from mnemocore.hybrid.snippets import share_passages, shared_words, telling_words
-from mnemocore.mcp.v3_stdio import V3StdioMCPServer, inert, places_in, without_marks
+from mnemocore.hybrid.snippets import (
+    _fold,
+    _iter_marked_tokens,
+    share_passages,
+    telling_words,
+)
+from mnemocore.mcp.v3_stdio import V3StdioMCPServer, inert
 
 EVENT = "UserPromptSubmit"
-DEFAULT_OUTPUT_CHARS = 8_000
+DEFAULT_OUTPUT_CHARS = 2_500
 MIN_OUTPUT_CHARS = 1_000
 MAX_OUTPUT_CHARS = 10_000
 _MAX_EVENT_BYTES = 16 * 1024 * 1024
 # A memory that shares one word with the prompt is as a rule about something else.
 _MIN_SHARED_WORDS = 2
+# Empirical-Bayes surprisal gate (prior corpus size N0 stabilizes small stores).
+_EB_PRIOR_DOCS = 50.0
+_EB_MIN_ANCHOR_INFO = 2.1
+_EB_MIN_EXCESS = 4.5
+_EB_MIN_COVERAGE = 0.50
+_EB_STRONG_EXCESS = 6.5
+_EB_STRONG_COVERAGE = 0.28
+_FOCUSED_STORE_MAX_DOCS = 30
+# A word in at most this many memories singles one out.
+_RARE_WORD_MAX_DOCS = 3
+# When the prompt-level gate passes, keep top-ranked sibling hits (e.g. HDV
+# camelCase/snake_case matches) that reach at least this fraction of top score.
+_SIBLING_MAX_RANK = 3
+_SIBLING_MIN_SCORE_RATIO = 0.30
+# So many newer results on the same subject stay: one may hold the changed value.
+_MAX_NEWER_KEPT = 2
 # Of a longer prompt, or one with more words, a search reads only the beginning.
 _MAX_WHOLE_PROMPT = 1_000
 _MAX_WHOLE_PROMPT_WORDS = 40
@@ -64,19 +89,16 @@ _ENV_SQLITE_TERMS = (
     "unable to open",
 )
 _SENTENCE_END = re.compile(r"(?<=[.!?;])\s+|\n+")
-# Clients mark pasted text and open files with tags that nobody asks about.
-_PROMPT_TAG = re.compile(r"</?[a-z][\w-]*(?:\s[^<>]*)?>", re.IGNORECASE)
-# Clients wrap the output in tags of their own, nearly all of them with a dash or an
-# underscore in the name. A line break in the stored text is ``\n`` here.
-_TAG_START = re.compile(
-    r"<(?=(?:\s|\\[nt])*"
-    r"(?:/"
-    r"|(?:system|developer|user|assistant|human|tool|invoke"
-    r"|instructions|prompt|reminder|command|role|function|parameters)\b"
-    r"|\|(?:\s|\\[nt])*[/|a-z0-9_]"
-    r"|[a-z_][a-z0-9]*[-_:]+[a-z0-9]))",
+_CLAUSE_SPLIT = re.compile(
+    r"(?<=[.!?;:])\s+|\n+|\s+[—–-]{1,2}\s+"
+    r"|,\s+(?=(?:what|which|who|where|when|how|why|can|could|do|does|did"
+    r"|is|are|was|were|remind|btw|by the way"
+    r"|vad|vilken|vilket|vilka|vem|var|när|hur|varför|kan"
+    r"|hva|hvilken|hvem|hvor|når|hvordan|hvorfor)\b)",
     re.IGNORECASE,
 )
+# Clients mark pasted text and open files with tags that nobody asks about.
+_PROMPT_TAG = re.compile(r"</?[a-z][\w-]*(?:\s[^<>]*)?>", re.IGNORECASE)
 _START = "<<<UNTRUSTED_STORED_CONTENT:RECALL>>>"
 _END = "<<<END_UNTRUSTED_STORED_CONTENT>>>"
 _HEADING = (
@@ -172,21 +194,7 @@ def _is_specific(text: str, *, language: str) -> bool:
 
 def _line(entry: Mapping[str, Any]) -> str:
     text = json.dumps(inert(entry), ensure_ascii=False, separators=(",", ":"))
-    return _escape_tags(text)
-
-
-def _escape_tags(text: str) -> str:
-    """Write each ``<`` that starts a tag as ``\\u003c``, which JSON reads as the same.
-
-    The letters of a tag count in every form: fullwidth, bold, or with marks on them.
-    """
-    if text.isascii():
-        return _TAG_START.sub(r"\\u003c", text)
-    tags = [tag.span() for tag in _TAG_START.finditer(without_marks(text))]
-    shown = list(text)
-    for at, _ in places_in(text, tags):
-        shown[at] = f"\\u{ord(text[at]):04x}"
-    return "".join(shown)
+    return escape_tags(text)
 
 
 def _compact_metadata(value: Any) -> dict[str, Any] | None:
@@ -340,6 +348,199 @@ def render(
     return ""
 
 
+def _eb_surprisal(df: int, n_docs: int) -> float:
+    """Empirical-Bayes smoothed self-information in nats."""
+    return math.log((n_docs + _EB_PRIOR_DOCS) / (df + 0.5))
+
+
+def _clauses_of(searches: Sequence[str]) -> list[str]:
+    """Return unique search strings and their punctuation/pivot sub-clauses."""
+    clauses: list[str] = []
+    seen: set[str] = set()
+    for text in searches:
+        parts = [p.strip() for p in _CLAUSE_SPLIT.split(text) if p.strip()]
+        for candidate in (text, *parts):
+            if candidate not in seen:
+                seen.add(candidate)
+                clauses.append(candidate)
+    return clauses
+
+
+def _hit_evidence_words(
+    hit: Mapping[str, Any],
+    keywords: Sequence[str],
+    *,
+    nordic: bool,
+) -> set[str]:
+    """Folded token set of a hit's content plus its write-time recall keywords."""
+    content = hit.get("content")
+    text = content if isinstance(content, str) else ""
+    if keywords:
+        text = f"{text}\n{' '.join(keywords)}" if text else " ".join(keywords)
+    return {_fold(tok, nordic=nordic) for _, _, tok in _iter_marked_tokens(text)}
+
+
+def _passes_precision_gate(
+    ev_words: set[str],
+    clause_word_sets: Sequence[set[str]],
+    df_map: Mapping[str, int],
+    n_docs: int,
+) -> bool:
+    """Return whether *ev_words* overlap the prompt specifically enough to inject."""
+    if not ev_words:
+        return False
+    store_penalty = math.log(1.0 + n_docs / _EB_PRIOR_DOCS)
+    for q_words in clause_word_sets:
+        if len(q_words) < _MIN_SHARED_WORDS:
+            continue
+        matched = q_words & ev_words
+        if len(matched) < _MIN_SHARED_WORDS:
+            continue
+        # Focused small store or 100% exact coverage of a 3+ word clause.
+        if len(matched) == len(q_words) and (
+            len(matched) >= 3 or n_docs <= _FOCUSED_STORE_MAX_DOCS
+        ):
+            return True
+        q_info = {w: _eb_surprisal(df_map.get(w, 0), n_docs) for w in q_words}
+        m_info = [q_info[w] for w in matched]
+        if max(m_info) < _EB_MIN_ANCHOR_INFO:
+            continue
+        surprisal = sum(m_info)
+        excess = surprisal - store_penalty
+        asked = q_words
+        if min(df_map.get(w, 0) for w in matched) <= _RARE_WORD_MAX_DOCS:
+            # Words that no memory has describe the task. They count only where the
+            # rest fits many memories: there the unknown word is the one asked about.
+            asked = matched | {w for w in q_words if df_map.get(w, 0) > 0}
+        total_q = sum(q_info[w] for w in asked)
+        coverage = surprisal / total_q if total_q > 0.0 else 0.0
+        if (excess >= _EB_MIN_EXCESS and coverage >= _EB_MIN_COVERAGE) or (
+            excess >= _EB_STRONG_EXCESS and coverage >= _EB_STRONG_COVERAGE
+        ):
+            return True
+    return False
+
+
+def _newer_on_the_same_subject(
+    results: Sequence[Mapping[str, Any]],
+    evidence: Sequence[set[str]],
+    passing: Sequence[bool],
+    prompt_words: set[str],
+    records: Mapping[str, MemoryRecord],
+) -> list[int]:
+    """Return the newest failing results that may correct one that passes.
+
+    A change is often noted in fewer words than the value it replaces, so on its own
+    it fails the gate. Showing only the old value would be worse than showing neither.
+    """
+    moments = [
+        (record.observed_at, record.created_at)
+        if (record := records.get(str(hit.get("id", ""))))
+        else None
+        for hit in results
+    ]
+    newer = [
+        (moment, idx)
+        for idx, moment in enumerate(moments)
+        if moment is not None
+        and not passing[idx]
+        and any(
+            passed
+            and (old := moments[at]) is not None
+            and moment > old
+            and evidence[idx] & evidence[at] & prompt_words
+            for at, passed in enumerate(passing)
+        )
+    ]
+    newer.sort(reverse=True)
+    return [idx for _, idx in newer]
+
+
+def _filter_relevant_response(
+    response: Mapping[str, Any],
+    searches: Sequence[str],
+    df_map: Mapping[str, int],
+    n_docs: int,
+    *,
+    records: Mapping[str, MemoryRecord],
+    language: str,
+) -> dict[str, Any] | None:
+    """Filter *response* with the EB surprisal gate, or return ``None`` to stay silent."""
+    results = list(response.get("results") or ())
+    if not results:
+        return None
+    nordic = is_nordic(language)
+    clause_word_sets = [
+        {_fold(w, nordic=nordic) for w in telling_words(clause, language=language)}
+        for clause in _clauses_of(searches)
+    ]
+    evidence = [
+        _hit_evidence_words(
+            hit,
+            recall_keywords_of(record.metadata)
+            if (record := records.get(str(hit.get("id", ""))))
+            else (),
+            nordic=nordic,
+        )
+        for hit in results
+    ]
+    passing_flags = [
+        _passes_precision_gate(words, clause_word_sets, df_map, n_docs)
+        for words in evidence
+    ]
+    if not any(passing_flags):
+        return None
+
+    top_score = max(
+        (
+            float(s)
+            for hit in results
+            if isinstance((s := hit.get("score")), (int, float))
+            and not isinstance(s, bool)
+        ),
+        default=0.0,
+    )
+    kept: set[int] = set()
+    for idx, (hit, passed) in enumerate(zip(results, passing_flags)):
+        if passed:
+            kept.add(idx)
+            continue
+        raw_score = hit.get("score")
+        hit_score = (
+            float(raw_score)
+            if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool)
+            else 0.0
+        )
+        if (
+            idx < _SIBLING_MAX_RANK
+            and top_score > 0.0
+            and hit_score >= top_score * _SIBLING_MIN_SCORE_RATIO
+        ):
+            kept.add(idx)
+    newer = _newer_on_the_same_subject(
+        results,
+        evidence,
+        passing_flags,
+        set().union(*clause_word_sets),
+        records,
+    )
+    kept.update([idx for idx in newer if idx not in kept][:_MAX_NEWER_KEPT])
+    kept_results = [hit for idx, hit in enumerate(results) if idx in kept]
+
+    kept_ids = {hit.get("id") for hit in kept_results}
+    kept_later = [
+        item
+        for item in response.get("later_related", ())
+        if item.get("later_than") in kept_ids
+    ]
+    return {
+        **response,
+        "count": len(kept_results),
+        "results": kept_results,
+        **({"later_related": kept_later} if kept_later else {"later_related": []}),
+    }
+
+
 async def recall_for_prompt(
     db_path: str | Path,
     scope: MemoryScope,
@@ -368,13 +569,36 @@ async def recall_for_prompt(
                 "response_format": "compact",
             },
         )
+        results = response.get("results") or ()
+        if not results:
+            return ""
+        fts = server._runtime.fts_index
+        n_docs = max(1, fts._doc_count)
+        nordic = is_nordic(language)
+        all_words = sorted(
+            {
+                _fold(w, nordic=nordic)
+                for clause in _clauses_of(searches)
+                for w in telling_words(clause, language=language)
+            }
+        )
+        df_map = fts.document_counts(all_words) if all_words else {}
+        hit_ids = {str(hit["id"]) for hit in results if isinstance(hit.get("id"), str)}
+        records = {
+            record.id: record
+            for record in await server._runtime.active_records_snapshot()
+            if record.id in hit_ids
+        }
     finally:
         await server.close()
-    if not any(
-        isinstance(hit.get("content"), str)
-        and shared_words(hit["content"], text, language=language) >= _MIN_SHARED_WORDS
-        for hit in response["results"]
-        for text in searches
-    ):
+    filtered = _filter_relevant_response(
+        response,
+        searches,
+        df_map,
+        n_docs,
+        records=records,
+        language=language,
+    )
+    if filtered is None:
         return ""
-    return render(response, searches, max_chars=max_chars, language=language)
+    return render(filtered, searches, max_chars=max_chars, language=language)

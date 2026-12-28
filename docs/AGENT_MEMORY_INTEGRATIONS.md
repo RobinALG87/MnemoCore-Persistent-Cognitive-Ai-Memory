@@ -1,4 +1,4 @@
-# MnemoCore v8.2.0 Integrations Guide
+# MnemoCore v8.3.0 Integrations Guide
 
 MnemoCore integrates cleanly with coding agents and web services through a **zero-daemon stdio MCP server** (`mnemocore-mcp`), project-scoped **Claude Code**, **OpenAI Codex**, **Cursor**, and **Windsurf** configurations, and an optional **scoped FastAPI** HTTP layer (`mnemocore[server]`).
 
@@ -25,7 +25,7 @@ MnemoCore integrates cleanly with coding agents and web services through a **zer
 | `--review-max-notes` / `--review-max-input-tokens` / `--review-max-output-tokens` / `--review-max-per-session` | `30` / `6000` / `1200` / `2` | Server-side assisted review budget ceilings. |
 | `--candidate-budget <int>` | `5000` | Newest active records kept ready in memory for ranking. Older records are looked up in the database, so they are still found. |
 | `--language <name>` | `default` | Search profile: `default`, `en`, `nordic`, `sv` or `no`. The last three are the same profile and link Swedish and Norwegian word forms. |
-| `--tools core\|all` | `core` | Tools listed to the client. `core`: `memory_search`, `memory_get`, `memory_history`, and with `--allow-write` also `memory_remember`, `memory_supersede`, `memory_forget`, with `--allow-export` also `memory_export`. `all` adds the tools for operators and integrations. The flag shortens the list and is no access control: an unlisted tool can still be called if the other flags permit it. |
+| `--tools core\|all` | `core` | Tools listed to the client. `core`: `memory_search`, `memory_get`, `memory_history`, and with `--allow-write` also `memory_remember`, `memory_supersede`, `memory_forget`, `memory_revalidate`, with `--allow-export` also `memory_export`. `all` adds the tools for operators and integrations, and the options that `core` leaves out of the list. The flag shortens the list and is no access control: an unlisted tool can still be called if the other flags permit it, and an unlisted option is still accepted. |
 | `--response-format full\|compact` | `compact` | Default `memory_search` payload. `compact` leaves out values at their default, component scores and metadata other than provenance. |
 | `--max-total-chars <int>` | `6000` | Characters of stored text in one `memory_search` response, shared by its results. Longer texts are cut to the passages that match best. `0`: no limit. |
 | `--later-related <int>` | `2` | How many newer memories (0 to 5) `memory_search` may point to in `later_related`, on top of the limit above (at most 240 characters each). |
@@ -78,7 +78,7 @@ This server only reads, so a new database stays empty until you fill it with the
 
 With the MCP server alone, the agent decides when to search. [`mnemocore-v3 recall-hook`](CLI.md#recall-hook) searches for every prompt and gives the model the matches before it starts. It works in Claude Code and Codex, changes no memory, and is **experimental and off** unless you add it to the client's configuration. It needs MnemoCore 8.0.0: with an older version, the client rejects every prompt.
 
-It costs up to about 2,000-2,500 tokens for each prompt (CLI `--max-chars` default: `8000`), and stored text reaches the model without the agent asking for it. The text is marked as untrusted data, but do not use the hook with a scope that untrusted sources write to. On Windows, direct execution requires `mnemocore-v3.exe` (installed by `pip`, not a `.cmd`/`.bat` wrapper); `uvx --from mnemocore mnemocore-v3 recall-hook ...` works if `mnemocore-v3` is not on `PATH` but adds cold-start overhead inside the hook `timeout`.
+It costs up to about 800 tokens for each prompt (CLI `--max-chars` default: `2500`), and stored text reaches the model without the agent asking for it. The text is marked as untrusted data, but do not use the hook with a scope that untrusted sources write to. On Windows, direct execution requires `mnemocore-v3.exe` (installed by `pip`, not a `.cmd`/`.bat` wrapper); `uvx --from mnemocore mnemocore-v3 recall-hook ...` works if `mnemocore-v3` is not on `PATH` but adds cold-start overhead inside the hook `timeout`.
 
 ---
 
@@ -88,7 +88,7 @@ Project-scoped OpenAI Codex templates live in [`integrations/codex/`](../integra
 
 - **Setup & Host Tool-Inheritance Notes**: [`integrations/codex/README.md`](../integrations/codex/README.md)
 - **Subagent & MCP TOML example**: [`integrations/codex/memory-reviewer.toml`](../integrations/codex/memory-reviewer.toml)
-- **Automatic recall for each prompt (experimental, opt-in)**: [`integrations/codex/recall-hook.example.json`](../integrations/codex/recall-hook.example.json) (uses `--max-chars 6000` vs the CLI default `8000` to stay under Codex's ~2,500-token preview cap; use an absolute `--db` path, quote paths with spaces on Windows, and note that `uvx --from mnemocore mnemocore-v3` adds startup latency inside `timeout` compared to a `pip`-installed `mnemocore-v3` / `mnemocore-v3.exe`)
+- **Automatic recall for each prompt (experimental, opt-in)**: [`integrations/codex/recall-hook.example.json`](../integrations/codex/recall-hook.example.json) (uses `--max-chars 6000` instead of the CLI default `2500`, which still stays under Codex's ~2,500-token preview cap; use an absolute `--db` path, quote paths with spaces on Windows, and note that `uvx --from mnemocore mnemocore-v3` adds startup latency inside `timeout` compared to a `pip`-installed `mnemocore-v3` / `mnemocore-v3.exe`)
 
 Because some hosts inherit parent MCP server tools into subagents, keep the assisted-review server on a dedicated `--memory-review assisted` endpoint and follow the isolation checklist in [`integrations/codex/README.md`](../integrations/codex/README.md).
 

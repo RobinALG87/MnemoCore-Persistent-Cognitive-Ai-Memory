@@ -1,0 +1,326 @@
+"""Strictly read-only CLI health diagnostics and Git-aware workspace resolution.
+
+Provides:
+- :func:`resolve_auto_workspace`: resolves ``--workspace auto`` to one stable,
+  deterministic ID across git repo roots, nested subdirectories, and linked
+  worktrees via ``git rev-parse --git-common-dir`` (compatible with Git <2.31),
+  failing closed outside a git repository so subdirectories never silently split
+  into separate scopes.
+- :func:`run_doctor`: inspects Python, SQLite FTS5, schema version, WAL state,
+  bound-scope counts, newest ``observed_at``, SHA-256 audit hash-chain and
+  content commitments, and (strictly CLI-only) aggregate counts of records in
+  other scopes when the bound scope is empty.  Opens SQLite strictly read-only
+  (``?mode=ro``), mutates zero bytes, and never exposes foreign scope keys or
+  record contents.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from mnemocore._surface import serialize_scope
+from mnemocore.agent_memory.hashchain import verify_chain, verify_commitments
+from mnemocore.agent_memory.models import MemoryScope, MemoryStatus
+from mnemocore.agent_memory.schema import SCHEMA_VERSION, _is_up_to_date
+
+_SLUG_UNSAFE_RE = re.compile(r"[^a-z0-9._-]+")
+_GIT_TIMEOUT_SECONDS = 3
+
+
+def _readonly_sqlite_uri(db_path: str | Path) -> str:
+    encoded = quote(Path(db_path).resolve().as_posix())
+    return f"file://{'' if encoded.startswith('/') else '/'}{encoded}?mode=ro"
+
+
+def _sanitize_slug(raw: str) -> str:
+    cleaned = _SLUG_UNSAFE_RE.sub("-", raw.strip().lower()).strip("-._")
+    return cleaned[:40] or "repo"
+
+
+def _find_git() -> str | None:
+    """Return the full path of ``git`` on ``PATH``, or ``None``.
+
+    Windows looks in the current folder first when it is only given a name, so a
+    ``git.exe`` in a downloaded folder would run. Relative ``PATH`` entries point
+    into that folder too.
+    """
+    name = "git.exe" if os.name == "nt" else "git"
+    for entry in os.environ.get("PATH", os.defpath).split(os.pathsep):
+        folder = entry.strip('"')
+        candidate = os.path.join(folder, name)
+        if (
+            os.path.isabs(folder)
+            and os.path.isfile(candidate)
+            and os.access(candidate, os.X_OK)
+        ):
+            return candidate
+    return None
+
+
+def resolve_auto_workspace(cwd: str | Path | None = None) -> str:
+    """Resolve a deterministic workspace ID from the git common directory.
+
+    Every subdirectory and linked worktree of the same repository shares the
+    same ``git rev-parse --git-common-dir`` path, so they map to an identical
+    workspace ID while two unrelated repositories with the same folder basename
+    get distinct hashes.  Fails closed with :class:`ValueError` outside a git
+    repository.
+    """
+    start = Path(cwd).resolve() if cwd is not None else Path.cwd().resolve()
+    git = _find_git()
+    if git is None:
+        raise ValueError(
+            "--workspace auto needs git, which is not on PATH. "
+            "Pass an explicit --workspace <name>."
+        )
+    try:
+        completed = subprocess.run(
+            [git, "rev-parse", "--git-common-dir"],
+            cwd=str(start),
+            capture_output=True,
+            timeout=_GIT_TIMEOUT_SECONDS,
+            shell=False,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(
+            f"--workspace auto failed to query git in {start}: {exc}. "
+            "Pass an explicit --workspace <name>."
+        ) from exc
+    # Git writes UTF-8 on Windows too, where text mode would read the code page.
+    answer = os.fsdecode(completed.stdout).strip()
+    if completed.returncode != 0 or not answer:
+        raise ValueError(
+            f"--workspace auto requires a git repository (not found at {start}). "
+            "Pass an explicit --workspace <name>."
+        )
+    raw_common = Path(answer)
+    common_dir = (
+        raw_common.resolve()
+        if raw_common.is_absolute()
+        else (start / raw_common).resolve()
+    )
+    repo_label = (
+        common_dir.parent.name if common_dir.name == ".git" else common_dir.name
+    )
+    slug = _sanitize_slug(repo_label)
+    normalized = os.path.normcase(str(common_dir)).replace("\\", "/")
+    digest = hashlib.sha256(os.fsencode(normalized)).hexdigest()[:8]
+    return f"{slug}-{digest}"
+
+
+def _probe_fts5() -> bool:
+    try:
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.execute("CREATE VIRTUAL TABLE _fts5_probe USING fts5(content)")
+            return True
+    except sqlite3.Error:
+        return False
+
+
+def _find_damage(conn: sqlite3.Connection) -> str | None:
+    """Return what SQLite says is wrong with the file, or ``None``.
+
+    ``quick_check`` takes a fifth of the time but skips the indexes, and missed
+    two thirds of the single wrong bytes that this finds.
+    """
+    row = conn.execute("PRAGMA integrity_check(1)").fetchone()
+    answer = str(row[0]) if row is not None else "no answer"
+    return None if answer == "ok" else answer
+
+
+def run_doctor(db_path: str | Path, scope: MemoryScope) -> dict[str, Any]:
+    """Run strictly read-only health and integrity checks (0 DB bytes written)."""
+    path = Path(db_path)
+    wal_path = Path(f"{db_path}-wal")
+    py_ver = (
+        f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    )
+    python_ok = sys.version_info >= (3, 10)
+    fts5_available = _probe_fts5()
+    db_exists = path.is_file()
+    db_size_bytes = path.stat().st_size if db_exists else 0
+    wal_exists = wal_path.is_file()
+    wal_size_bytes = wal_path.stat().st_size if wal_exists else 0
+
+    warnings: list[str] = []
+    if not python_ok:
+        warnings.append("python_too_old")
+    if not fts5_available:
+        warnings.append("fts5_unavailable")
+
+    schema_version: int | None = None
+    schema_ok = False
+    by_status: dict[str, int] = {status.value: 0 for status in MemoryStatus}
+    active_by_kind: dict[str, int] = {}
+    bound_scope_total = 0
+    blocks_count = 0
+    newest_observed_at: str | None = None
+    other_scopes_total = 0
+    other_scopes_count = 0
+    chain_valid: bool | None = None
+    chain_entries = 0
+    chain_error: str | None = None
+    commitments_valid: bool | None = None
+    commitments_checked = 0
+    commitments_mismatched = 0
+    db_error: str | None = None
+    damage: str | None = None
+
+    if not db_exists:
+        warnings.append("database_missing")
+    else:
+        try:
+            with closing(
+                sqlite3.connect(_readonly_sqlite_uri(path), uri=True, timeout=2)
+            ) as conn:
+                conn.row_factory = sqlite3.Row
+                uv_row = conn.execute("PRAGMA user_version").fetchone()
+                schema_version = int(uv_row[0]) if uv_row is not None else None
+                schema_ok = _is_up_to_date(conn, require_optional_indexes=False)
+                if not schema_ok:
+                    warnings.append("schema_outdated")
+                damage = _find_damage(conn)
+                if damage is not None:
+                    warnings.append("database_damaged")
+
+                tables = {
+                    str(row[0])
+                    for row in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table'"
+                    ).fetchall()
+                }
+                if "memories" in tables:
+                    for row in conn.execute(
+                        """
+                        SELECT status, kind, COUNT(*) AS cnt
+                        FROM memories
+                        WHERE scope_key = ?
+                        GROUP BY status, kind
+                        """,
+                        (scope.scope_key,),
+                    ).fetchall():
+                        status_val = str(row["status"])
+                        kind_val = str(row["kind"])
+                        cnt = int(row["cnt"])
+                        by_status[status_val] = by_status.get(status_val, 0) + cnt
+                        bound_scope_total += cnt
+                        if status_val == MemoryStatus.ACTIVE.value:
+                            active_by_kind[kind_val] = (
+                                active_by_kind.get(kind_val, 0) + cnt
+                            )
+
+                    newest_row = conn.execute(
+                        """
+                        SELECT MAX(observed_at) AS newest
+                        FROM memories
+                        WHERE scope_key = ?
+                        """,
+                        (scope.scope_key,),
+                    ).fetchone()
+                    if newest_row is not None and newest_row["newest"] is not None:
+                        newest_observed_at = str(newest_row["newest"])
+
+                    # Strictly CLI-only aggregate count: never exposes foreign
+                    # scope keys or stored text.
+                    other_row = conn.execute(
+                        """
+                        SELECT COUNT(*) AS cnt, COUNT(DISTINCT scope_key) AS scopes
+                        FROM memories
+                        WHERE scope_key != ?
+                        """,
+                        (scope.scope_key,),
+                    ).fetchone()
+                    if other_row is not None:
+                        other_scopes_total = int(other_row["cnt"])
+                        other_scopes_count = int(other_row["scopes"])
+
+                if "memory_blocks" in tables:
+                    blk_row = conn.execute(
+                        "SELECT COUNT(*) FROM memory_blocks WHERE scope_key = ?",
+                        (scope.scope_key,),
+                    ).fetchone()
+                    blocks_count = int(blk_row[0]) if blk_row is not None else 0
+
+                if "audit_journal" in tables:
+                    chain_res = verify_chain(conn, scope.scope_key)
+                    chain_valid = chain_res.valid
+                    chain_entries = chain_res.entry_count
+                    chain_error = chain_res.error
+                    if not chain_res.valid:
+                        warnings.append("chain_invalid")
+
+                if "memories" in tables and "memory_commitments" in tables:
+                    commit_res = verify_commitments(conn, scope.scope_key)
+                    commitments_valid = commit_res.valid
+                    commitments_checked = commit_res.checked_count
+                    commitments_mismatched = (
+                        len(commit_res.mismatched_ids)
+                        + len(commit_res.missing_ids)
+                        + len(commit_res.block_mismatched_labels)
+                        + len(commit_res.revalidation_mismatched_ids)
+                    )
+                    if not commit_res.valid:
+                        warnings.append("commitments_invalid")
+
+                if bound_scope_total == 0 and blocks_count == 0:
+                    if other_scopes_total > 0:
+                        warnings.append("scope_empty_other_scopes_present")
+                    else:
+                        warnings.append("scope_empty")
+        except (sqlite3.Error, UnicodeDecodeError) as exc:
+            # SQLite quotes broken bytes in its messages, which Python cannot decode.
+            db_error = str(exc)
+            warnings.append("database_error")
+
+    healthy = bool(
+        python_ok
+        and fts5_available
+        and db_exists
+        and db_error is None
+        and damage is None
+        and schema_ok
+        and (chain_valid is not False)
+        and (commitments_valid is not False)
+    )
+    return {
+        "healthy": healthy,
+        "python_version": py_ver,
+        "python_ok": python_ok,
+        "sqlite_version": sqlite3.sqlite_version,
+        "fts5_available": fts5_available,
+        "db_path": str(path),
+        "db_exists": db_exists,
+        "db_size_bytes": db_size_bytes,
+        "wal_exists": wal_exists,
+        "wal_size_bytes": wal_size_bytes,
+        "schema_version": schema_version,
+        "expected_schema_version": SCHEMA_VERSION,
+        "schema_ok": schema_ok,
+        "db_error": db_error,
+        "db_damage": damage,
+        "scope": serialize_scope(scope),
+        "bound_scope_total": bound_scope_total,
+        "by_status": by_status,
+        "active_by_kind": dict(sorted(active_by_kind.items())),
+        "blocks_count": blocks_count,
+        "newest_observed_at": newest_observed_at,
+        "other_scopes_total": other_scopes_total,
+        "other_scopes_count": other_scopes_count,
+        "chain_valid": chain_valid,
+        "chain_entries": chain_entries,
+        "chain_error": chain_error,
+        "commitments_valid": commitments_valid,
+        "commitments_checked": commitments_checked,
+        "commitments_mismatched": commitments_mismatched,
+        "warnings": warnings,
+    }

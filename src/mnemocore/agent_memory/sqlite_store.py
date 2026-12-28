@@ -101,8 +101,11 @@ from .sqlite_writes import (
     _remember,
     _remember_many,
     _replaced_after,
+    _resolve_id_prefix,
+    _revision_ids,
     _supersede,
     _thaw_json,
+    _unique_short_ids,
     _unregister_connection_holder,
     _written_with_key,
 )
@@ -513,6 +516,20 @@ class SQLiteMemoryStore:
             )
         return record
 
+    async def resolve_id_prefix(self, scope: MemoryScope, memory_id: str) -> str:
+        """Resolve a unique 8..31-char lowercase hex prefix in *scope* (fail closed)."""
+        return await self._run(_resolve_id_prefix, scope, memory_id)
+
+    async def unique_short_ids(
+        self,
+        scope: MemoryScope,
+        memory_ids: Sequence[str],
+        *,
+        min_len: int = 8,
+    ) -> dict[str, str]:
+        """Compute exact-scope collision-free short handles for 32-char hex IDs."""
+        return await self._run(_unique_short_ids, scope, memory_ids, min_len=min_len)
+
     async def list(
         self,
         scope: MemoryScope,
@@ -605,6 +622,12 @@ class SQLiteMemoryStore:
     ) -> builtins.list[MemoryHistoryEntry]:
         return await self._run(_history, scope, memory_id)
 
+    async def revision_ids(
+        self, scope: MemoryScope, memory_id: str
+    ) -> builtins.list[str]:
+        """Return the ids of every version of a memory, newest first."""
+        return await self._run(_revision_ids, scope, memory_id)
+
     async def active_quarantine_histories(
         self, scope: MemoryScope
     ) -> dict[str, builtins.list[MemoryHistoryEntry]]:
@@ -691,6 +714,22 @@ class SQLiteMemoryStore:
         memory_id: str,
     ) -> DownstreamBlastRadius:
         return await self._run(_trace_downstream_sqlite, scope, memory_id)
+
+    async def trace_dependents(
+        self,
+        scope: MemoryScope,
+        memory_id: str,
+        *,
+        replaced_by: str | None = None,
+    ) -> DownstreamBlastRadius:
+        """Trace what a change to this value makes out of date."""
+        return await self._run(
+            _trace_downstream_sqlite,
+            scope,
+            memory_id,
+            of_value=True,
+            replaced_by=replaced_by,
+        )
 
     async def source_revisions(
         self,

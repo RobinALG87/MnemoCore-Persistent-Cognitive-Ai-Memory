@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import heapq
 import math
 import sqlite3
 import statistics
 import unicodedata
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import nullcontext
@@ -39,7 +40,7 @@ from .contracts import (
     RetrievalObservability,
     RetrievalRequest,
 )
-from .eligibility import newest_first
+from .eligibility import arrival_key, newest_first
 from .fts_index import ScopedFTSIndex, is_nordic
 from .graph_builder import ScopedGraphIndex
 from .later import (
@@ -122,6 +123,12 @@ _MAX_READ_ATTEMPTS = 5
 _OVERFLOW_CANDIDATES = 200
 _OVERFLOW_CANDIDATES_TEMPORAL = 1_000
 _PPR_INHIBITION_DECAY = 0.85
+_MAX_PERIOD_INDEXES = 4
+_MAX_TEMPORAL_POOL_CACHE = 8
+# Below this pool size a fresh in-memory FTS index builds in sub-millisecond
+# time; at or above it, reusing the warm exact-scope FTS index when a period
+# matches every active record avoids a costly full-corpus rebuild.
+_WARM_FTS_REUSE_MIN_RECORDS = 64
 
 
 def _validate_candidate_budget(candidate_budget: int) -> int:
@@ -411,32 +418,58 @@ def _blend_ppr_with_lateral_inhibition(
 
 
 class _PeriodIndex:
-    """One search index for all wordings of a question that search the same records.
+    """Bounded LRU of period-filtered FTS indexes for one runtime scope.
 
-    A search inside a period cannot use the warm index, whose statistics cover every
-    record, and building one takes longer than the search itself.
+    A search inside a period cannot use the warm index when the period filters
+    out records or includes historical (superseded) rows, and building a fresh
+    FTS5 index on every query dominates dated-search latency. Entries are keyed
+    by scope/watermark/bounds (or exact record revisions when called directly)
+    and closed immediately whenever the runtime snapshot advances or closes.
     """
 
-    def __init__(self, scope: MemoryScope, *, language: str) -> None:
+    def __init__(
+        self,
+        scope: MemoryScope,
+        *,
+        language: str,
+        max_entries: int = _MAX_PERIOD_INDEXES,
+    ) -> None:
         self._scope = scope
         self._language = language
-        self._key: tuple[tuple[str, datetime], ...] = ()
-        self._index: ScopedFTSIndex | None = None
+        self._max_entries = max(1, max_entries)
+        self._cache: OrderedDict[tuple[Any, ...], ScopedFTSIndex] = OrderedDict()
+        self._pending_key: tuple[Any, ...] | None = None
 
     def over(self, records: Sequence[MemoryRecord]) -> ScopedFTSIndex:
         """Return an index of exactly *records*."""
-        key = tuple((record.id, record.updated_at) for record in records)
-        if self._index is None or key != self._key:
-            self.close()
-            self._index = ScopedFTSIndex(self._scope, language=self._language)
-            self._index.rebuild(records, historical=True)
-            self._key = key
-        return self._index
+        hint_key, self._pending_key = self._pending_key, None
+        key: tuple[Any, ...] = (
+            hint_key
+            if hint_key is not None
+            else tuple((record.id, record.updated_at) for record in records)
+        )
+        cached = self._cache.get(key)
+        if cached is not None:
+            self._cache.move_to_end(key)
+            return cached
+        index = ScopedFTSIndex(self._scope, language=self._language, contentless=True)
+        try:
+            index.rebuild(records, historical=True)
+        except BaseException:
+            index.close()
+            raise
+        self._cache[key] = index
+        self._cache.move_to_end(key)
+        while len(self._cache) > self._max_entries:
+            _, evicted = self._cache.popitem(last=False)
+            evicted.close()
+        return index
 
     def close(self) -> None:
-        if self._index is not None:
-            self._index.close()
-            self._index = None
+        self._pending_key = None
+        while self._cache:
+            _, index = self._cache.popitem(last=False)
+            index.close()
 
 
 def _execute_planned_retrieval(
@@ -454,6 +487,12 @@ def _execute_planned_retrieval(
     still_valid_records: tuple[MemoryRecord, ...],
     fts_index: ScopedFTSIndex,
     period_index: _PeriodIndex | None,
+    temporal_pool_cache: (
+        OrderedDict[tuple[Any, ...], tuple[MemoryRecord, ...]] | None
+    ) = None,
+    cache_epoch: int = 0,
+    cached_records_by_id: Mapping[str, MemoryRecord] | None = None,
+    cached_recent_fallback: Sequence[MemoryRecord] | None = None,
     vector_cache: ScopedHDVCache,
     embedding_cache: ScopedEmbeddingCache | None,
     retriever: HybridRetriever,
@@ -478,31 +517,80 @@ def _execute_planned_retrieval(
         }
 
     temporal_active = enable_planning and _has_temporal_filter(plan)
+    pool_cache_key: tuple[Any, ...] | None = None
+    visible_records: list[MemoryRecord] | tuple[MemoryRecord, ...]
     if temporal_active:
-        combined: dict[str, MemoryRecord] = {r.id: r for r in active_records}
-        for rec in (*superseded_records, *overflow_records):
-            combined.setdefault(rec.id, rec)
-        pool: Sequence[MemoryRecord] = filter_records_by_temporal_plan(
-            tuple(combined.values()), plan.temporal
-        )
+        if (
+            temporal_pool_cache is not None
+            and watermark is not None
+            and not overflow_records
+            and dropped_period is None
+            and active_records is graph_active_records
+        ):
+            pool_cache_key = (
+                scope.scope_key,
+                watermark,
+                cache_epoch,
+                _period_bounds(plan.temporal),
+                kind_filter,
+                hidden_set,
+            )
+            cached_visible = temporal_pool_cache.get(pool_cache_key)
+        else:
+            cached_visible = None
+
+        if cached_visible is not None:
+            if temporal_pool_cache is not None and pool_cache_key is not None:
+                temporal_pool_cache.move_to_end(pool_cache_key)
+            visible_records = cached_visible
+        else:
+            if not superseded_records and not overflow_records:
+                pool: Sequence[MemoryRecord] = filter_records_by_temporal_plan(
+                    active_records, plan.temporal, deduplicated=True
+                )
+            else:
+                combined: dict[str, MemoryRecord] = {r.id: r for r in active_records}
+                for rec in (*superseded_records, *overflow_records):
+                    combined.setdefault(rec.id, rec)
+                pool = filter_records_by_temporal_plan(
+                    tuple(combined.values()), plan.temporal, deduplicated=True
+                )
+            if not hidden_set and kind_filter is None:
+                visible_records = tuple(pool)
+            else:
+                visible_records = tuple(
+                    record
+                    for record in pool
+                    if (not hidden_set or record.id not in hidden_set)
+                    and (kind_filter is None or record.kind == kind_filter)
+                )
+            if temporal_pool_cache is not None and pool_cache_key is not None:
+                temporal_pool_cache[pool_cache_key] = visible_records
+                temporal_pool_cache.move_to_end(pool_cache_key)
+                while len(temporal_pool_cache) > _MAX_TEMPORAL_POOL_CACHE:
+                    temporal_pool_cache.popitem(last=False)
         can_reuse_fts = False
     else:
         pool = (*active_records, *overflow_records, *still_valid_records)
         # A pool read again for one kind holds records that are not in the warm index.
         can_reuse_fts = kind_filter is None or active_records is graph_active_records
-
-    visible_records: list[MemoryRecord] = []
-    for record in pool:
-        if hidden_set and record.id in hidden_set:
-            continue
-        if kind_filter is not None and record.kind != kind_filter:
-            continue
-        visible_records.append(record)
+        if not hidden_set and kind_filter is None:
+            visible_records = pool
+        else:
+            visible_records = [
+                record
+                for record in pool
+                if (not hidden_set or record.id not in hidden_set)
+                and (kind_filter is None or record.kind == kind_filter)
+            ]
 
     # Candidate count reflects the full visible scope-budgeted pool before
     # query-specific pruning; overflow records are reported separately.
-    overflow_ids = {record.id for record in overflow_records}
-    candidate_count = sum(1 for r in visible_records if r.id not in overflow_ids)
+    if not overflow_records:
+        candidate_count = len(visible_records)
+    else:
+        overflow_ids = {record.id for record in overflow_records}
+        candidate_count = sum(1 for r in visible_records if r.id not in overflow_ids)
     effective_query = plan.effective_query if enable_planning else plan.original_query
     stage1_limit = max(limit * 3, 20) if (enable_ppr and plan.use_ppr) else limit
     request = RetrievalRequest(scope=scope, query=effective_query, limit=stage1_limit)
@@ -552,8 +640,54 @@ def _execute_planned_retrieval(
     )
 
     query_index = fts_index if can_reuse_fts else None
-    if temporal_active and period_index is not None:
-        query_index = period_index.over(visible_records)
+    prevalidated_by_id: Mapping[str, MemoryRecord] | None = None
+    prevalidated_recent: Sequence[MemoryRecord] | None = None
+    if (
+        can_reuse_fts
+        and cached_records_by_id is not None
+        and not overflow_records
+        and not still_valid_records
+        and not hidden_set
+        and kind_filter is None
+        and active_records is graph_active_records
+    ):
+        prevalidated_by_id = cached_records_by_id
+        prevalidated_recent = cached_recent_fallback
+    if temporal_active:
+        exact_active_match = (
+            not superseded_records
+            and not overflow_records
+            and not hidden_set
+            and kind_filter is None
+            and active_records is graph_active_records
+            and len(visible_records) == len(active_records)
+            and len(active_records) >= _WARM_FTS_REUSE_MIN_RECORDS
+        )
+        if exact_active_match:
+            query_index = fts_index
+            if cached_records_by_id is not None:
+                prevalidated_by_id = cached_records_by_id
+        elif period_index is not None:
+            if (
+                watermark is not None
+                and not overflow_records
+                and dropped_period is None
+                and active_records is graph_active_records
+            ):
+                period_index._pending_key = (
+                    scope.scope_key,
+                    watermark,
+                    True,
+                    _period_bounds(plan.temporal),
+                    kind_filter,
+                    hidden_set,
+                )
+            else:
+                period_index._pending_key = None
+            try:
+                query_index = period_index.over(visible_records)
+            finally:
+                period_index._pending_key = None
     extra_records = (*overflow_records, *still_valid_records)
     with (
         fts_index.overlay(extra_records)
@@ -574,6 +708,8 @@ def _execute_planned_retrieval(
             embedding_cache=embedding_cache,
             historical=temporal_active or bool(still_valid_records),
             allow_prefilter=can_reuse_fts,
+            _prevalidated_records_by_id=prevalidated_by_id,
+            _prevalidated_recent_fallback=prevalidated_recent,
         )
 
     ppr_hits: tuple[AssociativeHit, ...] = ()
@@ -832,6 +968,10 @@ class HybridMemoryRuntime:
                 else None
             )
             self._fts_index = ScopedFTSIndex(scope, language=language)
+            self._period_index = _PeriodIndex(scope, language=language)
+            self._temporal_pool_cache: OrderedDict[
+                tuple[Any, ...], tuple[MemoryRecord, ...]
+            ] = OrderedDict()
             self._graph_index = ScopedGraphIndex(
                 scope, projection_store=active_projection_store
             )
@@ -850,6 +990,8 @@ class HybridMemoryRuntime:
             self._cached_watermark: tuple[int, int, str] | None = None
             self._cache_epoch: int = 0
             self._cached_active_records: tuple[MemoryRecord, ...] = ()
+            self._cached_records_by_id: dict[str, MemoryRecord] = {}
+            self._cached_recent_fallback: tuple[MemoryRecord, ...] = ()
             self._row_marks: dict[str, int] = {}
             self._cached_superseded_records: tuple[MemoryRecord, ...] = ()
             self._superseded_loaded: bool = False
@@ -945,6 +1087,8 @@ class HybridMemoryRuntime:
         self._cached_watermark = None
         self._superseded_loaded = False
         self._replaced_later = None
+        self._period_index.close()
+        self._temporal_pool_cache.clear()
         self._cache_epoch += 1
 
     async def _corrections_to_come(
@@ -1050,10 +1194,25 @@ class HybridMemoryRuntime:
                 new_marks = {key: mark for key, mark, _ in rows}
 
             self._cached_active_records = records
+            self._cached_records_by_id = {rec.id: rec for rec in records}
+            recent_k = self._retriever._prefilter_recent_fallback
+            self._cached_recent_fallback = (
+                tuple(
+                    heapq.nlargest(
+                        recent_k,
+                        records,
+                        key=lambda rec: (rec.updated_at, arrival_key(rec)),
+                    )
+                )
+                if recent_k > 0 and records
+                else ()
+            )
             self._row_marks = new_marks
             self._cached_superseded_records = ()
             self._superseded_loaded = False
             self._replaced_later = None
+            self._period_index.close()
+            self._temporal_pool_cache.clear()
             self._vector_cache.sync_with(records)
             if self._embedding_cache is not None:
                 self._embedding_cache.sync_with(records)
@@ -1072,6 +1231,8 @@ class HybridMemoryRuntime:
             self._cached_watermark = None
             self._superseded_loaded = False
             self._replaced_later = None
+            self._period_index.close()
+            self._temporal_pool_cache.clear()
             self._cache_epoch += 1
             raise
 
@@ -1273,6 +1434,8 @@ class HybridMemoryRuntime:
         dropped_period: ParsedTemporalQuery | None = None,
         inherit_period: ParsedTemporalQuery | None = None,
         period_index: _PeriodIndex | None = None,
+        shared_snapshot: tuple[Any, ...] | None = None,
+        snapshot_out: list[tuple[Any, ...]] | None = None,
     ) -> PlannedRetrievalResponse:
         """Run one planned search, inside the period that *query* names.
 
@@ -1388,15 +1551,26 @@ class HybridMemoryRuntime:
             )
 
         snapshot = None
+        if (
+            shared_snapshot is not None
+            and shared_snapshot[0] == self._cache_epoch
+            and shared_snapshot[1] == temporal
+            and shared_snapshot[2] == until_now
+            and not shared_snapshot[3][8]  # not has_truncated_pools
+        ):
+            snapshot = shared_snapshot[3]
+
         last_candidate = None
-        for _attempt in range(_MAX_READ_ATTEMPTS):
-            candidate = await read_snapshot()
-            last_candidate = candidate
-            if candidate[0]:
-                snapshot = candidate
-                break
-            # Another search on this runtime took in a newer write while this one
-            # waited, and the index no longer matches what was read here.
+        has_replaced_records = True
+        if snapshot is None:
+            for _attempt in range(_MAX_READ_ATTEMPTS):
+                candidate = await read_snapshot()
+                last_candidate = candidate
+                if candidate[0]:
+                    snapshot = candidate
+                    break
+                # Another search on this runtime took in a newer write while this one
+                # waited, and the index no longer matches what was read here.
 
         if snapshot is None:
             # Exhausted optimistic retries under sustained churn: refresh once
@@ -1411,6 +1585,8 @@ class HybridMemoryRuntime:
                 if kind_filter is not None
                 else graph_active_records
             )
+            # Without them the answer can lack the old value, so it is not kept.
+            has_replaced_records = not temporal or self._superseded_loaded
             superseded_records = (
                 self._cached_superseded_records
                 if temporal and self._superseded_loaded
@@ -1461,6 +1637,18 @@ class HybridMemoryRuntime:
             has_truncated_pools,
         ) = snapshot
 
+        if (
+            snapshot_out is not None
+            and not has_truncated_pools
+            and has_replaced_records
+        ):
+            snapshot_out.append((self._cache_epoch, temporal, until_now, snapshot))
+
+        active_period_index = (
+            (self._period_index if period_index is None else period_index)
+            if has_replaced_records
+            else None
+        )
         planned_response = _execute_planned_retrieval(
             scope=request.scope,
             plan=plan_preview,
@@ -1473,7 +1661,13 @@ class HybridMemoryRuntime:
             superseded_records=superseded_records,
             overflow_records=overflow_records,
             still_valid_records=still_valid_records,
-            period_index=period_index,
+            period_index=active_period_index,
+            temporal_pool_cache=(
+                self._temporal_pool_cache if has_replaced_records else None
+            ),
+            cache_epoch=self._cache_epoch,
+            cached_records_by_id=self._cached_records_by_id,
+            cached_recent_fallback=self._cached_recent_fallback,
             fts_index=self._fts_index,
             vector_cache=self._vector_cache,
             embedding_cache=self._embedding_cache,
@@ -1552,31 +1746,31 @@ class HybridMemoryRuntime:
         primary_period = None
         responses: list[PlannedRetrievalResponse] = []
         observed: list[RetrievalObservability] = []
-        period_index = _PeriodIndex(scope, language=self._fts_index.language)
-        try:
-            for text in (query, *extra):
-                responses.append(
-                    await self._recall_planned(
-                        scope,
-                        text,
-                        inherit_period=primary_period,
-                        period_index=period_index,
-                        limit=per_query_limit,
-                        hidden_memory_ids=hidden_memory_ids,
-                        kind=kind,
-                        reference_time=reference_time,
-                        abstention=abstention,
-                    )
+        captured_snapshot: list[tuple[Any, ...]] = []
+        for text in (query, *extra):
+            shared = captured_snapshot[0] if captured_snapshot else None
+            responses.append(
+                await self._recall_planned(
+                    scope,
+                    text,
+                    inherit_period=primary_period,
+                    period_index=self._period_index,
+                    limit=per_query_limit,
+                    hidden_memory_ids=hidden_memory_ids,
+                    kind=kind,
+                    reference_time=reference_time,
+                    abstention=abstention,
+                    shared_snapshot=shared,
+                    snapshot_out=None if captured_snapshot else captured_snapshot,
                 )
-                observed.append(self._last_retrieval_observability)
-                if (
-                    len(responses) == 1
-                    and inherit_primary_period
-                    and _has_temporal_filter(responses[0].plan)
-                ):
-                    primary_period = responses[0].plan.temporal
-        finally:
-            period_index.close()
+            )
+            observed.append(self._last_retrieval_observability)
+            if (
+                len(responses) == 1
+                and inherit_primary_period
+                and _has_temporal_filter(responses[0].plan)
+            ):
+                primary_period = responses[0].plan.temporal
         # The periods go only when every query came back empty: one that answers
         # inside its period must not be mixed with hits from other dates.
         if drop_empty_time_window and not any(r.results for r in responses):
@@ -1808,6 +2002,8 @@ class HybridMemoryRuntime:
         self._vector_cache.clear()
         if self._embedding_cache is not None:
             self._embedding_cache.clear()
+        self._period_index.close()
+        self._temporal_pool_cache.clear()
         self._fts_index.close()
         if self._owns_projection_store and self._projection_store is not None:
             self._projection_store.close()

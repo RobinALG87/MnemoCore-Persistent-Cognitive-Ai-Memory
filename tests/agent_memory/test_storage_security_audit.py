@@ -27,6 +27,7 @@ from mnemocore.agent_memory import (
     RecallResult,
     ScopeError,
     StorageError,
+    SyncAgentMemory,
     ValidationError,
 )
 from mnemocore.agent_memory import erasure as erasure_mod
@@ -67,6 +68,7 @@ from mnemocore.agent_memory.schema import (
     _OPTIONAL_INDEXES_V3,
     _PERFORMANCE_INDEX_STATEMENTS_V3,
     SCHEMA_VERSION,
+    _is_up_to_date,
     _validate_schema,
 )
 from mnemocore.agent_memory.sqlite_codecs import _row_to_relation
@@ -1225,3 +1227,63 @@ def test_fingerprint_locality_sensitivity_empty_and_validation() -> None:
             fingerprint_similarity(bad, "ok")  # type: ignore[arg-type]
         with pytest.raises(ValidationError):
             fingerprint_similarity("ok", bad)  # type: ignore[arg-type]
+
+
+#: What 8.2.0 creates. Every release refuses a file with an index it does not know.
+_INDEXES_OF_8_2_0 = {
+    "ix_memories_scope_status_kind_created",
+    "ix_memories_scope_validity",
+    "ix_memory_blocks_scope_updated",
+    "ix_memory_commitments_scope",
+    "ix_memory_events_scope_memory_type",
+    "ix_memory_events_scope_type_occurred",
+    "ix_memory_evidence_memory_scope",
+    "ix_memory_evidence_source",
+    "ix_memory_history_event",
+    "ix_memory_history_memory_created",
+    "ix_memory_lifecycle_memory_known",
+    "ix_memory_lifecycle_scope_status_known",
+    "ix_memory_outcome_scope_memory_task",
+    "ix_memory_relations_scope_event",
+    "ix_memory_relations_scope_source",
+    "ix_memory_relations_scope_target",
+    "ix_memory_relations_scope_type",
+    "ix_memory_relations_scope_validity",
+    "ix_memory_utility_context_scope_model",
+    "ix_memory_utility_scope_retired",
+    "ux_audit_journal_entry_id",
+    "ux_memory_events_scope_idempotency",
+    "ux_memory_outcome_scope_idempotency",
+}
+
+
+def test_schema_v3_has_no_index_that_locks_older_releases_out(tmp_path: Path) -> None:
+    """A new index needs a new schema version; without one there is no way back."""
+    db_path = tmp_path / "shared.db"
+    with SyncAgentMemory.open(db_path, scope=_scope()) as memory:
+        memory.remember("Shared by two releases.")
+
+    with closing(sqlite3.connect(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT name FROM sqlite_master"
+            " WHERE type = 'index' AND name NOT LIKE 'sqlite_%'"
+        )
+        assert SCHEMA_VERSION == 3
+        assert {row[0] for row in rows} == _INDEXES_OF_8_2_0
+
+
+def test_a_database_of_8_2_0_needs_no_change_before_it_is_read(tmp_path: Path) -> None:
+    db_path = tmp_path / "older.db"
+    with SyncAgentMemory.open(db_path, scope=_scope()) as memory:
+        memory.remember("Written by the older release.")
+    with closing(sqlite3.connect(db_path)) as conn:
+        names = conn.execute(
+            "SELECT name FROM sqlite_master"
+            " WHERE type = 'index' AND name NOT LIKE 'sqlite_%'"
+        ).fetchall()
+        for (name,) in names:
+            if name not in _INDEXES_OF_8_2_0:
+                conn.execute(f"DROP INDEX {name}")
+        conn.commit()
+
+        assert _is_up_to_date(conn)

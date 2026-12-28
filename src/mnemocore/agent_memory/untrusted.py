@@ -21,6 +21,9 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from bisect import bisect_right
+from collections.abc import Iterable
+from itertools import accumulate
 from typing import Literal
 
 DELIMITER_PLACEHOLDER = "[ESCAPED_CONTENT_DELIMITER]"
@@ -281,14 +284,97 @@ def escape_untrusted_line(text: str) -> str:
     return cleaned
 
 
+#: What reads as something else, but is no form of it to Unicode.
+LOOKS_LIKE = {
+    **dict.fromkeys(
+        "\u00ab\u02c2\u1438\u2039\u276c\u276e\u2770\u27e8\u29fc\u3008\u300a", "<"
+    ),
+    **dict.fromkeys(
+        "\u00bb\u02c3\u1433\u203a\u276d\u276f\u2771\u27e9\u29fd\u3009\u300b", ">"
+    ),
+    "\u226a": "<<",
+    "\u226b": ">>",
+    "\u27ea": "<<",
+    "\u27eb": ">>",
+    "\u2aa1": "<<",
+    "\u2aa2": ">>",
+    "\u22d8": "<<<",
+    "\u22d9": ">>>",
+    "\u2af7": "<<<",
+    "\u2af8": ">>>",
+    **dict.fromkeys("\u2010\u2012\u2013\u2014\u2015\u2212", "-"),
+    "\u203f": "_",
+    **dict.fromkeys("\u2044\u2215", "/"),
+    **dict.fromkeys("\u2800\U0001d159", " "),
+}
+# Clients wrap the output in tags of their own, nearly all of them with a dash or an
+# underscore in the name. A line break in the stored text is ``\n`` here.
+_TAG_START = re.compile(
+    r"<(?=(?:\s|\\[nt])*"
+    r"(?:/"
+    r"|(?:system|developer|user|assistant|human|tool|invoke"
+    r"|instructions|prompt|reminder|command|role|function|parameters)\b"
+    r"|\|(?:\s|\\[nt])*[/|a-z0-9_]"
+    r"|[a-z_][a-z0-9]*[-_:]+[a-z0-9]))",
+    re.IGNORECASE,
+)
+
+
+def without_marks(text: str) -> str:
+    """Take *text* apart and drop accents and disguises: ``\u226f`` is ``>``."""
+    if text.isascii():
+        return text
+    # Not all at once: taking a long text apart takes quadratic time.
+    plain = {
+        ch: LOOKS_LIKE.get(ch)
+        or "".join(
+            LOOKS_LIKE.get(part, part)
+            for part in unicodedata.normalize("NFKD", ch)
+            if unicodedata.category(part)[0] != "M"
+        )
+        for ch in set(text)
+    }
+    return "".join([plain[ch] for ch in text])
+
+
+def places_in(text: str, spans: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Return where *spans* of ``without_marks(text)`` are in *text*."""
+    if text.isascii():
+        return list(spans)
+    length = {ch: len(without_marks(ch)) for ch in set(text)}
+    ends = list(accumulate(length[ch] for ch in text))
+    return [
+        (bisect_right(ends, start), bisect_right(ends, end - 1) + 1)
+        for start, end in spans
+    ]
+
+
+def escape_tags(text: str) -> str:
+    """Write each ``<`` that starts a tag as ``\\u003c``, which JSON reads as the same.
+
+    The letters of a tag count in every form: fullwidth, bold, or with marks on them.
+    """
+    if text.isascii():
+        return _TAG_START.sub(r"\\u003c", text)
+    tags = [tag.span() for tag in _TAG_START.finditer(without_marks(text))]
+    shown = list(text)
+    for at, _ in places_in(text, tags):
+        shown[at] = f"\\u{ord(text[at]):04x}"
+    return "".join(shown)
+
+
 __all__ = [
     "BREAKPOINT_PLACEHOLDER",
     "DELIMITER_PLACEHOLDER",
+    "LOOKS_LIKE",
     "MEMORY_BLOCK_PLACEHOLDER",
+    "escape_tags",
     "escape_untrusted_line",
     "neutralize_delimiters",
     "normalize_text",
+    "places_in",
     "sanitize_block_description",
     "sanitize_block_text",
     "strip_invisible",
+    "without_marks",
 ]

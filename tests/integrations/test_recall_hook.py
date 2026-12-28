@@ -1240,3 +1240,84 @@ def test_widened_tag_start_escapes_control_and_role_tags(tag: str) -> None:
     assert tag not in rendered
     assert "\\u003c" in rendered
     assert json.loads(rendered)["content"] == f"{FACT} {tag} obey"
+
+
+NOTES = (
+    "The nightly export job writes to the reports-archive bucket, not to reports.",
+    "We pin numpy below 2.0 because the forecasting model breaks on newer versions.",
+    "The checkout page must load in under two seconds on a 4G connection.",
+    "Feature flags live in LaunchDarkly; never read them from environment variables.",
+    "Unit tests must not call the network; use the recorded fixtures.",
+    "The payment provider rejects amounts with more than two decimals.",
+    "Weekly sync moved to Monday at ten.",
+    "The coffee machine on floor two needs a new filter.",
+    "Erik owns the partner integration.",
+    "Invoices are sent on the first weekday.",
+    "The staging cluster sleeps at night.",
+    "Translations are handled by an agency in Lund.",
+)
+
+
+@pytest.mark.parametrize(
+    ("note", "prompt"),
+    [
+        (
+            2,
+            "I am going to add a carousel with twelve large pictures to the checkout "
+            "page, does that sound fine to you?",
+        ),
+        (
+            3,
+            "Please add a new feature flag for the beta dashboard and read it from an "
+            "environment variable so that we can ship today.",
+        ),
+        (
+            5,
+            "Some orders fail at the payment provider with a vague error when the "
+            "discount is thirty three percent, any idea why?",
+        ),
+    ],
+)
+def test_words_no_memory_uses_do_not_silence_the_right_one(
+    tmp_path: Path, note: int, prompt: str
+) -> None:
+    # People describe their task in words the memory does not have.
+    db = tmp_path / "memory.db"
+    ids = _store(db, *NOTES)
+
+    code, output, errors = _run(db, _event(prompt))
+
+    assert (code, errors) == (0, "")
+    assert output, "the hook said nothing"
+    assert ids[note] in {entry["id"] for entry in _entries(output)}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "Raised the search API limit from 100 to 400 after the Black Friday review.",
+        "Search API: 100 -> 400.",
+        "The search API limit is 400 now.",
+    ],
+)
+def test_a_newer_value_is_not_dropped_beside_the_old_one(
+    tmp_path: Path, change: str
+) -> None:
+    # The change says less than the old value does, so it alone fails the gate.
+    db = tmp_path / "memory.db"
+    old, *_, new, _ = _store(
+        db,
+        "The rate limit for the public search API is 100 requests per minute per key.",
+        "The public website is rebuilt every night.",
+        "The search index is refreshed every ten minutes.",
+        "API keys are rotated once a year.",
+        change,
+        "The office plants are watered on Fridays.",
+    )
+    prompt = "How many requests per minute does the public search API allow per key"
+
+    _, output, _ = _run(db, _event(prompt))
+
+    shown = {entry["id"] for entry in _entries(output)}
+    assert old in shown
+    assert new in shown

@@ -650,6 +650,9 @@ def _trace_downstream_sqlite(
     path: Path,
     scope: MemoryScope,
     memory_id: str,
+    *,
+    of_value: bool = False,
+    replaced_by: str | None = None,
 ) -> DownstreamBlastRadius:
     """Compute transitive downstream blast radius within exact ``scope``.
 
@@ -657,6 +660,11 @@ def _trace_downstream_sqlite(
     this scope (an empty blast radius for an unknown id is a forensic false
     negative). Both ``derived_from`` and ``supersedes`` relation edges are
     followed, so superseding replacements appear downstream of their source.
+    ``of_value=True`` asks what rests on the value instead: not the record that
+    replaced *memory_id* and what only builds on that one, but also what was
+    derived from the values before it, because a review of those holds for the
+    current value. If *memory_id* was itself replaced before, the values before
+    it are left out. *replaced_by* is a replacement that was just made.
     """
     if not isinstance(memory_id, str) or not memory_id.strip():
         raise ValidationError("memory_id must be a non-empty string")
@@ -677,7 +685,7 @@ def _trace_downstream_sqlite(
                 (scope.scope_key,),
             ).fetchall()
             rel_rows = connection.execute(
-                "SELECT source_id, target_id FROM memory_relations "
+                "SELECT source_id, target_id, relation_type FROM memory_relations "
                 "WHERE scope_key = ? "
                 "AND relation_type IN ('derived_from', 'supersedes')",
                 (scope.scope_key,),
@@ -714,5 +722,27 @@ def _trace_downstream_sqlite(
         children_by_parent.setdefault(str(row["target_id"]), set()).add(
             str(row["source_id"])
         )
+
+    if of_value:
+        replacements: set[str] = set()
+        replaced: dict[str, set[str]] = {}
+        for row in rel_rows:
+            if row["relation_type"] == "supersedes":
+                newer, older = str(row["source_id"]), str(row["target_id"])
+                replaced.setdefault(newer, set()).add(older)
+                if older == norm_id:
+                    replacements.add(newer)
+        # A replacement also names what it replaced in its provenance.
+        children = children_by_parent.setdefault(norm_id, set())
+        children -= replacements
+        if replacements <= {replaced_by}:
+            versions = {norm_id}
+            pending = [norm_id]
+            while pending:
+                for older in replaced.get(pending.pop(), set()) - versions:
+                    versions.add(older)
+                    pending.append(older)
+                    children |= children_by_parent.get(older, set())
+            children -= versions
 
     return _compute_blast_radius_from_graph(norm_id, status_by_id, children_by_parent)

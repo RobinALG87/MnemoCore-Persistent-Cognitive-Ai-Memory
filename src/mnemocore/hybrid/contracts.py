@@ -9,7 +9,7 @@ from typing import Mapping
 
 from mnemocore.agent_memory import MemoryRecord, MemoryScope
 
-SCORING_VERSION = "hybrid-lexical-binary-hdv-v2"
+SCORING_VERSION = "hybrid-lexical-binary-hdv-v3"
 # Matches the SQLite recall bound; keeps per-query regex/tokenisation cost bounded.
 MAX_QUERY_LENGTH = 100_000
 

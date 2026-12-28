@@ -23,7 +23,6 @@ from .recall_keywords import RECALL_KEYWORDS_KEY
 from .sqlite_codecs import (
     _row_to_lifecycle_record,
     _row_to_record,
-    _scope_from_row,
 )
 from .sqlite_explain import (
     _legacy_compatible_timestamp_sql,
@@ -273,17 +272,19 @@ def _recall_evidence_ids_for_scopes(
     known_at: str,
     *,
     connection: sqlite3.Connection | None = None,
+    prefetched_records_out: dict[str, MemoryRecord] | None = None,
 ) -> dict[str, tuple[str, ...]]:
     if not rows:
         return {}
     roots_by_scope: dict[MemoryScope, dict[str, str]] = {}
     prefetched_by_scope: dict[MemoryScope, dict[str, MemoryRecord]] = {}
     for row in rows:
-        row_scope = _scope_from_row(row)
+        record = _row_to_record(path, row)
+        row_scope = record.scope
         roots_by_scope.setdefault(row_scope, {})[row["id"]] = row["lifecycle_event_id"]
-        prefetched_by_scope.setdefault(row_scope, {})[row["id"]] = _row_to_record(
-            path, row
-        )
+        prefetched_by_scope.setdefault(row_scope, {})[row["id"]] = record
+        if prefetched_records_out is not None:
+            prefetched_records_out[row["id"]] = record
     evidence_ids: dict[str, tuple[str, ...]] = {}
 
     def _run_on_conn(conn: sqlite3.Connection) -> None:
@@ -343,6 +344,7 @@ def _rows_to_recall_results(
     row_to_record_fn: Optional[Callable[[Path, sqlite3.Row], Any]] = None,
     precomputed_hdv: Mapping[str, tuple[float, float]] | None = None,
     hdv_failed: bool = False,
+    prefetched_records: Mapping[str, MemoryRecord] | None = None,
 ) -> list[RecallResult]:
     """Convert candidate rows (post providers/rerank) to RecallResults.
 
@@ -350,6 +352,7 @@ def _rows_to_recall_results(
     Rank/reciprocal is based on final ordering of provided rows (supports HDV rerank).
     """
     scorer = fingerprint_similarity if fingerprint_fn is None else fingerprint_fn
+    use_default_to_record = row_to_record_fn is None
     to_record = (
         _row_to_lifecycle_record if row_to_record_fn is None else row_to_record_fn
     )
@@ -395,9 +398,19 @@ def _rows_to_recall_results(
                         "Matched lexical terms in the authorized scope "
                         "(HDV rerank failed; fell back to lexical order)"
                     )
+        base_rec = (
+            prefetched_records.get(row["id"])
+            if (use_default_to_record and prefetched_records is not None)
+            else None
+        )
+        memory_obj = (
+            _row_to_lifecycle_record(path, row, base_record=base_rec)
+            if base_rec is not None
+            else to_record(path, row)
+        )
         results.append(
             RecallResult(
-                memory=to_record(path, row),
+                memory=memory_obj,
                 score=reciprocal_rank,
                 score_components=score_components,
                 reason=reason,
@@ -435,7 +448,14 @@ def _fts_candidate_provider(
     validity_to_value_sql = _timeline_validity_value_sql("valid_to")
     valid_from_sql = _legacy_compatible_timestamp_sql(validity_from_value_sql)
     valid_to_sql = _legacy_compatible_timestamp_sql(validity_to_value_sql)
-    sql = f"""
+    kind_clause = ""
+    kind_params: list[Any] = []
+    if normalized_kinds:
+        kind_ph = ", ".join("?" for _ in normalized_kinds)
+        kind_clause = f" AND memories.kind IN ({kind_ph})"
+        kind_params = [kind.value for kind in normalized_kinds]
+
+    full_sql = f"""
         SELECT memories.*, bm25(memory_fts) AS bm25_raw,
                lifecycle.status AS lifecycle_status,
                {validity_from_value_sql} AS lifecycle_valid_from,
@@ -453,8 +473,10 @@ def _fts_candidate_provider(
           AND (lifecycle.known_to IS NULL OR {known_to_sql} > ?)
           AND ({validity_from_value_sql} IS NULL OR {valid_from_sql} <= ?)
           AND ({validity_to_value_sql} IS NULL OR {valid_to_sql} > ?)
+          {kind_clause}
+        ORDER BY bm25(memory_fts) ASC, memories.id ASC LIMIT ?
     """
-    parameters: list[Any] = [
+    full_parameters: list[Any] = [
         match_query,
         *scope_keys,
         MemoryStatus.ACTIVE.value,
@@ -463,22 +485,90 @@ def _fts_candidate_provider(
         known_timestamp,
         valid_timestamp,
         valid_timestamp,
+        *kind_params,
+        fetch_limit,
     ]
-    if normalized_kinds:
-        kind_ph = ", ".join("?" for _ in normalized_kinds)
-        sql += f" AND memories.kind IN ({kind_ph})"
-        parameters.extend(kind.value for kind in normalized_kinds)
-    sql += " ORDER BY bm25(memory_fts) ASC, memories.id ASC LIMIT ?"
-    parameters.append(fetch_limit)
+
+    def _run_provider(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+        conn.row_factory = sqlite3.Row
+        # Two-stage FTS5 windowing: rank inside FTS5 via `ORDER BY rank` first
+        # (fast internal rank index without fetching content rows or joining all
+        # matches), then hydrate only the top window via primary-key lookups.
+        # Exact boundary check guarantees 100% bit-for-bit parity with the full
+        # join, falling back whenever ties or cross-scope rows fill the window.
+        window = fetch_limit * _MATCH_WINDOW_FACTOR
+        stage1 = conn.execute(
+            "SELECT memory_id, rank AS bm25_raw "
+            "FROM memory_fts WHERE memory_fts MATCH ? "
+            "ORDER BY rank LIMIT ?",
+            (match_query, window),
+        ).fetchall()
+        if not stage1:
+            return []
+
+        stage2_rows: list[sqlite3.Row] = []
+        # Each VALUES pair binds 2 parameters; stay well below SQLite's 999 cap.
+        pair_chunk_size = 400
+        for start in range(0, len(stage1), pair_chunk_size):
+            chunk = stage1[start : start + pair_chunk_size]
+            values_ph = ", ".join("(?, ?)" for _ in chunk)
+            pair_params: list[Any] = []
+            for item in chunk:
+                pair_params.append(item["memory_id"])
+                pair_params.append(item["bm25_raw"])
+            stage2_sql = f"""
+                WITH ranked(memory_id, bm25_raw) AS (VALUES {values_ph})
+                SELECT memories.*, ranked.bm25_raw AS bm25_raw,
+                       lifecycle.status AS lifecycle_status,
+                       {validity_from_value_sql} AS lifecycle_valid_from,
+                       {validity_to_value_sql} AS lifecycle_valid_to,
+                       lifecycle.event_id AS lifecycle_event_id
+                FROM ranked
+                JOIN memories ON memories.id = ranked.memory_id
+                JOIN memory_lifecycle AS lifecycle
+                  ON lifecycle.memory_id = memories.id
+                 AND lifecycle.scope_key = memories.scope_key
+                WHERE +memories.scope_key IN ({scope_ph})
+                  AND lifecycle.status IN (?, ?)
+                  AND {known_from_sql} <= ?
+                  AND (lifecycle.known_to IS NULL OR {known_to_sql} > ?)
+                  AND ({validity_from_value_sql} IS NULL OR {valid_from_sql} <= ?)
+                  AND ({validity_to_value_sql} IS NULL OR {valid_to_sql} > ?)
+                  {kind_clause}
+                ORDER BY ranked.bm25_raw ASC, memories.id ASC
+            """
+            stage2_rows.extend(
+                conn.execute(
+                    stage2_sql,
+                    (
+                        *pair_params,
+                        *scope_keys,
+                        MemoryStatus.ACTIVE.value,
+                        MemoryStatus.SUPERSEDED.value,
+                        known_timestamp,
+                        known_timestamp,
+                        valid_timestamp,
+                        valid_timestamp,
+                        *kind_params,
+                    ),
+                ).fetchall()
+            )
+        if len(stage1) > pair_chunk_size:
+            stage2_rows.sort(key=lambda r: (float(r["bm25_raw"]), str(r["id"])))
+
+        cutoff = float(stage1[-1]["bm25_raw"])
+        strictly_better = sum(1 for r in stage2_rows if float(r["bm25_raw"]) < cutoff)
+        if strictly_better >= fetch_limit or len(stage1) < window:
+            return stage2_rows[:fetch_limit]
+
+        return conn.execute(full_sql, full_parameters).fetchall()
 
     try:
         if connection is not None:
-            connection.row_factory = sqlite3.Row
-            rows = connection.execute(sql, parameters).fetchall()
+            rows = _run_provider(connection)
         else:
             with _connection_scope(path) as owned_conn:
-                owned_conn.row_factory = sqlite3.Row
-                rows = owned_conn.execute(sql, parameters).fetchall()
+                rows = _run_provider(owned_conn)
     except sqlite3.Error as error:
         raise StorageError(f"Failed to recall memories from {path}: {error}") from error
     return rows
@@ -584,11 +674,13 @@ def _recall(
                         hdv_failed = True
 
                 selected_rows = _unique_recall_rows(candidate_rows, limit)
+                prefetched_records: dict[str, MemoryRecord] = {}
                 evidence_ids = _recall_evidence_ids_for_scopes(
                     path,
                     selected_rows,
                     known_timestamp,
                     connection=connection,
+                    prefetched_records_out=prefetched_records,
                 )
                 connection.commit()
             except Exception:
@@ -606,4 +698,5 @@ def _recall(
         use_hdv_rerank=use_hdv_rerank,
         precomputed_hdv=precomputed_hdv if precomputed_hdv else None,
         hdv_failed=hdv_failed,
+        prefetched_records=prefetched_records,
     )

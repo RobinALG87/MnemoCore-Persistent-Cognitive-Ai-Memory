@@ -10,11 +10,9 @@ import re
 import sqlite3
 import stat
 import sys
-import unicodedata
-from bisect import bisect_right
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import asdict
-from itertools import accumulate
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -29,9 +27,12 @@ from mnemocore._surface import (
     TIME_WINDOW_DROPPED,
     UNTRUSTED_CONTENT_TRUST_TAG,
     build_context_config,
+    collect_active_downstream,
+    collect_revision_chain,
     collect_stats,
     compact_recall_hits,
     compile_context,
+    downstream_notice_fields,
     fetch_source_revisions,
     serialize_block,
     serialize_history_entry,
@@ -84,7 +85,10 @@ from mnemocore.agent_memory.review import (
 )
 from mnemocore.agent_memory.untrusted import (
     DELIMITER_PLACEHOLDER,
+    LOOKS_LIKE,
+    places_in,
     strip_invisible,
+    without_marks,
 )
 from mnemocore.hybrid import (
     AbstentionConfig,
@@ -220,6 +224,7 @@ _CORE_TOOL_NAMES = EXPORT_TOOL_NAMES | {
     "memory_remember",
     "memory_supersede",
     "memory_forget",
+    "memory_revalidate",
 }
 # Write tools that only add. The others change which stored value is current.
 _ADDITIVE_TOOL_NAMES = frozenset(
@@ -513,29 +518,6 @@ _EXTRA_LINE_SEPARATORS = (
 )
 _HEADER_WORD_RE = re.compile(r"[^\s\"'\\=,()\[\]{}<>]+")
 _JSON_WORD_RE = re.compile(r"true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
-#: What reads as something else, but is no form of it to Unicode.
-_LOOKS_LIKE = {
-    **dict.fromkeys(
-        "\u00ab\u02c2\u1438\u2039\u276c\u276e\u2770\u27e8\u29fc\u3008\u300a", "<"
-    ),
-    **dict.fromkeys(
-        "\u00bb\u02c3\u1433\u203a\u276d\u276f\u2771\u27e9\u29fd\u3009\u300b", ">"
-    ),
-    "\u226a": "<<",
-    "\u226b": ">>",
-    "\u27ea": "<<",
-    "\u27eb": ">>",
-    "\u2aa1": "<<",
-    "\u2aa2": ">>",
-    "\u22d8": "<<<",
-    "\u22d9": ">>>",
-    "\u2af7": "<<<",
-    "\u2af8": ">>>",
-    **dict.fromkeys("\u2010\u2012\u2013\u2014\u2015\u2212", "-"),
-    "\u203f": "_",
-    **dict.fromkeys("\u2044\u2215", "/"),
-    **dict.fromkeys("\u2800\U0001d159", " "),
-}
 _FRAME_GAP = "[^a-z0-9<>]*"
 _FRAME_NAME_RE = re.compile(
     f"(?:(?<![a-z0-9])e{_FRAME_GAP}n{_FRAME_GAP}d{_FRAME_GAP})?"
@@ -552,7 +534,7 @@ _FRAME_CLOSE_RE = re.compile(
 #: Every character that reads as a ``<``.
 _CHEVRON_RE = re.compile(
     "[<\u226e\u2329\ufe3d\ufe3f\ufe64\uff1c%s]"
-    % "".join(k for k, v in _LOOKS_LIKE.items() if "<" in v)
+    % "".join(k for k, v in LOOKS_LIKE.items() if "<" in v)
 )
 _SUMMARY_KEY_ORDER = (
     "count",
@@ -570,7 +552,81 @@ _SUMMARY_KEY_ORDER = (
 )
 _STRUCTURAL_TOP_KEYS = frozenset({"trust", "results", "later_related"})
 _POSITIONAL_HIT_KEYS = ("id", "observed_at", "kind")
-_EXCLUDED_HIT_KEYS = frozenset({"id", "observed_at", "kind", "content"})
+_EXCLUDED_HIT_KEYS = frozenset({"id", "observed_at", "kind", "content", "score"})
+_HEX32_ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")
+_SHORT_ID_MIN_LEN = 8
+_TIMESTAMP_RENDER_KEYS = ("observed_at", "valid_from", "valid_to", "created_at")
+#: Boundaries, where the date alone can name the wrong day.
+_BOUNDARY_KEYS = frozenset({"valid_from", "valid_to"})
+
+
+def _local_short_id_map(
+    ids: Sequence[str], *, min_len: int = _SHORT_ID_MIN_LEN
+) -> dict[str, str]:
+    """Compute collision-free short prefixes (>= min_len) among *ids* for 32-hex IDs."""
+    unique = list(dict.fromkeys(ids))
+    mapping: dict[str, str] = {}
+    floor = max(_SHORT_ID_MIN_LEN, min(min_len, 32))
+    for target in unique:
+        if not _HEX32_ID_RE.fullmatch(target):
+            mapping[target] = target
+            continue
+        length = floor
+        while length < 32:
+            prefix = target[:length]
+            if sum(1 for other in unique if other.startswith(prefix)) == 1:
+                mapping[target] = prefix
+                break
+            length += 2
+        else:
+            mapping[target] = target
+    return mapping
+
+
+def _adaptive_time_map(
+    entries: Sequence[Mapping[str, Any]], key: str
+) -> dict[str, str]:
+    """Shorten UTC ISO timestamps for *key* to the coarsest collision-free unit.
+
+    Tries ``YYYY-MM-DD`` -> ``YYYY-MM-DDTHH:MMZ`` -> ``seconds`` -> ``milliseconds``
+    and stops at the first unit that keeps every distinct timestamp apart. The start
+    and end of validity are never cut by a second or more.
+    """
+    raw_vals = [e[key] for e in entries if isinstance(e.get(key), str)]
+    if not raw_vals:
+        return {}
+    parsed: dict[str, datetime] = {}
+    for val in set(raw_vals):
+        # Python 3.10 datetime.fromisoformat() does not accept a trailing 'Z'.
+        iso_val = f"{val[:-1]}+00:00" if val.endswith(("Z", "z")) else val
+        try:
+            dt = datetime.fromisoformat(iso_val)
+        except ValueError:
+            return {}
+        if dt.tzinfo is None:
+            return {}
+        parsed[val] = dt.astimezone(timezone.utc)
+    distinct_moments = len(set(parsed.values()))
+    clock = {(dt.hour, dt.minute, dt.second) for dt in parsed.values()}
+    too_coarse: set[str] = set()
+    if key in _BOUNDARY_KEYS:
+        if any(any(time) for time in clock):
+            too_coarse.add("date")
+        if any(second for _, _, second in clock):
+            too_coarse.add("minutes")
+    for unit in ("date", "minutes", "seconds", "milliseconds"):
+        if unit in too_coarse:
+            continue
+        if unit == "date":
+            short = {raw: dt.strftime("%Y-%m-%d") for raw, dt in parsed.items()}
+        else:
+            short = {
+                raw: dt.isoformat(timespec=unit).replace("+00:00", "Z")
+                for raw, dt in parsed.items()
+            }
+        if len(set(short.values())) == distinct_moments:
+            return short
+    return {}
 
 
 def _normalize_line_breaks(text: str) -> str:
@@ -578,35 +634,6 @@ def _normalize_line_breaks(text: str) -> str:
         if sep in text:
             text = text.replace(sep, "\n")
     return text
-
-
-def without_marks(text: str) -> str:
-    """Take *text* apart and drop accents and disguises: ``\u226f`` is ``>``."""
-    if text.isascii():
-        return text
-    # Not all at once: taking a long text apart takes quadratic time.
-    plain = {
-        ch: _LOOKS_LIKE.get(ch)
-        or "".join(
-            _LOOKS_LIKE.get(part, part)
-            for part in unicodedata.normalize("NFKD", ch)
-            if unicodedata.category(part)[0] != "M"
-        )
-        for ch in set(text)
-    }
-    return "".join([plain[ch] for ch in text])
-
-
-def places_in(text: str, spans: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
-    """Return where *spans* of ``without_marks(text)`` are in *text*."""
-    if text.isascii():
-        return list(spans)
-    length = {ch: len(without_marks(ch)) for ch in set(text)}
-    ends = list(accumulate(length[ch] for ch in text))
-    return [
-        (bisect_right(ends, start), bisect_right(ends, end - 1) + 1)
-        for start, end in spans
-    ]
 
 
 def _frames(plain: str) -> Iterator[tuple[int, int]]:
@@ -728,16 +755,34 @@ def _render_entry_lines(
     entry: Mapping[str, Any],
     *,
     omit_keys: frozenset[str] = frozenset(),
+    id_map: Mapping[str, str] | None = None,
+    time_maps: Mapping[str, Mapping[str, str]] | None = None,
 ) -> list[str]:
     parts = [prefix]
     for key in _POSITIONAL_HIT_KEYS:
         value = entry.get(key)
         if value is not None:
+            if key == "id" and isinstance(value, str) and id_map and value in id_map:
+                value = id_map[value]
+            elif (
+                time_maps
+                and key in time_maps
+                and isinstance(value, str)
+                and value in time_maps[key]
+            ):
+                value = time_maps[key][value]
             parts.append(_format_header_value(value))
     skip = _EXCLUDED_HIT_KEYS | omit_keys
     for key, value in entry.items():
         if key in skip:
             continue
+        if (
+            time_maps
+            and key in time_maps
+            and isinstance(value, str)
+            and value in time_maps[key]
+        ):
+            value = time_maps[key][value]
         parts.append(f"{_format_header_value(str(key))}={_format_header_value(value)}")
     lines = [" ".join(parts)]
     content = entry.get("content")
@@ -748,20 +793,47 @@ def _render_entry_lines(
     return lines
 
 
-def render_search_text(payload: Mapping[str, Any]) -> str:
+def render_search_text(
+    payload: Mapping[str, Any],
+    *,
+    id_map: Mapping[str, str] | None = None,
+) -> str:
     """Render a compact ``memory_search`` payload as framed plain text.
 
-    Every field of the payload is there, also one this function does not know. Stored
-    text is made :func:`inert` and stands two spaces in, so that it cannot pass for a
-    header or end the frame, and a value in a header ends where it seems to.
+    Drops uninformative ranking noise (``score``, ``score_kind``, and redundant
+    non-zero ``count``), shortens 32-hex UUIDs to collision-free handles, and
+    adapts UTC timestamps to the coarsest unambiguous resolution while keeping
+    every safety warning, staleness/provenance field, and unknown key. Stored
+    text is made :func:`inert` and stands two spaces in, so that it cannot pass
+    for a header or end the frame.
     """
+    results = payload.get("results") or ()
+    later_related = payload.get("later_related") or ()
+    all_entries = [*results, *later_related]
+
+    resolved_id_map: Mapping[str, str] = (
+        id_map
+        if id_map is not None
+        else _local_short_id_map(
+            [e["id"] for e in all_entries if isinstance(e.get("id"), str)]
+        )
+    )
+    time_maps = {
+        tkey: _adaptive_time_map(all_entries, tkey) for tkey in _TIMESTAMP_RENDER_KEYS
+    }
+
     lines = [_SEARCH_FRAME_OPEN]
     summary_parts: list[str] = []
     emitted_top: set[str] = set()
     for key in _SUMMARY_KEY_ORDER:
-        if key in payload:
-            summary_parts.append(f"{key}={_format_header_value(payload[key])}")
-            emitted_top.add(key)
+        if key not in payload:
+            continue
+        emitted_top.add(key)
+        if key == "score_kind":
+            continue
+        if key == "count" and payload[key] == len(results) and len(results) > 0:
+            continue
+        summary_parts.append(f"{key}={_format_header_value(payload[key])}")
     trust = payload.get("trust")
     if trust is not None and trust != UNTRUSTED_CONTENT_TRUST_TAG:
         summary_parts.append(f"trust={_format_header_value(trust)}")
@@ -774,15 +846,17 @@ def render_search_text(payload: Mapping[str, Any]) -> str:
     if summary_parts:
         lines.append(" ".join(summary_parts))
 
-    results = payload.get("results") or ()
     hit_index_by_id: dict[str, int] = {}
     for idx, hit in enumerate(results, start=1):
         hit_id = hit.get("id")
         if isinstance(hit_id, str) and hit_id not in hit_index_by_id:
             hit_index_by_id[hit_id] = idx
-        lines.extend(_render_entry_lines(f"[{idx}]", hit))
+        lines.extend(
+            _render_entry_lines(
+                f"[{idx}]", hit, id_map=resolved_id_map, time_maps=time_maps
+            )
+        )
 
-    later_related = payload.get("later_related") or ()
     for idx, item in enumerate(later_related, start=1):
         target_id = item.get("later_than")
         target_idx = (
@@ -794,7 +868,15 @@ def render_search_text(payload: Mapping[str, Any]) -> str:
         else:
             prefix = f"[L{idx}]"
             omit = frozenset()
-        lines.extend(_render_entry_lines(prefix, item, omit_keys=omit))
+        lines.extend(
+            _render_entry_lines(
+                prefix,
+                item,
+                omit_keys=omit,
+                id_map=resolved_id_map,
+                time_maps=time_maps,
+            )
+        )
 
     lines.append(_SEARCH_FRAME_CLOSE)
     return "\n".join(lines)
@@ -869,16 +951,14 @@ def _tool_definitions(
         {
             "name": "memory_search",
             "description": (
-                "Search long-term memory. Matching is mostly by shared words, so "
-                "pass 'queries' with 2-4 other wordings: names, synonyms, how it was "
-                "first said. When results disagree, the newest observed_at normally "
-                "holds. later_related points to newer memories that may hold a "
-                "changed value; its absence proves nothing. A text with "
-                "content_length is cut to its matching passages; memory_get reads "
-                "all of it. omitted_tail counts results left out for lack of room; "
-                "a higher max_total_chars shows them. source_revised_since_derivation, stale_source_ids, "
-                "unavailable_source_ids and eligibility_changed_since_review warn "
-                f"that the sources of a memory changed. {_UNTRUSTED_NOTE}"
+                "Search exact-scope memory (word-based; pass 2-4 'queries' rewordings). "
+                "Newest observed_at normally holds; later_related hints at newer updates "
+                "(absence proves nothing). content_length means excerpted—use memory_get. "
+                "omitted_tail counts budget-dropped hits—narrow query or use memory_get. "
+                "For prior/superseded values, call memory_history or memory_get on derived_from. "
+                "source_revised_since_derivation, stale_source_ids, unavailable_source_ids and "
+                "eligibility_changed_since_review warn of changed sources. "
+                f"{_UNTRUSTED_NOTE}"
             ),
             "inputSchema": {
                 "type": "object",
@@ -891,7 +971,7 @@ def _tool_definitions(
                             "maxLength": MAX_REFORMULATION_CHARS,
                         },
                         "maxItems": MAX_REFORMULATIONS,
-                        "description": "Other wordings, searched together with query.",
+                        "description": "2-4 alternative wordings searched with query.",
                     },
                     "limit": {
                         "type": "integer",
@@ -905,40 +985,33 @@ def _tool_definitions(
                         "minimum": 0,
                         "maximum": MAX_TOTAL_CHARS,
                         "description": (
-                            "Text of all results together: at least "
-                            f"{MIN_TOTAL_CHARS:,}, or 0 for no limit. "
-                            "When the server budget is bounded at or below "
-                            f"{MAX_CALLER_TOTAL_CHARS:,} characters (default "
-                            f"{DEFAULT_MAX_TOTAL_CHARS:,}), caller requests "
-                            f"above {MAX_CALLER_TOTAL_CHARS:,} or 0 are clamped "
-                            f"to {MAX_CALLER_TOTAL_CHARS:,}."
+                            f"Total text cap: at least {MIN_TOTAL_CHARS:,}, or 0 "
+                            f"(clamped to {MAX_CALLER_TOTAL_CHARS:,} under bounded default "
+                            f"{DEFAULT_MAX_TOTAL_CHARS:,})."
                         ),
                     },
                     "max_chars": {
                         "type": "integer",
                         "minimum": MIN_RESULT_CHARS,
                         "maximum": MAX_RESULT_CHARS,
-                        "description": "Text of one result.",
+                        "description": "Max chars per hit.",
                     },
                     "response_format": {
                         "type": "string",
                         "enum": list(RESPONSE_FORMATS),
-                        "description": (
-                            "'compact' leaves out values at their default and "
-                            "metadata; 'full' has every field."
-                        ),
+                        "description": "'compact' (default, framed text) or 'full' (JSON).",
                     },
                     "abstention": {
                         "type": "boolean",
                         "default": False,
-                        "description": "Return nothing if every match is weak.",
+                        "description": "Return empty if all matches are weak.",
                     },
                     "max_depth": {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": MAX_LINEAGE_DEPTH,
                         "default": DEFAULT_MAX_LINEAGE_DEPTH,
-                        "description": "Derivation steps checked for changed sources.",
+                        "description": "Lineage depth checked for stale sources.",
                     },
                 },
                 "required": ["query"],
@@ -948,9 +1021,9 @@ def _tool_definitions(
         {
             "name": "memory_get",
             "description": (
-                "Read one memory by id, with its metadata. A long text comes in "
-                "parts: pass next_offset as offset to read on. Source warnings are "
-                f"those of memory_search. {_UNTRUSTED_NOTE}"
+                "Read one memory by id (or unique 8+ hex prefix) with metadata. Long text "
+                "pages via next_offset->offset. Source warnings match memory_search. "
+                f"{_UNTRUSTED_NOTE}"
             ),
             "inputSchema": {
                 "type": "object",
@@ -963,8 +1036,7 @@ def _tool_definitions(
                         "maximum": MAX_TOTAL_CHARS,
                         "default": DEFAULT_GET_CHARS,
                         "description": (
-                            f"Text of one part: at least {MIN_RESULT_CHARS}, or 0 "
-                            "for all of it."
+                            f"Chars per page: at least {MIN_RESULT_CHARS}, or 0 for all."
                         ),
                     },
                     "include_forgotten": {"type": "boolean", "default": False},
@@ -983,8 +1055,8 @@ def _tool_definitions(
         {
             "name": "memory_history",
             "description": (
-                "List the recorded events of one memory, such as saved, superseded "
-                f"or forgotten. {_UNTRUSTED_NOTE}"
+                "List lifecycle events and revision_chain (newest first; older_omitted: "
+                f"versions left out) for a memory by id or unique prefix. {_UNTRUSTED_NOTE}"
             ),
             "inputSchema": {
                 "type": "object",
@@ -1203,20 +1275,15 @@ def _tool_definitions(
                 {
                     "name": "memory_remember",
                     "description": (
-                        "Persist a new memory record in the bound scope. Pass "
-                        "'keywords': 3-8 short words or phrases a future question "
-                        "about this memory might use but the text does not contain "
-                        "(categories, synonyms, implications; e.g. 'food allergy', "
-                        "'seafood' for 'I'm allergic to shellfish'). They are used to "
-                        "find the memory and returned in its metadata, never "
-                        "as part of its content or packed context."
+                        "Save a memory in the bound scope. Pass 'keywords' (3-8 synonyms/"
+                        "categories not in content) to improve recall."
                     ),
                     "inputSchema": {
                         "type": "object",
                         "properties": {
                             "content": {
                                 "type": "string",
-                                "description": "Memory content text.",
+                                "description": "Memory text.",
                             },
                             "kind": {
                                 "type": "string",
@@ -1226,7 +1293,7 @@ def _tool_definitions(
                             },
                             "metadata": {
                                 "type": "object",
-                                "description": "Optional JSON metadata object.",
+                                "description": "Optional JSON metadata.",
                             },
                             "confidence": {
                                 "type": "number",
@@ -1245,24 +1312,15 @@ def _tool_definitions(
                                     "type": "string",
                                     "maxLength": MAX_KEYWORD_CHARS,
                                 },
-                                "description": (
-                                    "Optional recall keywords (letters, digits, "
-                                    "spaces, hyphens, apostrophes)."
-                                ),
+                                "description": "Optional recall keywords.",
                             },
                             "valid_from": {
                                 "type": "string",
-                                "description": (
-                                    "Optional ISO-8601 time from which the statement "
-                                    "holds in the real world."
-                                ),
+                                "description": "Optional ISO-8601 start time.",
                             },
                             "valid_to": {
                                 "type": "string",
-                                "description": (
-                                    "Optional ISO-8601 time at which it stops holding "
-                                    "(exclusive)."
-                                ),
+                                "description": "Optional ISO-8601 end time (exclusive).",
                             },
                             "source_ids": {
                                 "type": "array",
@@ -1270,11 +1328,8 @@ def _tool_definitions(
                                 "maxItems": MAX_OBSERVATION_IDS,
                                 "items": {"type": "string", "minLength": 1},
                                 "description": (
-                                    "Optional IDs of active source memories in the "
-                                    "bound scope that this memory derives from. "
-                                    "Enables monotonic provenance and source-revision "
-                                    "staleness warnings; cannot be combined with "
-                                    "valid_from or valid_to."
+                                    "Optional active source memory IDs for provenance/"
+                                    "staleness (not with valid_from/valid_to)."
                                 ),
                             },
                         },
@@ -1285,38 +1340,32 @@ def _tool_definitions(
                 {
                     "name": "memory_supersede",
                     "description": (
-                        "Replace an active memory whose value changed (all kinds "
-                        "except 'episode'). The old memory stops being returned as "
-                        "current but stays in the history, and the new one keeps "
-                        "its kind and is linked to it. Use this instead of storing "
-                        "a second record. Returns the new record, with the replaced "
-                        "id in 'superseded_id'."
+                        "Replace an active memory (except 'episode') when a value changes; "
+                        "keeps history, returns new record with 'superseded_id' and any "
+                        "affected_downstream_ids."
                     ),
                     "inputSchema": {
                         "type": "object",
                         "properties": {
                             "memory_id": {
                                 "type": "string",
-                                "description": "ID of the active memory to replace.",
+                                "description": "Active memory ID (or unique prefix) to replace.",
                             },
                             "content": {
                                 "type": "string",
-                                "description": "The complete new statement.",
+                                "description": "Complete new statement.",
                             },
                             "effective_at": {
                                 "type": "string",
-                                "description": (
-                                    "Optional ISO-8601 time at which the new value "
-                                    "took effect (default: now)."
-                                ),
+                                "description": "Optional ISO-8601 effective time (default: now).",
                             },
                             "reason": {
                                 "type": "string",
-                                "description": "Optional reason for the change.",
+                                "description": "Optional change reason.",
                             },
                             "metadata": {
                                 "type": "object",
-                                "description": "Optional JSON metadata object.",
+                                "description": "Optional JSON metadata.",
                             },
                             "keywords": {
                                 "type": "array",
@@ -1325,10 +1374,7 @@ def _tool_definitions(
                                     "type": "string",
                                     "maxLength": MAX_KEYWORD_CHARS,
                                 },
-                                "description": (
-                                    "Optional recall keywords for the new fact; the old "
-                                    "ones are not carried over."
-                                ),
+                                "description": "Optional recall keywords (old ones not carried over).",
                             },
                             "confidence": {
                                 "type": "number",
@@ -1347,17 +1393,17 @@ def _tool_definitions(
                 },
                 {
                     "name": "memory_forget",
-                    "description": "Soft-forget an active memory record by ID in the bound scope.",
+                    "description": "Soft-forget an active memory by id (kept in audit history).",
                     "inputSchema": {
                         "type": "object",
                         "properties": {
                             "memory_id": {
                                 "type": "string",
-                                "description": "Memory record ID to forget.",
+                                "description": "Memory ID (or unique prefix) to forget.",
                             },
                             "reason": {
                                 "type": "string",
-                                "description": "Optional reason for forgetting.",
+                                "description": "Optional reason.",
                             },
                         },
                         "required": ["memory_id"],
@@ -1366,7 +1412,10 @@ def _tool_definitions(
                 },
                 {
                     "name": "memory_record_outcome",
-                    "description": "Record an outcome observation for a memory in the bound scope.",
+                    "description": (
+                        "Record an outcome observation for a memory in the bound scope. "
+                        "Logged only: does not change ranking or hide the memory."
+                    ),
                     "inputSchema": {
                         "type": "object",
                         "properties": {
@@ -1510,37 +1559,31 @@ def _tool_definitions(
                 {
                     "name": "memory_revalidate",
                     "description": (
-                        "Re-affirm one active derived memory against the current "
-                        "revisions of its sources, clearing its "
-                        "source_revised_since_derivation flag until a source is "
-                        "revised again, and returning eligibility_changed_since_review "
-                        "and review_current. Applies to this memory only and never "
-                        "changes its trust or attestation."
+                        "Re-affirm one derived memory against its current source "
+                        "revisions, clearing source_revised_since_derivation without "
+                        "changing trust or attestation."
                     ),
                     "inputSchema": {
                         "type": "object",
                         "properties": {
                             "memory_id": {
                                 "type": "string",
-                                "description": "Derived memory record ID to revalidate.",
+                                "description": "Derived memory ID (or unique prefix).",
                             },
                             "reason": {
                                 "type": "string",
-                                "description": "Optional revalidation reason.",
+                                "description": "Optional reason.",
                             },
                             "actor": {
                                 "type": "string",
-                                "description": "Optional identifier of who revalidated.",
+                                "description": "Optional actor.",
                             },
                             "max_depth": {
                                 "type": "integer",
                                 "minimum": 1,
                                 "maximum": MAX_LINEAGE_DEPTH,
                                 "default": DEFAULT_MAX_LINEAGE_DEPTH,
-                                "description": (
-                                    "Maximum derivation lineage depth "
-                                    f"(1 to {MAX_LINEAGE_DEPTH}, default {DEFAULT_MAX_LINEAGE_DEPTH})."
-                                ),
+                                "description": f"Lineage depth (1..{MAX_LINEAGE_DEPTH}).",
                             },
                         },
                         "required": ["memory_id"],
@@ -1640,6 +1683,18 @@ def _tool_definitions(
         )
     if tool_set == "core":
         tools = [tool for tool in tools if tool["name"] in _CORE_TOOL_NAMES]
+        for tool in tools:
+            props = tool["inputSchema"].get("properties", {})
+            if tool["name"] == "memory_search":
+                for hidden in (
+                    "max_total_chars",
+                    "max_chars",
+                    "response_format",
+                    "max_depth",
+                ):
+                    props.pop(hidden, None)
+            elif tool["name"] in ("memory_get", "memory_revalidate"):
+                props.pop("max_depth", None)
     return _with_annotations(tools)
 
 
@@ -1932,6 +1987,10 @@ class V3StdioMCPServer:
         if error is not None:
             raise PermissionError(error)
 
+    async def _resolve_memory_id(self, memory_id: Any) -> str:
+        """Resolve a unique 8..31-char lowercase hex prefix in the bound scope."""
+        return await self._memory.resolve_id_prefix(memory_id)
+
     async def call_tool(
         self, name: str, arguments: Mapping[str, Any]
     ) -> dict[str, Any]:
@@ -2090,6 +2149,7 @@ class V3StdioMCPServer:
             memory_id = arguments.get("memory_id")
             if not isinstance(memory_id, str) or not memory_id.strip():
                 raise ValueError("'memory_id' must be a non-empty string")
+            resolved_id = await self._resolve_memory_id(memory_id)
             include_forgotten = _parse_bool_arg(arguments, "include_forgotten", False)
             include_quarantined = _parse_bool_arg(
                 arguments, "include_quarantined", False
@@ -2099,7 +2159,7 @@ class V3StdioMCPServer:
                 "'max_depth'",
             )
             record = await self._memory.get(
-                memory_id,
+                resolved_id,
                 include_forgotten=include_forgotten,
                 include_quarantined=include_quarantined,
             )
@@ -2117,12 +2177,15 @@ class V3StdioMCPServer:
             memory_id = arguments.get("memory_id")
             if not isinstance(memory_id, str) or not memory_id.strip():
                 raise ValueError("'memory_id' must be a non-empty string")
-            entries = await self._memory.history(memory_id)
+            resolved_id = await self._resolve_memory_id(memory_id)
+            entries = await self._memory.history(resolved_id)
+            revision_chain = await collect_revision_chain(self._memory, resolved_id)
             return {
-                "memory_id": memory_id,
+                "memory_id": resolved_id,
                 "trust": UNTRUSTED_CONTENT_TRUST_TAG,
                 "count": len(entries),
                 "history": [serialize_history_entry(entry) for entry in entries],
+                "revision_chain": revision_chain,
             }
 
         if name == "memory_stats":
@@ -2181,7 +2244,8 @@ class V3StdioMCPServer:
             memory_id = arguments.get("memory_id")
             if not isinstance(memory_id, str) or not memory_id.strip():
                 raise ValueError("'memory_id' must be a non-empty string")
-            blast = await self._memory.trace_downstream(memory_id)
+            resolved_id = await self._resolve_memory_id(memory_id)
+            blast = await self._memory.trace_downstream(resolved_id)
             return {
                 **blast.to_dict(),
                 "scope": serialize_scope(self._scope),
@@ -2189,9 +2253,10 @@ class V3StdioMCPServer:
             }
 
         if name == "memory_observe_inputs":
-            memory_ids = validate_observation_ids(
+            raw_ids = validate_observation_ids(
                 arguments.get("memory_ids"), "'memory_ids'"
             )
+            memory_ids = [await self._resolve_memory_id(mid) for mid in raw_ids]
             max_depth = validate_max_lineage_depth(
                 arguments.get("max_depth", DEFAULT_MAX_LINEAGE_DEPTH),
                 "'max_depth'",
@@ -2229,11 +2294,16 @@ class V3StdioMCPServer:
             raw_source_ids = arguments.get("source_ids")
             source_ids: list[str] | None = None
             if raw_source_ids is not None:
-                source_ids = validate_observation_ids(raw_source_ids, "'source_ids'")
-                if not source_ids:
+                validated_source_ids = validate_observation_ids(
+                    raw_source_ids, "'source_ids'"
+                )
+                if not validated_source_ids:
                     raise ValueError(
                         "'source_ids' must be a non-empty list of memory IDs"
                     )
+                source_ids = [
+                    await self._resolve_memory_id(sid) for sid in validated_source_ids
+                ]
                 if valid_from is not None or valid_to is not None:
                     raise ValueError(
                         "'valid_from' and 'valid_to' cannot be combined with 'source_ids'"
@@ -2319,6 +2389,7 @@ class V3StdioMCPServer:
             memory_id = arguments.get("memory_id")
             if not isinstance(memory_id, str) or not memory_id.strip():
                 raise ValueError("'memory_id' must be a non-empty string")
+            resolved_id = await self._resolve_memory_id(memory_id)
             content = arguments.get("content")
             if not isinstance(content, str) or not content.strip():
                 raise ValueError("'content' must be a non-empty string")
@@ -2331,7 +2402,7 @@ class V3StdioMCPServer:
             self._screen_write(content, metadata)
             record = await supersede_memory(
                 self._memory,
-                memory_id,
+                resolved_id,
                 content,
                 effective_at=_parse_time_argument(arguments, "effective_at"),
                 reason=reason,
@@ -2339,25 +2410,38 @@ class V3StdioMCPServer:
                 confidence=confidence,
                 idempotency_key=idempotency_key,
             )
-            return {**serialize_record(record), "superseded_id": memory_id}
+            downstream = await collect_active_downstream(
+                self._memory, resolved_id, replaced_by=record.id
+            )
+            return {
+                **serialize_record(record),
+                "superseded_id": resolved_id,
+                **downstream_notice_fields(downstream),
+            }
 
         if name == "memory_forget":
             memory_id = arguments.get("memory_id")
             if not isinstance(memory_id, str) or not memory_id.strip():
                 raise ValueError("'memory_id' must be a non-empty string")
+            resolved_id = await self._resolve_memory_id(memory_id)
             reason = arguments.get("reason")
             if reason is not None:
                 if not isinstance(reason, str) or not reason.strip():
                     raise ValueError(
                         "'reason' must be a non-empty string when provided"
                     )
-            record = await self._memory.forget(memory_id, reason=reason)
-            return serialize_record(record)
+            record = await self._memory.forget(resolved_id, reason=reason)
+            downstream = await collect_active_downstream(self._memory, resolved_id)
+            return {
+                **serialize_record(record),
+                **downstream_notice_fields(downstream),
+            }
 
         if name == "memory_record_outcome":
             memory_id = arguments.get("memory_id")
             if not isinstance(memory_id, str) or not memory_id.strip():
                 raise ValueError("'memory_id' must be a non-empty string")
+            resolved_id = await self._resolve_memory_id(memory_id)
             task_id = arguments.get("task_id")
             if not isinstance(task_id, str) or not task_id.strip():
                 raise ValueError("'task_id' must be a non-empty string")
@@ -2394,7 +2478,7 @@ class V3StdioMCPServer:
             if idempotency_key is not None and not isinstance(idempotency_key, str):
                 raise ValueError("'idempotency_key' must be a string")
             recorded = await self._memory.record_outcome(
-                memory_id,
+                resolved_id,
                 task_id,
                 float(delta),
                 source=source,
@@ -2403,7 +2487,7 @@ class V3StdioMCPServer:
                 agent_id=self._scope.agent_id,
                 idempotency_key=idempotency_key,
             )
-            stats = await self._memory.utility_stats(memory_id)
+            stats = await self._memory.utility_stats(resolved_id)
             return {
                 "recorded": recorded,
                 "stats": serialize_utility_stats(stats),
@@ -2454,28 +2538,35 @@ class V3StdioMCPServer:
             reason = arguments.get("reason")
             if not isinstance(memory_id, str) or not memory_id.strip():
                 raise ValueError("'memory_id' must be a non-empty string")
+            resolved_id = await self._resolve_memory_id(memory_id)
             if not isinstance(reason, str) or not reason.strip():
                 raise ValueError("'reason' must be a non-empty string")
-            record = await self._memory.quarantine(memory_id, reason=reason)
-            return serialize_record(record)
+            record = await self._memory.quarantine(resolved_id, reason=reason)
+            downstream = await collect_active_downstream(self._memory, resolved_id)
+            return {
+                **serialize_record(record),
+                **downstream_notice_fields(downstream),
+            }
 
         if name == "memory_restore":
             memory_id = arguments.get("memory_id")
             reason = arguments.get("reason")
             if not isinstance(memory_id, str) or not memory_id.strip():
                 raise ValueError("'memory_id' must be a non-empty string")
+            resolved_id = await self._resolve_memory_id(memory_id)
             if reason is not None:
                 if not isinstance(reason, str) or not reason.strip():
                     raise ValueError(
                         "'reason' must be a non-empty string when provided"
                     )
-            record = await self._memory.restore(memory_id, reason=reason)
+            record = await self._memory.restore(resolved_id, reason=reason)
             return serialize_record(record)
 
         if name == "memory_revalidate":
             memory_id = arguments.get("memory_id")
             if not isinstance(memory_id, str) or not memory_id.strip():
                 raise ValueError("'memory_id' must be a non-empty string")
+            resolved_id = await self._resolve_memory_id(memory_id)
             reason = arguments.get("reason")
             if reason is not None:
                 if not isinstance(reason, str) or not reason.strip():
@@ -2491,11 +2582,11 @@ class V3StdioMCPServer:
             )
             if max_depth == DEFAULT_MAX_LINEAGE_DEPTH:
                 revision = await self._memory.revalidate(
-                    memory_id, reason=reason or "", actor=actor or ""
+                    resolved_id, reason=reason or "", actor=actor or ""
                 )
             else:
                 revision = await self._memory.revalidate(
-                    memory_id,
+                    resolved_id,
                     reason=reason or "",
                     actor=actor or "",
                     max_depth=max_depth,
@@ -2503,8 +2594,13 @@ class V3StdioMCPServer:
             return serialize_source_revision(revision)
 
         if name == "memory_relation_timeline":
+            endpoint = arguments.get("memory_id")
             rels = await self._memory.relation_timeline(
-                memory_id=arguments.get("memory_id"),
+                memory_id=(
+                    None
+                    if endpoint is None
+                    else await self._resolve_memory_id(endpoint)
+                ),
                 relation_type=arguments.get("relation_type"),
                 valid_at=arguments.get("valid_at"),
                 limit=arguments.get("limit", 50),
@@ -2518,8 +2614,8 @@ class V3StdioMCPServer:
 
         if name == "memory_relation_add":
             rel = await self._memory.add_relation(
-                arguments.get("source_id"),
-                arguments.get("target_id"),
+                await self._resolve_memory_id(arguments.get("source_id")),
+                await self._resolve_memory_id(arguments.get("target_id")),
                 arguments.get("relation_type"),
                 valid_from=arguments.get("valid_from"),
                 valid_to=arguments.get("valid_to"),
@@ -2538,7 +2634,9 @@ class V3StdioMCPServer:
         if name == "memory_relation_supersede":
             prev_rel, curr_rel = await self._memory.supersede_relation(
                 arguments.get("relation_id"),
-                new_target_id=arguments.get("new_target_id"),
+                new_target_id=await self._resolve_memory_id(
+                    arguments.get("new_target_id")
+                ),
                 effective_at=arguments.get("effective_at"),
                 relation_type=arguments.get("relation_type"),
                 confidence=arguments.get("confidence", 1.0),
@@ -2761,13 +2859,24 @@ class V3StdioMCPServer:
                 # Claude Code, Codex and VS Code show the model structuredContent
                 # and drop the text next to it, and with it the frame and the
                 # escaping. So the framed text goes alone.
+                entry_ids = [
+                    entry["id"]
+                    for entry in (
+                        *(result_payload.get("results") or ()),
+                        *(result_payload.get("later_related") or ()),
+                    )
+                    if isinstance(entry.get("id"), str)
+                ]
+                id_map = await self._memory.unique_short_ids(entry_ids)
                 return _jsonrpc_result(
                     req_id,
                     {
                         "content": [
                             {
                                 "type": "text",
-                                "text": render_search_text(result_payload),
+                                "text": render_search_text(
+                                    result_payload, id_map=id_map
+                                ),
                             }
                         ],
                         "isError": False,
@@ -2890,7 +2999,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--workspace",
         default=None,
-        help="Optional project/workspace scope ID.",
+        help=(
+            "Optional project/workspace scope ID "
+            "(or 'auto' to derive a stable ID from git common dir)."
+        ),
     )
     parser.add_argument(
         "--allow-write",
@@ -3077,11 +3189,16 @@ def _load_approved_ids_from_file(path: str | Path) -> list[str]:
 async def _run_server(
     args: argparse.Namespace, reader: BinaryIO, writer: BinaryIO
 ) -> int:
+    workspace = args.workspace
+    if workspace == "auto":
+        from mnemocore.cli.doctor import resolve_auto_workspace
+
+        workspace = resolve_auto_workspace()
     scope = MemoryScope(
         tenant_id=args.tenant,
         user_id=args.user,
         agent_id=args.agent,
-        project_id=args.workspace,
+        project_id=workspace,
     )
     review_policy: ReviewPolicy | None = None
     if args.memory_review == "assisted":
