@@ -1,6 +1,6 @@
-# MnemoCore Configuration — v8.2.0
+# MnemoCore Configuration — v8.3.0
 
-MnemoCore v8.2.0 uses **typed Python dataclasses** and **explicit CLI / MCP flags**. There is no required external daemon config file, Redis/Qdrant connection string, or external API key. The one optional exception is the opt-in dreamer (see [DREAM.md](DREAM.md)), which is off by default and can call an LLM provider (a local Ollama daemon, or a hosted OpenAI-compatible endpoint that needs `OPENAI_API_KEY`) only when you explicitly enable it. See [Environment variables](#environment-variables) for everything the code reads from the environment.
+MnemoCore v8.3.0 uses **typed Python dataclasses** and **explicit CLI / MCP flags**. There is no required external daemon config file, Redis/Qdrant connection string, or external API key. The one optional exception is the opt-in dreamer (see [DREAM.md](DREAM.md)), which is off by default and can call an LLM provider (a local Ollama daemon, or a hosted OpenAI-compatible endpoint that needs `OPENAI_API_KEY`) only when you explicitly enable it. See [Environment variables](#environment-variables) for everything the code reads from the environment.
 
 ---
 

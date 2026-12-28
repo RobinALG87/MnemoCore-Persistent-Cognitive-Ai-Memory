@@ -1,6 +1,6 @@
-# Immutable Event Log, Replay & Hash-Chained Audit Journal — v8.2.0
+# Immutable Event Log, Replay & Hash-Chained Audit Journal — v8.3.0
 
-MnemoCore v8.2.0 persists every memory mutation as an **immutable append-only event** paired with a **content-free, hash-chained audit journal** inside SQLite Schema v3. There are no legacy Redis event buses or external webhook workers required.
+MnemoCore v8.3.0 persists every memory mutation as an **immutable append-only event** paired with a **content-free, hash-chained audit journal** inside SQLite Schema v3. There are no legacy Redis event buses or external webhook workers required.
 
 ---
 

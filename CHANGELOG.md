@@ -5,9 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [8.3.0] - 2026-12-28
 
-Planned as `8.3.0`. The schema stays at version 3, and `8.2.0` and this version can take turns on the same database.
+The schema stays at version 3, and `8.2.0` and this version can take turns on the same database.
 
 On LongMemEval-S, with the settings of the MCP server and the CLI and records as old as their sessions, the turn that holds the answer is among the first five for 76.8% of 500 questions; with 8.2.0 it was 75.0%.
 

@@ -2,7 +2,7 @@
 
 **Local-first, zero-dependency, bitemporal SQLite memory engine for AI agents**
 
-Version: 8.2.0 · License: MIT · **This file is the single canonical roadmap.**
+Version: 8.3.0 · License: MIT · **This file is the single canonical roadmap.**
 
 ---
 
@@ -15,9 +15,11 @@ retrieval, abstention, and graph reasoning.
 
 ---
 
-## Current Status (`v8.2.0`)
+## Current Status (`v8.3.0`)
 
-`v8.2.0` (released 2026-12-26) builds on `v8.1.0` with Swedish temporal query support (`idag`/`i dag`, `igår`/`i går`, `förra veckan`, `sedan`/`sen`/`efter`/`före`/`innan`/`till`/`fram till`/`till och med`), primary-period inheritance across multi-query reformulations (`inherit_primary_period=True` default in MCP, opt-in in Python), future-dated correction visibility fixes (`replaced_after`, `holds_now`, `find_later`), lock-free CAS cache refresh with atomic churn fallback, value/operator/negation-aware context packing and dream verification, erased relation-reason scrubbing, interval-overlap admission dedup, Unicode `ß`/NFC recall fixes, and database-side `memory_stats` / revision-check speedups. LongMemEval-S retrieval parity is identical to `v8.1.0` on 500/500 questions. Live MemROI `v9-season1` results below are measured on `v8.1.0` (`45.31`, `#1/17` `k=1`, `#3/17` `k=10`); `v8.2.0` has not yet been live-measured on MemROI.
+`v8.3.0` (2026-12-28) adds `session-brief`, `doctor`, `list` and `history` to the CLI, `memory_history` to MCP, and `--workspace auto`. `supersede`, `forget` and `quarantine` name the memories that were derived from the changed value. English plurals and singulars find each other, the age of a memory counts more evenly, dated searches are faster, compact search output is shorter, and `recall-hook` needs a better match before it prints anything. On LongMemEval-S as shipped, `turn@5` is 76.8% (`v8.2.0`: 75.0%). Live MemROI `v9-season1` results below are measured on `v8.1.0` (`45.31`, `#1/17` `k=1`, `#3/17` `k=10`); `v8.2.0` and `v8.3.0` have not yet been live-measured on MemROI.
+
+Prior `v8.2.0` (2026-12-26) added Swedish temporal query support (`idag`/`i dag`, `igår`/`i går`, `förra veckan`, `sedan`/`sen`/`efter`/`före`/`innan`/`till`/`fram till`/`till och med`), primary-period inheritance across multi-query reformulations (`inherit_primary_period=True` default in MCP, opt-in in Python), future-dated correction visibility fixes (`replaced_after`, `holds_now`, `find_later`), lock-free CAS cache refresh with atomic churn fallback, value/operator/negation-aware context packing and dream verification, erased relation-reason scrubbing, interval-overlap admission dedup, Unicode `ß`/NFC recall fixes, and database-side `memory_stats` / revision-check speedups. LongMemEval-S retrieval parity is identical to `v8.1.0` on 500/500 questions.
 
 Prior `v8.1.0` (2026-12-25) consolidated repaired search defaults (`min_factor=0.9`, `enable_ppr=False`, compact MCP omitting `structuredContent`, `drop_empty_time_window=True`), `#93` MemROI `v8.0.0` results & onboarding docs, `#94` recall-hook/framing hardening, server-enforced `max_total_chars` ceiling (`12,000`), erasure tombstones blocking bundle-import resurrection, CLI `mnemocore-v3 erase`, non-`episode` supersession + `forget()` on `superseded` records, and optional `source_ids` on MCP `memory_remember`.
 
@@ -36,22 +38,22 @@ Prior `v8.1.0` (2026-12-25) consolidated repaired search defaults (`min_factor=0
 - **Zero dependencies** (`dependencies = []`) and **schema v3** (`SCHEMA_VERSION == 3`) preserved.
 - **MemROI benchmark (`v8.1.0`, `v9-season1`, 2026-12-26 `a8d658f`):** Under the same `semantic-judge-v2` prompt digest, MnemoCore `v8.1.0` ([PR #34](https://github.com/sl4m3/memroi/pull/34), [leaderboard](https://huggingface.co/spaces/memroi/memroi-leaderboard), [dataset](https://huggingface.co/datasets/memroi/memroi-benchmark/tree/v9-season1)) scores MemROI Index **45.31** (`k=1` **`#1/17`**, range `39.56–49.80`, `Q=0.836`; `k=10` **`#3/17`**), Judged **108.2/110** (`98.4%`, `107–109`, **`#1/15`** memory arms / `#2/17` overall, `W=1.8`, `U=0.0`, `stale=0.2`, `22.2/24` probes), and Literal **101.4/110** (`92.2%`, **`#1/15`** memory arms, zero LLM judge), with `agent×=3.41` (`$0.0350`) and `build×=0.00` (`$0.0000`). Zero `max_total_chars_clamped` events occurred; repeat `r2` logged `tool_errors=2` (non-existent `memory_id` requested twice in one accurate probe). Up from `v8.0.0` ([PR #33](https://github.com/sl4m3/memroi/pull/33), `40.27`, `k=1` `#2/17`, `k=10` `#5/17`, `P=107.6`, `W=2.4`, `agent×=3.77`) and `v7.5.0` (`23.56`, `agent×=10.01`, `stale=1.0`). At `k=10`, `ledgermind 5.10.0` leads (`56.83`, `44.18` `k=1`) and `claude_mem` is `#2` (`47.79`). `24` probes, `5` repeats/arm, `λ=10`, `R=323/24`. `v8.2.0` has not yet been live-measured on MemROI.
 
-### Release channel status (`v8.2.0`)
+### Release channel status (`v8.3.0`)
 
 | Channel | Status | Notes |
 | --- | --- | --- |
-| GitHub `main` | `8.2.0` | CI green on Python 3.10–3.13 |
-| GitHub Release | `v8.2.0` | Published 2026-12-26 (`release-publish.yml`) |
-| PyPI (`mnemocore`) | `8.2.0` | `Development Status :: 5 - Production/Stable` |
-| Hugging Face Model (`Granis87/MnemoCore`) | `8.2.0` | Synced via `hf-sync.yml` (`_version.py` == `8.2.0`) |
-| Hugging Face Space (`Granis87/MnemoCore-Demo`) | `8.2.0` | `sdk: static`, synced via `hf-sync.yml` |
-| Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`) | `8.2.0` | Published automatically by `release-publish.yml` via GitHub OIDC (`mcp-registry-publish.yml` is manual fallback only) |
+| GitHub `main` | `8.3.0` | CI green on Python 3.10–3.13 |
+| GitHub Release | `v8.3.0` | Starts `release-publish.yml` |
+| PyPI (`mnemocore`) | `8.3.0` | `Development Status :: 5 - Production/Stable` |
+| Hugging Face Model (`Granis87/MnemoCore`) | `8.3.0` | Synced via `hf-sync.yml` (`_version.py` == `8.3.0`) |
+| Hugging Face Space (`Granis87/MnemoCore-Demo`) | `8.3.0` | `sdk: static`, synced via `hf-sync.yml` |
+| Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`) | `8.3.0` | Published automatically by `release-publish.yml` via GitHub OIDC (`mcp-registry-publish.yml` is manual fallback only) |
 
 ### Planned for a future release
 
-- **Removal of alternative experimental retriever and projections** (deferred from `v8.0.0`, `v8.1.0`, and `v8.2.0`): `DeterministicHybridRetriever`, `MemoryTier`, `TierProjection`, `GraphProjection`, `rebuild_tier_projection`, and `rebuild_graph_projection` in `mnemocore.experimental` remain classified `remove` and are scheduled for removal in a future release unless a benchmark demonstrates a capability not covered by `HybridRetriever` and `ScopedProjectionStore`.
+- **Removal of alternative experimental retriever and projections** (deferred from `v8.0.0`, `v8.1.0`, `v8.2.0`, and `v8.3.0`): `DeterministicHybridRetriever`, `MemoryTier`, `TierProjection`, `GraphProjection`, `rebuild_tier_projection`, and `rebuild_graph_projection` in `mnemocore.experimental` remain classified `remove` and are scheduled for removal in a future release unless a benchmark demonstrates a capability not covered by `HybridRetriever` and `ScopedProjectionStore`.
 
-Evidence: `v8.2.0` `test-v3` selection collects **3,034 offline tests** (`3,032 passed, 2 skipped` on Windows CPython 3.12; Linux CI Python 3.10–3.13 plus `lint`, `security`, and `packaging-smoke`). Prior baseline evidence on `v8.1.0` (`0a9727dc`: `2,838` collected / `2,833 passed, 5 skipped` Linux CI), `v8.0.0` (`c69b1b77`: `2,750` collected / `2,745 passed, 5 skipped` Linux CI; `2,748 passed, 2 skipped` Windows), `v7.5.0` (`ed7af5e`), and `v7.1.0` (`2b63d0e`) is recorded in [TEST_LANES.md](TEST_LANES.md) and [PERFORMANCE.md](PERFORMANCE.md).
+Evidence: `v8.3.0` `test-v3` selection collects **3,129 offline tests** (`3,127 passed, 2 skipped` on Windows CPython 3.12; Linux CI Python 3.10–3.13 plus `lint`, `security`, and `packaging-smoke`). Prior baseline evidence on `v8.2.0` (`a905fb85`: `3,034` collected), `v8.1.0` (`0a9727dc`: `2,838` collected / `2,833 passed, 5 skipped` Linux CI), `v8.0.0` (`c69b1b77`: `2,750` collected / `2,745 passed, 5 skipped` Linux CI; `2,748 passed, 2 skipped` Windows), `v7.5.0` (`ed7af5e`), and `v7.1.0` (`2b63d0e`) is recorded in [TEST_LANES.md](TEST_LANES.md) and [PERFORMANCE.md](PERFORMANCE.md).
 
 See [`CHANGELOG.md`](../CHANGELOG.md) for the per-release record,
 [`PERFORMANCE.md`](PERFORMANCE.md) for the single source of benchmark and latency
@@ -187,7 +189,7 @@ Parked, not scheduled. All future additions preserve the **zero-dependency stdli
 MnemoCore is open source under the **MIT License**.
 
 - **GitHub:** https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory
-- **Install from PyPI:** `pip install "mnemocore>=8.2.0"`
+- **Install from PyPI:** `pip install "mnemocore>=8.3.0"`
 - **Install from Source:** `pip install -e .`
 - **Issues & PRs:** welcome via GitHub Issues and Pull Requests
 

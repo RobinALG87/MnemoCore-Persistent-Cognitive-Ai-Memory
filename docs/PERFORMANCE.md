@@ -192,19 +192,24 @@ Same dataset file (SHA-256 checked), all 500 questions, no embedder, `candidate_
 
 ### With the Settings That Ship
 
-The tables above leave out ranking by age, and all their records were written on the day of the test. The MCP server, the CLI and REST rank by age and read time phrases. Here they are measured as they ship, on records that are as old as their sessions, at the date of the question. Same dataset file, 500 questions, no embedder, one search per question; both versions searched the same databases.
+The tables above leave out ranking by age, and all their records were written on the day of the test. The MCP server, the CLI and REST rank by age and read time phrases. Here they are measured as they ship, on records that are as old as their sessions, at the date of the question. Same dataset file, 500 questions, no embedder, one search per question; `v8.0.0` and the code after it searched the same databases, and `v8.3.0` built its own from the same file.
 
 | Granularity | Version | `any@1` | `any@5` | `any@10` | `all@5` | `all@10` | nDCG@10 | `turn@5` | `turn@10` |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `session` | `v8.0.0` | 81.2% | 96.2% | 98.6% | 75.2% | 85.4% | 84.9 | 88.2% | 93.8% |
 | `session` | after `v8.0.0` | 88.0% | 97.4% | 99.0% | 83.0% | 90.0% | 90.1 | 92.6% | 94.2% |
+| `session` | `v8.3.0` | 87.6% | 97.8% | 98.8% | 84.2% | 91.2% | 90.5 | 92.8% | 94.2% |
 | `turn` | `v8.0.0` | 78.0% | 94.4% | 97.0% | 75.2% | 83.2% | 83.0 | 68.6% | 77.6% |
 | `turn` | after `v8.0.0` | 86.0% | 95.0% | 98.2% | 81.4% | 88.6% | 88.5 | 75.0% | 83.0% |
+| `turn` | `v8.3.0` | 86.8% | 96.0% | 98.0% | 83.8% | 90.2% | 89.4 | 76.8% | 83.6% |
+
+The rows "after `v8.0.0`" hold for `v8.1.0` and `v8.2.0`. Unless a point below says otherwise, it compares them with `v8.0.0`.
 
 - **What changed:** the oldest record keeps 90% of its score instead of 30%, and the graph step is off.
 - **`turn`:** the turn that holds the answer is among the first five for 40 more questions and lost for 8; the right session comes first for 46 more and is lost for 6 (sign tests, both p < 0.001). `any@5` and `any@10` can be chance.
 - **Changed values:** in 70 `knowledge-update` questions both the old and the new value are marked. The new one is among the first five for 84.3%, up from 67.1% (15 won, 3 lost, p = 0.008).
 - **The cost:** it stands above the old one for 57.1% of them, down from 68.6% (6 won, 14 lost, p = 0.12). Compare `observed_at` when results disagree.
+- **`v8.3.0` against `v8.2.0`, at `turn`:** the turn that holds the answer is among the first five for 12 more questions and lost for 3 (p = 0.04), and all sessions with evidence for 16 more and lost for 4 (p = 0.01). These p-values are not corrected for the number of metrics compared; the other differences can be chance. At `session` the right one comes first for two questions fewer, net.
 - **500 or 470 questions:** 30 have no answer, and 21 of those have no marked turn either, so they can only lower `turn@5`. For the other 470 it goes from 71.9% to 78.5%.
 
 Two settings that are off by default, on the 470 questions that have an answer, with one record per message. These come from a separate script, which is not in this repository:
