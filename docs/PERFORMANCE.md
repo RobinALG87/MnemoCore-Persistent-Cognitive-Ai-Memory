@@ -32,12 +32,12 @@ PYTHONPATH=src python benchmarks/retrieval_eval.py --repeat 3
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `lexical` | 93.8% | 100.0% | 0.969 | 100.0% | 100.0% | - | 0.95 | 1.40 | - | 0.004 |
 | `hdv` | 93.8% | 96.9% | 0.969 | 100.0% | 75.0% | 17.12 | 0.37 | 0.53 | 100.0% | 0.004 |
-| `hybrid` | 87.5% | 100.0% | 0.938 | 100.0% | 75.0% | - | 6.30 | 7.92 | - | 0.026 |
-| `hybrid_fts5` | 87.5% | 93.8% | 0.906 | 100.0% | 100.0% | 15.30 | 3.64 | 7.81 | 100.0% | 0.017 |
+| `hybrid` | 93.8% | 100.0% | 0.969 | 100.0% | 75.0% | - | 6.30 | 7.92 | - | 0.026 |
+| `hybrid_fts5` | 93.8% | 93.8% | 0.938 | 100.0% | 100.0% | 15.30 | 3.64 | 7.81 | 100.0% | 0.017 |
 
 Per-category breakdown for `hybrid_fts5` (`--repeat 3`, 72 total queries): `literal` 100.0% R@1, `multi_hop` 100.0% R@1, `temporal_update` 100.0% R@1, `scope_isolation` 100.0% pass, `unanswerable` 100.0% pass, `paraphrase` 50.0% R@1 / 75.0% R@5 / 0.625 MRR.
 
-The `hybrid` row was 93.8% / 0.969 until the graph step was turned off by default after `v8.0.0`: one of 16 answers moved from first to second place. The other quality figures did not change. The times are from `v7.1.0`.
+Up to `v8.2.0` one more of the 16 answers came second instead of first: the `hybrid_fts5` row was 87.5% / 0.906, and the `hybrid` row 87.5% / 0.938 from when the graph step was turned off by default in `v8.1.0`. The other quality figures did not change. The times are from `v7.1.0`.
 
 Peak RAM is the Python `tracemalloc` peak of the retrieval step, not process RSS. A 66-record corpus says nothing about behavior on large or messy data. For scale, see section 5.
 

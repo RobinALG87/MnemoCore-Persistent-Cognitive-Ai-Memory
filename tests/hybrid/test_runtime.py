@@ -98,7 +98,7 @@ async def test_recall_exposes_a_content_free_scoring_version_and_is_deterministi
         first = await runtime.recall(scope, "alpha beta")
         second = await runtime.recall(scope, "alpha beta")
 
-    assert SCORING_VERSION == "hybrid-lexical-binary-hdv-v2"
+    assert SCORING_VERSION == "hybrid-lexical-binary-hdv-v3"
     assert [item.memory.id for item in first] == [item.memory.id for item in second]
     assert all(item.scoring_version == SCORING_VERSION for item in first)
     assert all(
@@ -175,7 +175,7 @@ async def test_hybrid_retrieval_unions_exact_lexical_and_hdv_only_candidates_by_
     )
     async with await AgentMemory.open(tmp_path / "memory.db", scope=scope) as memory:
         exact_lexical = await memory.remember(lexical_content)
-        hdv_only = await memory.remember("needles")
+        hdv_only = await memory.remember("needled")
         results = await HybridMemoryRuntime(memory, scope=scope).recall(
             scope, "needle", limit=2
         )
@@ -513,7 +513,7 @@ async def test_recall_pages_past_one_thousand_scope_local_candidates_and_reports
     scope = _scope("local")
     foreign_scope = _scope("foreign")
     async with await AgentMemory.open(tmp_path / "memory.db", scope=scope) as memory:
-        target = await memory.remember("apple")
+        target = await memory.remember("needle")
         await memory.remember_many(
             tuple(
                 MemoryWrite("banana distractor", MemoryKind.OBSERVATION, 1.0)
@@ -523,10 +523,10 @@ async def test_recall_pages_past_one_thousand_scope_local_candidates_and_reports
         async with await AgentMemory.open(
             tmp_path / "memory.db", scope=foreign_scope
         ) as foreign_memory:
-            foreign = await foreign_memory.remember("apple")
+            foreign = await foreign_memory.remember("needle")
 
         runtime = HybridMemoryRuntime(memory, scope=scope, candidate_budget=1002)
-        results = await runtime.recall(scope, "apples")
+        results = await runtime.recall(scope, "needled")
 
     assert results[0].memory.id == target.id
     assert results[0].lexical_score == 0.0

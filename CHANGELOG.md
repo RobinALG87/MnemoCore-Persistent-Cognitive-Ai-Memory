@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Planned as `8.3.0`. The schema stays at version 3, and `8.2.0` and this version can take turns on the same database.
+
+On LongMemEval-S, with the settings of the MCP server and the CLI and records as old as their sessions, the turn that holds the answer is among the first five for 76.8% of 500 questions; with 8.2.0 it was 75.0%.
+
+### Added
+
+- `mnemocore-v3 session-brief` prints the pinned blocks and the standing rules (preferences, decisions, procedures) for a `SessionStart` hook, and `--include-all` the other memories too. It only reads. An example is in `integrations/claude_code/session-brief-hook.example.json`.
+- `mnemocore-v3 doctor` checks Python, SQLite, the schema, the audit chain, the content commitments and the database file itself. It exits with `1` when something is wrong and changes nothing. A single wrong byte inside a stored text can go unnoticed.
+- `mnemocore-v3 list` shows the memories of a scope page by page.
+- `--workspace auto` names the workspace after the git repository, the same for subfolders and linked worktrees. Outside a repository it is an error. `mnemocore-mcp` takes it as well; until now both used the word itself as the name.
+- `mnemocore-v3 remember` takes `--source` and `--keyword`.
+- `memory_history` and `mnemocore-v3 history` show the earlier and later values of a memory, at most 20: always the newest, and otherwise the ones closest to the memory asked for. `older_omitted` says how many are left out and where. The text of a value that was forgotten, quarantined or erased is left out.
+- `supersede`, `forget` and `quarantine` name the active memories that were derived from the changed value or an earlier one.
+- MCP tools accept the first 8 or more characters of an ID when they fit only one memory in the scope.
+
+### Changed
+
+- **Age counts more evenly.** An observation fell to 90% of its score in two days, and from there age made no difference. It now approaches 90%: 95% after 30 days, 91% after 90. The half-life of an observation is 30 days instead of 14.
+- **A question in the plural finds the singular and the other way round** in English: "databases" and "database", "policies" and "policy". An exact match still counts for more.
+- **`recall-hook` shows less.** A memory has to share words with the prompt that are rare enough in the database, and the default for `--max-chars` is `2500` instead of `8000`. It also finds memories by their `recall_keywords`, and shows up to two newer memories on the same subject as one that it shows.
+- A compact `memory_search` over MCP is shorter: short IDs, dates without a time of day where that is unambiguous, and no scores. `valid_from` and `valid_to` keep their time of day, because the date in UTC can be the day before.
+- The core MCP tool list has shorter descriptions and leaves out four operator options of `memory_search`, which are still accepted. A client that checks arguments against the listed schema needs `--tools all` to use them. With `--allow-write` the list includes `memory_revalidate`.
+- `SCORING_VERSION` is `hybrid-lexical-binary-hdv-v3`.
+
+### Faster
+
+- At 5,000 memories a dated search was 6 to 16 times faster in our runs, and `recall()` in the Python library about twice as fast.
+
 ## [8.2.0] - 2026-12-26
 
 Temporal search, concurrency, Unicode, erasure, and context-packing hardening release. LongMemEval-S retrieval parity is verified identical to `8.1.0` across all 500 questions (`--as-shipped`, turn granularity: `86.0%` R@1, `95.0%` R@5, `75.0%` turn@5, 0 better / 0 worse). Live MemROI `v9-season1` results remain measured on `v8.0.0` (`40.27`); `v8.2.0` has not yet been live-measured on MemROI.

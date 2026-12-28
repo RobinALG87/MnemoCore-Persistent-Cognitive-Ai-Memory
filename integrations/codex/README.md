@@ -69,7 +69,7 @@ To keep assisted memory review strictly bounded:
 3. Set `--db` to the database of your MCP server; the example uses the one from the README. A relative path is read from the directory the hook runs in, so an absolute path is safer. On Windows, quote paths containing spaces, prefer forward slashes (or escaped `\\`) in JSON, and use the `pip`-installed `mnemocore-v3.exe` rather than a `.cmd`/`.bat` wrapper. `uvx --from mnemocore mnemocore-v3 recall-hook ...` works if `mnemocore-v3` is not on `PATH`, though cold-start time counts against `timeout`.
 4. Start Codex, review the new hook with `/hooks` and trust it. Codex skips new and changed hooks until you do.
 
-`timeout` is in seconds. The CLI default for `--max-chars` is `8000`; Codex replaces hook output above about 2,500 tokens with a preview, so the example passes `--max-chars 6000` (lower it if you still see previews).
+`timeout` is in seconds. The CLI default for `--max-chars` is `2500`. Codex replaces hook output above about 2,500 tokens with a preview; the `--max-chars 6000` of the example stays below that (lower it if you still see previews).
 
 - **Use the same scope as your MCP server.** `--db`, `--tenant`, `--user`, `--agent` and `--workspace` must match, or nothing is found.
 - **It costs tokens:** up to about 1,500-2,000 for each prompt, and the text stays in the conversation. `--max-chars` and `--limit` lower it.

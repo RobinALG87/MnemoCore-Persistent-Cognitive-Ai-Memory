@@ -75,8 +75,8 @@ class RetrievalPlan:
 
 
 def _normalize_optional_utc(dt: datetime | None) -> datetime | None:
-    if dt is None:
-        return None
+    if dt is None or dt.tzinfo is timezone.utc:
+        return dt
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
@@ -245,15 +245,82 @@ def dates_rule_out_period(
 def filter_records_by_temporal_plan(
     records: Sequence[MemoryRecord],
     temporal: ParsedTemporalQuery,
+    *,
+    deduplicated: bool = False,
 ) -> tuple[MemoryRecord, ...]:
     """Filter *records* to those matching *temporal* constraints."""
-    latest_by_id = dedupe_latest_revisions(records)
-    deduped = tuple(latest_by_id.values())
+    deduped = (
+        records if deduplicated else tuple(dedupe_latest_revisions(records).values())
+    )
     if not _has_temporal_constraint(temporal):
         return tuple(r for r in deduped if r.status is MemoryStatus.ACTIVE)
-    return tuple(
-        record for record in deduped if record_matches_temporal_plan(record, temporal)
-    )
+
+    win_start = _normalize_optional_utc(temporal.window_start)
+    win_end = _normalize_optional_utc(temporal.window_end)
+    valid_at = _normalize_optional_utc(temporal.valid_at)
+    has_window = win_start is not None or win_end is not None
+    active_status = MemoryStatus.ACTIVE
+    superseded_status = MemoryStatus.SUPERSEDED
+    stateful_kinds = _STATEFUL_KINDS
+
+    matched: list[MemoryRecord] = []
+    for record in deduped:
+        status = record.status
+        if status is not active_status and status is not superseded_status:
+            continue
+        raw_start = (
+            record.valid_from if record.valid_from is not None else record.observed_at
+        )
+        rec_start = _normalize_optional_utc(raw_start)
+        rec_end = _normalize_optional_utc(record.valid_to)
+
+        if has_window:
+            is_stateful = record.kind in stateful_kinds
+            if rec_end is not None and is_stateful:
+                if win_start is not None and rec_end <= win_start:
+                    continue
+                if (
+                    win_end is not None
+                    and rec_start is not None
+                    and rec_start >= win_end
+                ):
+                    continue
+                matched.append(record)
+                continue
+            if win_start is not None and win_end is not None:
+                if rec_start is None:
+                    continue
+                if is_stateful and rec_end is None:
+                    if status is active_status and rec_start < win_end:
+                        matched.append(record)
+                elif win_start <= rec_start < win_end:
+                    matched.append(record)
+                continue
+            if win_start is not None:
+                if is_stateful and rec_end is None:
+                    if status is active_status:
+                        matched.append(record)
+                elif rec_start is not None and rec_start >= win_start:
+                    matched.append(record)
+                continue
+            if win_end is not None:
+                if rec_start is not None and rec_start < win_end:
+                    matched.append(record)
+                continue
+
+        if valid_at is not None:
+            if rec_start is not None and rec_start > valid_at:
+                continue
+            if rec_end is not None and rec_end <= valid_at:
+                continue
+            if rec_end is None and status is superseded_status:
+                continue
+            matched.append(record)
+            continue
+
+        if status is active_status:
+            matched.append(record)
+    return tuple(matched)
 
 
 __all__ = [

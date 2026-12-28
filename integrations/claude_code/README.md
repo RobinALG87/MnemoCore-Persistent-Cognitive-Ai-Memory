@@ -80,7 +80,7 @@ This guide configures an **opt-in, explicit, proposal-only** memory review subag
 `timeout` is in seconds. If the search takes longer, the prompt is sent without memories. Claude Code shows the model at most 10,000 characters from a hook and replaces longer output with a preview; `--max-chars` cannot be set above that.
 
 - **Use the same scope as your MCP server.** `--db`, `--tenant`, `--user`, `--agent` and `--workspace` must match, or nothing is found.
-- **It costs tokens:** up to about 2,000-2,500 for each prompt, and the text stays in the conversation. Claude Code also runs it for turns it starts itself, such as `/loop`, scheduled tasks and reports from background agents. `--max-chars` and `--limit` lower the cost.
+- **It costs tokens:** up to about 800 for each prompt, and the text stays in the conversation. Claude Code also runs it for turns it starts itself, such as `/loop`, scheduled tasks and reports from background agents. `--max-chars` and `--limit` lower the cost.
 - **Stored text enters the conversation without the agent asking for it.** It is marked as untrusted data, but do not use the hook with a scope that untrusted sources write to.
 - **It never stops a prompt.** If something fails, the prompt is sent without memories.
 - **The memory tools still work.** The hook shows what matches the prompt; the agent can search for more.

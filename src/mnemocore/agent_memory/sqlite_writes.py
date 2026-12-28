@@ -5,6 +5,7 @@ from __future__ import annotations
 import builtins
 import json
 import os
+import re
 import sqlite3
 import stat
 import threading
@@ -1796,6 +1797,64 @@ def _history(
     return [_row_to_history(path, row) for row in rows]
 
 
+def supersede_neighbors(
+    entries: Sequence[MemoryHistoryEntry],
+) -> tuple[str | None, str | None]:
+    """Return ``(older_source_id, newer_replacement_id)`` from history entries."""
+    older: str | None = None
+    newer: str | None = None
+    for entry in entries:
+        if entry.action is not MemoryEventType.SUPERSEDED:
+            continue
+        if older is None:
+            source = entry.details.get("source_memory_id")
+            if isinstance(source, str) and source.strip():
+                older = source.strip()
+        if newer is None:
+            replacement = entry.details.get("replacement_memory_id")
+            if isinstance(replacement, str) and replacement.strip():
+                newer = replacement.strip()
+    return older, newer
+
+
+def _revision_ids(path: Path, scope: MemoryScope, memory_id: str) -> list[str]:
+    """Return the ids of every version of *memory_id* in this scope, newest first."""
+    try:
+        with _connection_scope(path) as connection:
+            connection.row_factory = sqlite3.Row
+
+            def neighbors(node: str) -> tuple[str | None, str | None]:
+                rows = connection.execute(
+                    """
+                    SELECT history.*
+                    FROM memory_history AS history
+                    JOIN memories AS memory ON memory.id = history.memory_id
+                    WHERE memory.scope_key = ? AND history.memory_id = ?
+                    ORDER BY history.created_at ASC, history.id ASC
+                    """,
+                    (scope.scope_key, node),
+                ).fetchall()
+                return supersede_neighbors([_row_to_history(path, row) for row in rows])
+
+            seen = {memory_id}
+            older, newer = neighbors(memory_id)
+            newer_ids: list[str] = []
+            while newer is not None and newer not in seen:
+                seen.add(newer)
+                newer_ids.append(newer)
+                newer = neighbors(newer)[1]
+            older_ids: list[str] = []
+            while older is not None and older not in seen:
+                seen.add(older)
+                older_ids.append(older)
+                older = neighbors(older)[0]
+    except sqlite3.Error as error:
+        raise StorageError(
+            f"Failed to read memory history from {path}: {error}"
+        ) from error
+    return [*reversed(newer_ids), memory_id, *older_ids]
+
+
 def _active_quarantine_histories(
     path: Path, scope: MemoryScope
 ) -> dict[str, list[MemoryHistoryEntry]]:
@@ -1828,3 +1887,101 @@ def _active_quarantine_histories(
         entry = _row_to_history(path, row)
         histories.setdefault(entry.memory_id, []).append(entry)
     return histories
+
+
+_HEX_PREFIX_RE = re.compile(r"\A[0-9a-f]{8,32}\Z")
+
+
+def _hex_prefix_upper_bound(prefix: str) -> Optional[str]:
+    """Exclusive lexicographic upper bound for a lowercase hex prefix, or None if all 'f'."""
+    upper_int = int(prefix, 16) + 1
+    upper_hex = f"{upper_int:0{len(prefix)}x}"
+    return None if len(upper_hex) > len(prefix) else upper_hex
+
+
+def _query_hex_prefix_matches(
+    connection: sqlite3.Connection, scope_key: str, prefix: str
+) -> list[str]:
+    upper = _hex_prefix_upper_bound(prefix)
+    if upper is None:
+        rows = connection.execute(
+            "SELECT id FROM memories WHERE scope_key = ? AND id >= ? LIMIT 2",
+            (scope_key, prefix),
+        ).fetchall()
+    else:
+        rows = connection.execute(
+            "SELECT id FROM memories WHERE scope_key = ? AND id >= ? AND id < ? LIMIT 2",
+            (scope_key, prefix, upper),
+        ).fetchall()
+    return [str(row[0]) for row in rows]
+
+
+def _resolve_id_prefix(path: Path, scope: MemoryScope, memory_id: str) -> str:
+    """Resolve a unique lowercase hex prefix (8..31 chars) inside *scope*.
+
+    Full 32-char IDs and non-hex custom IDs return unchanged with zero extra SQL.
+    Fails closed with :class:`ValueError` when more than one record in *scope*
+    matches the prefix. Never inspects or falls back to any other scope.
+    """
+    if (
+        not isinstance(memory_id, str)
+        or len(memory_id) == 32
+        or not _HEX_PREFIX_RE.fullmatch(memory_id)
+    ):
+        return memory_id
+    try:
+        with _connection_scope(path) as connection:
+            matches = _query_hex_prefix_matches(connection, scope.scope_key, memory_id)
+    except sqlite3.Error as error:
+        raise StorageError(f"Failed to resolve memory id in {path}: {error}") from error
+    if memory_id in matches:
+        return memory_id
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise ValueError(
+            f"Ambiguous memory_id prefix {memory_id!r}; supply a longer or full id"
+        )
+    return memory_id
+
+
+def _unique_short_ids(
+    path: Path,
+    scope: MemoryScope,
+    memory_ids: Sequence[str],
+    *,
+    min_len: int = 8,
+) -> dict[str, str]:
+    """Return collision-free short prefixes (``>= min_len``) for 32-char hex IDs in *scope*.
+
+    Non-UUID / non-hex IDs stay untouched. Every shortened handle is checked
+    against both *memory_ids* and all rows in *scope* so it resolves uniquely.
+    """
+    unique = list(dict.fromkeys(memory_ids))
+    hex32 = [mid for mid in unique if len(mid) == 32 and _HEX_PREFIX_RE.fullmatch(mid)]
+    if not hex32:
+        return {mid: mid for mid in unique}
+    floor = max(8, min(min_len, 32))
+    mapping: dict[str, str] = {mid: mid for mid in unique}
+    try:
+        with _connection_scope(path) as connection:
+            for mid in hex32:
+                length = floor
+                while length < 32:
+                    prefix = mid[:length]
+                    local_hits = sum(1 for other in unique if other.startswith(prefix))
+                    if local_hits == 1:
+                        db_matches = _query_hex_prefix_matches(
+                            connection, scope.scope_key, prefix
+                        )
+                        if len(db_matches) == 0 or (
+                            len(db_matches) == 1 and db_matches[0] == mid
+                        ):
+                            mapping[mid] = prefix
+                            break
+                    length += 2
+    except sqlite3.Error as error:
+        raise StorageError(
+            f"Failed to compute short memory ids in {path}: {error}"
+        ) from error
+    return mapping

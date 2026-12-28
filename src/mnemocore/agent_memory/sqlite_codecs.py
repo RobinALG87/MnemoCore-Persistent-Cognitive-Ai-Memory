@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 from collections.abc import Mapping
 from dataclasses import replace
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Optional, TypeVar
 
 from ._util import format_utc_micro
@@ -25,6 +27,8 @@ from .models import (
 )
 
 _EnumT = TypeVar("_EnumT", bound=Enum)
+_EMPTY_METADATA: Mapping[str, Any] = MappingProxyType({})
+_PY311_PLUS = sys.version_info >= (3, 11)
 
 
 _timestamp_to_storage = format_utc_micro
@@ -34,11 +38,17 @@ def _timestamp_from_storage(value: str, name: str) -> datetime:
     if not isinstance(value, str):
         raise ValidationError(f"stored {name} must be a string")
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = (
+            datetime.fromisoformat(value)
+            if _PY311_PLUS
+            else datetime.fromisoformat(value.replace("Z", "+00:00"))
+        )
     except (ValueError, OverflowError) as error:
         raise ValidationError(
             f"stored {name} must be a valid ISO-8601 string"
         ) from error
+    if parsed.tzinfo is timezone.utc:
+        return parsed
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ValidationError(f"stored {name} is not timezone-aware")
     try:
@@ -85,43 +95,74 @@ def _scope_from_row(row: sqlite3.Row) -> MemoryScope:
     )
 
 
-def _row_to_record(path: Path, row: sqlite3.Row) -> MemoryRecord:
+def _row_to_record(
+    path: Path,
+    row: sqlite3.Row,
+    *,
+    expected_scope: MemoryScope | None = None,
+) -> MemoryRecord:
     try:
-        metadata = json.loads(row["metadata_json"])
-        if not isinstance(metadata, Mapping):
-            raise ValidationError("stored memory metadata must be a mapping")
+        raw_metadata = row["metadata_json"]
+        if raw_metadata == "{}":
+            metadata: Mapping[str, Any] = _EMPTY_METADATA
+        else:
+            parsed_metadata = json.loads(raw_metadata)
+            if not isinstance(parsed_metadata, Mapping):
+                raise ValidationError("stored memory metadata must be a mapping")
+            metadata = dict(parsed_metadata)
+
+        if (
+            expected_scope is not None
+            and row["tenant_id"] == expected_scope.tenant_id
+            and row["user_id"] == expected_scope.user_id
+            and row["agent_id"] == expected_scope.agent_id
+            and row["project_id"] == expected_scope.project_id
+            and row["session_id"] == expected_scope.session_id
+        ):
+            scope = expected_scope
+        else:
+            scope = _scope_from_row(row)
+
+        valid_from_raw = row["valid_from"]
+        valid_to_raw = row["valid_to"]
+        # Standard `memories` rows have 17 columns; avoid allocating row.keys()
+        # twice per row unless extra columns (e.g. prior-interval join) exist.
+        superseded_at = None
+        previous_valid_to = None
+        if len(row) > 17:
+            keys = row.keys()
+            if "superseded_at" in keys and row["superseded_at"] is not None:
+                superseded_at = _timestamp_from_storage(
+                    row["superseded_at"], "superseded_at"
+                )
+            if "previous_valid_to" in keys and row["previous_valid_to"] is not None:
+                previous_valid_to = _timestamp_from_storage(
+                    row["previous_valid_to"], "previous_valid_to"
+                )
+
         return MemoryRecord(
             id=row["id"],
-            scope=_scope_from_row(row),
+            scope=scope,
             kind=_enum_from_storage(row["kind"], MemoryKind, "kind"),
             content=row["content"],
-            metadata=dict(metadata),
+            metadata=metadata,
             status=_enum_from_storage(row["status"], MemoryStatus, "status"),
             confidence=row["confidence"],
             observed_at=_timestamp_from_storage(row["observed_at"], "observed_at"),
             valid_from=(
-                _timestamp_from_storage(row["valid_from"], "valid_from")
-                if row["valid_from"] is not None
+                _timestamp_from_storage(valid_from_raw, "valid_from")
+                if valid_from_raw is not None
                 else None
             ),
             valid_to=(
-                _timestamp_from_storage(row["valid_to"], "valid_to")
-                if row["valid_to"] is not None
+                _timestamp_from_storage(valid_to_raw, "valid_to")
+                if valid_to_raw is not None
                 else None
             ),
             created_at=_timestamp_from_storage(row["created_at"], "created_at"),
             updated_at=_timestamp_from_storage(row["updated_at"], "updated_at"),
-            superseded_at=(
-                _timestamp_from_storage(row["superseded_at"], "superseded_at")
-                if "superseded_at" in row.keys() and row["superseded_at"] is not None
-                else None
-            ),
-            previous_valid_to=(
-                _timestamp_from_storage(row["previous_valid_to"], "previous_valid_to")
-                if "previous_valid_to" in row.keys()
-                and row["previous_valid_to"] is not None
-                else None
-            ),
+            superseded_at=superseded_at,
+            previous_valid_to=previous_valid_to,
         )
     except AgentMemoryError:
         # Domain errors (e.g. ValidationError) keep their type so callers can
@@ -212,23 +253,38 @@ def _row_to_relation(
         ) from error
 
 
-def _row_to_lifecycle_record(path: Path, row: sqlite3.Row) -> MemoryRecord:
+def _row_to_lifecycle_record(
+    path: Path,
+    row: sqlite3.Row,
+    *,
+    base_record: MemoryRecord | None = None,
+) -> MemoryRecord:
     try:
+        base = _row_to_record(path, row) if base_record is None else base_record
+        l_status = _enum_from_storage(
+            row["lifecycle_status"], MemoryStatus, "lifecycle_status"
+        )
+        l_valid_from = (
+            _timestamp_from_storage(row["lifecycle_valid_from"], "valid_from")
+            if row["lifecycle_valid_from"] is not None
+            else None
+        )
+        l_valid_to = (
+            _timestamp_from_storage(row["lifecycle_valid_to"], "valid_to")
+            if row["lifecycle_valid_to"] is not None
+            else None
+        )
+        if (
+            l_status == base.status
+            and l_valid_from == base.valid_from
+            and l_valid_to == base.valid_to
+        ):
+            return base
         return replace(
-            _row_to_record(path, row),
-            status=_enum_from_storage(
-                row["lifecycle_status"], MemoryStatus, "lifecycle_status"
-            ),
-            valid_from=(
-                _timestamp_from_storage(row["lifecycle_valid_from"], "valid_from")
-                if row["lifecycle_valid_from"] is not None
-                else None
-            ),
-            valid_to=(
-                _timestamp_from_storage(row["lifecycle_valid_to"], "valid_to")
-                if row["lifecycle_valid_to"] is not None
-                else None
-            ),
+            base,
+            status=l_status,
+            valid_from=l_valid_from,
+            valid_to=l_valid_to,
         )
     except AgentMemoryError:
         # StorageError and ValidationError both keep their original type.

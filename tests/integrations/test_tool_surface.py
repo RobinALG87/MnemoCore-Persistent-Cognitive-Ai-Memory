@@ -16,7 +16,12 @@ from mnemocore.mcp.v3_stdio import V3StdioMCPServer, build_parser
 
 SCOPE = MemoryScope(tenant_id="local", user_id="default", agent_id="default")
 CORE_READ = {"memory_search", "memory_get", "memory_history"}
-CORE_WRITE = {"memory_remember", "memory_supersede", "memory_forget"}
+CORE_WRITE = {
+    "memory_remember",
+    "memory_supersede",
+    "memory_forget",
+    "memory_revalidate",
+}
 
 
 @pytest.fixture
@@ -190,13 +195,16 @@ def test_a_part_that_does_not_exist_is_refused(
 
 
 @pytest.mark.parametrize(
-    "tool, option, least",
-    [("memory_search", "max_total_chars", 1_000), ("memory_get", "max_chars", 80)],
+    "tool, option, least, tool_set",
+    [
+        ("memory_search", "max_total_chars", 1_000, "all"),
+        ("memory_get", "max_chars", 80, "core"),
+    ],
 )
 def test_the_least_size_is_said_where_the_option_is_described(
-    db: Path, tool: str, option: str, least: int
+    db: Path, tool: str, option: str, least: int, tool_set: str
 ) -> None:
-    (definition,) = [t for t in _listed(db) if t["name"] == tool]
+    (definition,) = [t for t in _listed(db, tools=tool_set) if t["name"] == tool]
     described = definition["inputSchema"]["properties"][option]["description"]
     assert f"at least {least:,}" in described
 

@@ -167,8 +167,9 @@ def test_compute_decay_factor_floor_and_access_boost() -> None:
 
     cfg = DecayConfig(enabled=True, half_life_days=30.0, floor=0.3, access_boost=0.1)
     assert compute_decay_factor(0.0, 0, cfg) == pytest.approx(1.0)
-    assert compute_decay_factor(30.0, 0, cfg) == pytest.approx(0.5)
-    # Extreme age never drops below the 0.3x floor.
+    # Smooth asymptotic decay: floor + (1 - floor) * 0.5**(age / half_life).
+    assert compute_decay_factor(30.0, 0, cfg) == pytest.approx(0.65)
+    # Extreme age approaches without dropping below the 0.3x floor.
     assert compute_decay_factor(10_000.0, 0, cfg) == pytest.approx(0.3)
     # Frequent access lifts an aged memory while staying capped at 1.0.
     assert compute_decay_factor(30.0, 10, cfg) > compute_decay_factor(30.0, 0, cfg)
@@ -201,19 +202,23 @@ def test_soft_decay_in_retriever_prefers_fresh_but_keeps_old_retrievable() -> No
     assert [h.memory.id for h in hits] == ["fresh", "stale"]
     assert hits[0].score > hits[1].score
 
-    # Stale memory remains retrievable with >= 0.3x of its undecayed score when alone.
+    # Stale memory remains retrievable with its asymptotic decay multiplier when alone.
     undecayed_only = retriever.retrieve(req, [stale])
     decayed_only = retriever.retrieve(req, [stale], decay=decay, reference_time=now)
     assert len(decayed_only) == 1
-    assert decayed_only[0].score == pytest.approx(undecayed_only[0].score * 0.3)
+    expected_factor = compute_decay_factor(365.0, 0, decay, kind=stale.kind)
+    assert decayed_only[0].score == pytest.approx(
+        undecayed_only[0].score * expected_factor
+    )
+    assert decayed_only[0].score >= undecayed_only[0].score * 0.3
 
 
 def test_rank_space_rrf_strategy_boosts_tilt_arms_without_collapse() -> None:
     scope = _scope()
-    # `hdv-only` matches purely via HDV morphology ("apples" vs "apple") with no FTS hit;
+    # `hdv-only` matches purely via HDV morphology ("applet" vs "apple") with no FTS hit;
     # `lex-hit` matches lexically/FTS on "apple" inside a longer technical sentence.
     records = [
-        _record("hdv-only", "apples"),
+        _record("hdv-only", "applet"),
         _record(
             "lex-hit",
             "apple deployment checklist timeout retries pagination region",
@@ -472,7 +477,7 @@ def test_m16_unclamped_utility_sort_prevents_clamp_saturation_tie_collapse() -> 
 
 
 def test_kind_aware_decay_half_lives_and_preference_exemption() -> None:
-    assert DEFAULT_KIND_HALF_LIVES_DAYS["observation"] == 14.0
+    assert DEFAULT_KIND_HALF_LIVES_DAYS["observation"] == 30.0
     assert DEFAULT_KIND_HALF_LIVES_DAYS["episode"] == 21.0
     assert DEFAULT_KIND_HALF_LIVES_DAYS["summary"] == 45.0
     assert DEFAULT_KIND_HALF_LIVES_DAYS["fact"] == 90.0
@@ -482,7 +487,9 @@ def test_kind_aware_decay_half_lives_and_preference_exemption() -> None:
 
     # At the default, age costs a record at most a tenth of its score.
     default = DecayConfig.kind_aware()
-    assert compute_decay_factor(3650.0, 0, default, kind=MemoryKind.OBSERVATION) == 0.9
+    assert compute_decay_factor(
+        3650.0, 0, default, kind=MemoryKind.OBSERVATION
+    ) == pytest.approx(0.9)
 
     cfg = DecayConfig.kind_aware(min_factor=0.3)
     obs_factor = compute_decay_factor(30.0, 0, cfg, kind=MemoryKind.OBSERVATION)

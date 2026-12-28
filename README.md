@@ -159,7 +159,7 @@ Or from the shell: `mnemocore-v3 --db ~/.mnemocore/memory.db remember "Use WAL m
 
 `mnemocore-v3 recall-hook` reads a client's `UserPromptSubmit` JSON event on `stdin` and prints framed, read-only matching memories before the model starts — off by default until you wire it into your client settings. It requires **MnemoCore `8.0.0+`** (older versions exit with code `2`, which causes clients to reject prompts).
 
-- **Cost & trust caveats:** This experimental, opt-in hook injects stored text into context without an explicit tool call (up to ~1,500–2,500 tokens per prompt depending on `--max-chars`; CLI default is `8000`, Codex example sets `6000` for its ~2,500-token preview cap). Do not enable it on scopes writable by untrusted sources.
+- **Cost & trust caveats:** This experimental, opt-in hook injects stored text into context without an explicit tool call (up to ~800 tokens per prompt with the CLI default `--max-chars 2500`, ~1,500–2,000 with the `6000` of the Codex example). Do not enable it on scopes writable by untrusted sources.
 - **Paths & Windows:** Use the same `--db` path as your MCP server (the example uses `~/.mnemocore/memory.db`; `${CLAUDE_PROJECT_DIR}` only expands inside Claude Code's JSON config, not in shell commands). Direct hook execution on Windows requires the `pip`-installed `mnemocore-v3.exe` (not a `.cmd`/`.bat` wrapper); `uvx --from mnemocore mnemocore-v3 recall-hook ...` also works but adds cold-start latency inside the hook `timeout`.
 
 See [docs/CLI.md#recall-hook](docs/CLI.md#recall-hook), [integrations/claude_code/README.md](integrations/claude_code/README.md#automatic-recall), and [integrations/codex/README.md](integrations/codex/README.md#automatic-recall).
@@ -239,8 +239,8 @@ Deterministic retrieval benchmark (synthetic, quality only):
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `lexical` | 93.8% | 100.0% | 0.969 | 100.0% | 100.0% |
 | `hdv` | 93.8% | 96.9% | 0.969 | 100.0% | 75.0% |
-| `hybrid` | 87.5% | 100.0% | 0.938 | 100.0% | 75.0% |
-| `hybrid_fts5` | 87.5% | 93.8% | 0.906 | 100.0% | 100.0% |
+| `hybrid` | 93.8% | 100.0% | 0.969 | 100.0% | 75.0% |
+| `hybrid_fts5` | 93.8% | 93.8% | 0.938 | 100.0% | 100.0% |
 
 Reproduce with `PYTHONPATH=src python benchmarks/retrieval_eval.py`. Scores near 100% on a corpus this small and this clean say little about messy real data.
 

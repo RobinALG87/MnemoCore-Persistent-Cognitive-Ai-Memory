@@ -20,12 +20,18 @@ from typing import Any, BinaryIO, TextIO
 
 from mnemocore._surface import (
     DEFAULT_MAX_LINEAGE_DEPTH,
+    DEFAULT_SESSION_BRIEF_MAX_CHARS,
     MAX_LINEAGE_DEPTH,
     MAX_OBSERVATION_IDS,
+    MAX_SESSION_BRIEF_MAX_CHARS,
+    MIN_SESSION_BRIEF_MAX_CHARS,
     TIME_WINDOW_DROPPED,
     build_context_config,
+    collect_active_downstream_sync,
+    collect_revision_chain_sync,
     collect_stats_sync,
     compile_context,
+    downstream_notice_fields,
     export_jsonl_records_sync,
     fetch_source_revisions_sync,
     list_all_sync,
@@ -50,6 +56,7 @@ from mnemocore.agent_memory import (
     MemoryNotFoundError,
     MemoryScope,
     MemoryStatus,
+    SourceTrust,
     SyncAgentMemory,
 )
 from mnemocore.agent_memory.context import (
@@ -60,8 +67,12 @@ from mnemocore.agent_memory.context import (
 from mnemocore.agent_memory.erasure import _component as _erasure_component
 from mnemocore.agent_memory.models import SourceRevision
 from mnemocore.agent_memory.portable import restrict_bundle_file_permissions
+from mnemocore.agent_memory.recall_keywords import (
+    RECALL_KEYWORDS_KEY,
+    normalize_recall_keywords,
+)
 from mnemocore.agent_memory.untrusted import strip_invisible
-from mnemocore.cli import recall_hook
+from mnemocore.cli import doctor, recall_hook, session_brief
 from mnemocore.hybrid import (
     DecayConfig,
     DreamError,
@@ -213,7 +224,10 @@ def _add_common_options(
     parser.add_argument(
         "--workspace",
         default=default_val,
-        help="Optional project/workspace scope ID.",
+        help=(
+            "Optional project/workspace scope ID "
+            "(or 'auto' to derive a stable ID from git common dir)."
+        ),
     )
     parser.add_argument(
         "--json",
@@ -273,6 +287,23 @@ def build_parser() -> argparse.ArgumentParser:
         "--idempotency-key",
         default=None,
         help="Optional idempotency key for deduplicating writes.",
+    )
+    p_remember.add_argument(
+        "--source",
+        action="append",
+        dest="sources",
+        default=None,
+        help=(
+            "Optional active source memory ID this memory derives from "
+            "(repeatable; routes through remember_derived)."
+        ),
+    )
+    p_remember.add_argument(
+        "--keyword",
+        action="append",
+        dest="keywords",
+        default=None,
+        help="Optional recall keyword or phrase (repeatable).",
     )
 
     for name, what in (("--valid-from", "starts"), ("--valid-to", "stops")):
@@ -414,10 +445,98 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     p_history = subparsers.add_parser(
-        "history", help="Show audit/event history for a memory ID."
+        "history", help="Show audit/event history and revision chain for a memory ID."
     )
     _add_common_options(p_history, suppress_defaults=True)
     p_history.add_argument("memory_id", help="Memory record ID.")
+    p_history.add_argument(
+        "--no-chain",
+        action="store_true",
+        help="Omit walked supersession revision chain content.",
+    )
+
+    p_list = subparsers.add_parser("list", help="List memories in the bound scope.")
+    _add_common_options(p_list, suppress_defaults=True)
+    p_list.add_argument(
+        "--status",
+        default=MemoryStatus.ACTIVE.value,
+        choices=[s.value for s in MemoryStatus],
+        help="Filter by memory status (default: active).",
+    )
+    p_list.add_argument(
+        "--kind",
+        default=None,
+        choices=[k.value for k in MemoryKind],
+        help="Optional memory kind filter.",
+    )
+    p_list.add_argument(
+        "--limit",
+        type=int,
+        default=50,
+        help=f"Maximum records to return (1..{_MAX_LIMIT}, default: 50).",
+    )
+    p_list.add_argument(
+        "--offset",
+        type=int,
+        default=0,
+        help="Pagination offset (default: 0).",
+    )
+    p_list.add_argument(
+        "--max-depth",
+        type=int,
+        default=DEFAULT_MAX_LINEAGE_DEPTH,
+        help=(
+            f"Maximum derivation lineage depth for revision verdicts "
+            f"(1..{MAX_LINEAGE_DEPTH}, default: {DEFAULT_MAX_LINEAGE_DEPTH})."
+        ),
+    )
+
+    p_brief = subparsers.add_parser(
+        "session-brief",
+        help=(
+            "Print a compact, byte-stable SessionStart brief of pinned blocks "
+            "and standing rules (strictly read-only)."
+        ),
+    )
+    _add_common_options(p_brief, suppress_defaults=True)
+    p_brief.add_argument(
+        "--max-chars",
+        type=int,
+        default=DEFAULT_SESSION_BRIEF_MAX_CHARS,
+        help=(
+            "Maximum characters of the brief "
+            f"({MIN_SESSION_BRIEF_MAX_CHARS}..{MAX_SESSION_BRIEF_MAX_CHARS}, "
+            f"default: {DEFAULT_SESSION_BRIEF_MAX_CHARS})."
+        ),
+    )
+    p_brief.add_argument(
+        "--include-all",
+        action="store_true",
+        help=(
+            "Include all active records that fit within --max-chars "
+            "(default: pinned blocks and standing rules only for prompt-cache stability)."
+        ),
+    )
+    p_brief.add_argument(
+        "--max-depth",
+        type=int,
+        default=DEFAULT_MAX_LINEAGE_DEPTH,
+        help=(
+            f"Maximum derivation lineage depth for revision verdicts "
+            f"(1..{MAX_LINEAGE_DEPTH}, default: {DEFAULT_MAX_LINEAGE_DEPTH})."
+        ),
+    )
+
+    p_doctor = subparsers.add_parser(
+        "doctor",
+        help=("Run strictly read-only environment, scope, and integrity diagnostics."),
+    )
+    _add_common_options(p_doctor, suppress_defaults=True)
+    p_doctor.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit 1 when any warning (including empty scope) is reported.",
+    )
 
     p_stats = subparsers.add_parser(
         "stats", help="Show memory counts by status and kind for the bound scope."
@@ -813,6 +932,7 @@ _EXISTING_DB_REQUIRED_COMMANDS = frozenset(
         "forget",
         "get",
         "history",
+        "list",
         "manifest",
         "observe-inputs",
         "quarantine",
@@ -825,15 +945,18 @@ _EXISTING_DB_REQUIRED_COMMANDS = frozenset(
     }
 )
 _HOOK_COMMAND = "recall-hook"
+_BRIEF_COMMAND = "session-brief"
 # These answer from an empty store on first use, and say so on stderr.
 _EMPTY_DB_NOTICE_COMMANDS = frozenset({"compile-context", "dream", "recall", "stats"})
 
 
 def _names_the_hook(words: Sequence[str]) -> bool:
-    """Whether *words* were meant to run the hook, misspelled or in one piece."""
+    """Whether *words* were meant to run a hook command, misspelled or in one piece."""
     tokens = {token.lower() for word in words for token in word.split()}
-    return any("hook" in token for token in tokens) or bool(
-        difflib.get_close_matches(_HOOK_COMMAND, tokens, cutoff=0.8)
+    return (
+        any("hook" in token or "brief" in token for token in tokens)
+        or bool(difflib.get_close_matches(_HOOK_COMMAND, tokens, cutoff=0.8))
+        or bool(difflib.get_close_matches(_BRIEF_COMMAND, tokens, cutoff=0.8))
     )
 
 
@@ -888,6 +1011,8 @@ def _resolve_common(args: argparse.Namespace) -> tuple[str, MemoryScope, bool]:
     user = args.user if args.user is not None else "default"
     agent = args.agent if args.agent is not None else "default"
     workspace = args.workspace
+    if workspace == "auto":
+        workspace = doctor.resolve_auto_workspace()
     as_json = bool(args.json) if args.json is not None else False
     scope = MemoryScope(
         tenant_id=tenant,
@@ -1061,16 +1186,45 @@ def main(
 
         if args.command == "remember":
             metadata = _parse_metadata_option(args.metadata)
+            if args.keywords:
+                normalized_kw = list(normalize_recall_keywords(args.keywords))
+                if normalized_kw:
+                    metadata = dict(metadata) if metadata is not None else {}
+                    if RECALL_KEYWORDS_KEY in metadata:
+                        raise ValueError(
+                            f"pass either --keyword or metadata[{RECALL_KEYWORDS_KEY!r}], not both"
+                        )
+                    metadata[RECALL_KEYWORDS_KEY] = normalized_kw
+            source_ids: list[str] | None = None
+            if args.sources:
+                source_ids = validate_observation_ids(args.sources, "--source")
+                if not source_ids:
+                    raise ValueError("--source must name at least one memory ID")
+                if args.valid_from is not None or args.valid_to is not None:
+                    raise ValueError(
+                        "--valid-from and --valid-to cannot be combined with --source"
+                    )
             with SyncAgentMemory.open(db_path, scope=scope) as memory:
-                record = memory.remember(
-                    args.content,
-                    kind=MemoryKind(args.kind),
-                    metadata=metadata,
-                    confidence=args.confidence,
-                    idempotency_key=args.idempotency_key,
-                    valid_from=args.valid_from,
-                    valid_to=args.valid_to,
-                )
+                if source_ids is not None:
+                    record = memory.remember_derived(
+                        args.content,
+                        source_memory_ids=source_ids,
+                        kind=MemoryKind(args.kind),
+                        requested_trust=SourceTrust.EXTERNAL_UNTRUSTED,
+                        metadata=metadata,
+                        confidence=args.confidence,
+                        idempotency_key=args.idempotency_key,
+                    )
+                else:
+                    record = memory.remember(
+                        args.content,
+                        kind=MemoryKind(args.kind),
+                        metadata=metadata,
+                        confidence=args.confidence,
+                        idempotency_key=args.idempotency_key,
+                        valid_from=args.valid_from,
+                        valid_to=args.valid_to,
+                    )
             payload = serialize_record(record)
             _emit(
                 out,
@@ -1099,14 +1253,26 @@ def main(
                         idempotency_key=args.idempotency_key,
                     ),
                 )
+                downstream = collect_active_downstream_sync(
+                    memory, args.memory_id, replaced_by=record.id
+                )
+            notice = downstream_notice_fields(downstream)
+            lines = [
+                f"Superseded {args.memory_id} -> {record.id}: "
+                + _marked_content(record.content)
+            ]
+            if notice:
+                lines.append(
+                    f"Warning: {notice['affected_downstream_total']} active derived "
+                    f"memory record(s) depend on {args.memory_id} or an earlier value: "
+                    + ", ".join(notice["affected_downstream_ids"])
+                    + " (inspect or run 'mnemocore-v3 revalidate <id>')."
+                )
             _emit(
                 out,
-                {**serialize_record(record), "superseded_id": args.memory_id},
+                {**serialize_record(record), "superseded_id": args.memory_id, **notice},
                 as_json=as_json,
-                text_lines=[
-                    f"Superseded {args.memory_id} -> {record.id}: "
-                    + _marked_content(record.content)
-                ],
+                text_lines=lines,
             )
             return 0
 
@@ -1130,14 +1296,24 @@ def main(
         if args.command == "forget":
             with SyncAgentMemory.open(db_path, scope=scope) as memory:
                 record = memory.forget(args.memory_id, reason=args.reason)
+                downstream = collect_active_downstream_sync(memory, args.memory_id)
+            notice = downstream_notice_fields(downstream)
+            lines = [
+                f"Forgot {record.id} (status={record.status.value}): hidden from recall; "
+                f"text remains in SQLite. Run 'mnemocore-v3 erase {record.id}' to physically erase it."
+            ]
+            if notice:
+                lines.append(
+                    f"Warning: {notice['affected_downstream_total']} active derived "
+                    f"memory record(s) depend on {args.memory_id} or an earlier value: "
+                    + ", ".join(notice["affected_downstream_ids"])
+                    + " (inspect or run 'mnemocore-v3 revalidate <id>')."
+                )
             _emit(
                 out,
-                serialize_record(record),
+                {**serialize_record(record), **notice},
                 as_json=as_json,
-                text_lines=[
-                    f"Forgot {record.id} (status={record.status.value}): hidden from recall; "
-                    f"text remains in SQLite. Run 'mnemocore-v3 erase {record.id}' to physically erase it."
-                ],
+                text_lines=lines,
             )
             return 0
 
@@ -1329,17 +1505,191 @@ def main(
         if args.command == "history":
             with SyncAgentMemory.open(db_path, scope=scope) as memory:
                 entries = memory.history(args.memory_id)
-            payload = {
+                chain = (
+                    []
+                    if args.no_chain
+                    else collect_revision_chain_sync(memory, args.memory_id)
+                )
+            history_payload: dict[str, Any] = {
                 "memory_id": args.memory_id,
                 "count": len(entries),
                 "history": [serialize_history_entry(entry) for entry in entries],
             }
+            if not args.no_chain:
+                history_payload["revision_chain"] = chain
             lines = [
                 f"{entry.created_at.isoformat()} {entry.action.value} -> {entry.status.value} ({entry.id})"
                 for entry in entries
             ]
-            _emit(out, payload, as_json=as_json, text_lines=lines)
+            if chain:
+                lines.append("Revision chain (newest first):")
+                for node in chain:
+                    body = (
+                        "[redacted]"
+                        if node["redacted"] or node["content"] is None
+                        else _marked_content(str(node["content"]))
+                    )
+                    marker = "*" if node["requested"] else " "
+                    lines.append(f"  {marker} {node['id']} [{node['status']}]: {body}")
+                    if "older_omitted" in node:
+                        lines.append(
+                            f"    ... {node['older_omitted']} "
+                            f"version{'s' * (node['older_omitted'] > 1)} left out"
+                        )
+            _emit(out, history_payload, as_json=as_json, text_lines=lines)
             return 0
+
+        if args.command == "list":
+            if not 1 <= args.limit <= _MAX_LIMIT:
+                raise ValueError(f"--limit must be between 1 and {_MAX_LIMIT}")
+            if args.offset < 0:
+                raise ValueError("--offset must be a non-negative integer")
+            max_depth = validate_max_lineage_depth(args.max_depth, "--max-depth")
+            status_filter = MemoryStatus(args.status)
+            kind_filter = MemoryKind(args.kind) if args.kind is not None else None
+            with SyncAgentMemory.open(db_path, scope=scope) as memory:
+                listed_records = memory.list(
+                    kind=kind_filter,
+                    status=status_filter,
+                    limit=args.limit,
+                    offset=args.offset,
+                )
+                revisions = (
+                    fetch_source_revisions_sync(
+                        memory,
+                        [rec.id for rec in listed_records],
+                        max_depth=max_depth,
+                    )
+                    if status_filter is MemoryStatus.ACTIVE and listed_records
+                    else {}
+                )
+            list_payload = {
+                "scope": serialize_scope(scope),
+                "status": status_filter.value,
+                "count": len(listed_records),
+                "results": [
+                    serialize_record(rec, source_revision=revisions.get(rec.id))
+                    for rec in listed_records
+                ],
+            }
+            lines = (
+                [
+                    f"{rec.id} [{rec.kind.value}] ({rec.status.value} "
+                    f"{rec.observed_at.date().isoformat()}): "
+                    + _marked_content(rec.content, revisions.get(rec.id))
+                    for rec in listed_records
+                ]
+                if listed_records
+                else [f"No {status_filter.value} memories found."]
+            )
+            _emit(out, list_payload, as_json=as_json, text_lines=lines)
+            return 0
+
+        if args.command == _BRIEF_COMMAND:
+            if (
+                not MIN_SESSION_BRIEF_MAX_CHARS
+                <= args.max_chars
+                <= MAX_SESSION_BRIEF_MAX_CHARS
+            ):
+                raise ValueError(
+                    f"--max-chars must be between {MIN_SESSION_BRIEF_MAX_CHARS} "
+                    f"and {MAX_SESSION_BRIEF_MAX_CHARS}"
+                )
+            max_depth = validate_max_lineage_depth(args.max_depth, "--max-depth")
+            if not Path(db_path).is_file():
+                if as_json:
+                    _emit(
+                        out,
+                        {
+                            "text": "",
+                            "mode": "all" if args.include_all else "rules_and_blocks",
+                            "complete": False,
+                            "blocks_included": 0,
+                            "records_included": 0,
+                            "chars": 0,
+                        },
+                        as_json=True,
+                        text_lines=[],
+                    )
+                else:
+                    err.write(f"Note: no database at {db_path}; nothing to brief.\n")
+                    err.flush()
+                return 0
+            try:
+                ready = session_brief.is_ready_readonly(db_path)
+            except sqlite3.OperationalError as exc:
+                err.write(f"Error: cannot read {db_path} read-only: {exc}\n")
+                err.flush()
+                return 1
+            if not ready:
+                raise ValueError(
+                    f"{db_path} is not a current MnemoCore database, and session-brief "
+                    "leaves it untouched. `mnemocore-v3 stats` upgrades an older database."
+                )
+            brief = session_brief.generate_session_brief_readonly(
+                db_path,
+                scope,
+                max_chars=args.max_chars,
+                include_all=bool(args.include_all),
+                max_depth=max_depth,
+            )
+            if as_json:
+                _emit(out, brief, as_json=True, text_lines=[])
+            else:
+                if stdout is None:
+                    _use_client_utf8(out)
+                if brief["text"]:
+                    out.write(brief["text"])
+                    out.flush()
+                else:
+                    err.write(
+                        "Note: no pinned blocks or matching memories in this scope.\n"
+                    )
+                    err.flush()
+            return 0
+
+        if args.command == "doctor":
+            doctor_report = doctor.run_doctor(db_path, scope)
+            lines = [
+                f"Healthy: {doctor_report['healthy']}",
+                f"Python: {doctor_report['python_version']} (ok={doctor_report['python_ok']}) | "
+                f"SQLite: {doctor_report['sqlite_version']} (fts5={doctor_report['fts5_available']})",
+                f"Database: {doctor_report['db_path']} (exists={doctor_report['db_exists']}, "
+                f"size={doctor_report['db_size_bytes']}B, wal={doctor_report['wal_size_bytes']}B, "
+                f"schema={doctor_report['schema_version']}/{doctor_report['expected_schema_version']})",
+                f"Scope: tenant={scope.tenant_id} user={scope.user_id} "
+                f"agent={scope.agent_id} workspace={scope.project_id or '-'}",
+                f"Records in scope: {doctor_report['bound_scope_total']} | "
+                f"pinned blocks: {doctor_report['blocks_count']} | "
+                f"newest observed_at: {doctor_report['newest_observed_at'] or '-'}",
+                f"Integrity: chain_valid={doctor_report['chain_valid']} "
+                f"(entries={doctor_report['chain_entries']}) | "
+                f"commitments_valid={doctor_report['commitments_valid']} "
+                f"(checked={doctor_report['commitments_checked']}, "
+                f"mismatched={doctor_report['commitments_mismatched']})",
+            ]
+            if doctor_report["db_error"]:
+                lines.append(f"Database error: {doctor_report['db_error']}")
+            if doctor_report["db_damage"]:
+                lines.append(
+                    f"The database file is damaged: {doctor_report['db_damage']} "
+                    "(restore a backup or a memory_export bundle)."
+                )
+            if doctor_report["chain_error"]:
+                lines.append(f"Chain error: {doctor_report['chain_error']}")
+            if "scope_empty_other_scopes_present" in doctor_report["warnings"]:
+                lines.append(
+                    f"Warning: 0 records in this scope, but {doctor_report['other_scopes_total']} "
+                    f"record(s) exist in {doctor_report['other_scopes_count']} other scope(s) in this DB "
+                    "(check --tenant/--user/--agent/--workspace)."
+                )
+            elif doctor_report["warnings"]:
+                lines.append("Warnings: " + ", ".join(doctor_report["warnings"]))
+            _emit(out, doctor_report, as_json=as_json, text_lines=lines)
+            ok = bool(doctor_report["healthy"]) and (
+                not args.strict or not doctor_report["warnings"]
+            )
+            return 0 if ok else 1
 
         if args.command == "stats":
             with SyncAgentMemory.open(db_path, scope=scope) as memory:
@@ -1880,11 +2230,21 @@ def main(
         if args.command == "quarantine":
             with SyncAgentMemory.open(db_path, scope=scope) as memory:
                 record = memory.quarantine(args.memory_id, reason=args.reason)
+                downstream = collect_active_downstream_sync(memory, args.memory_id)
+            notice = downstream_notice_fields(downstream)
+            lines = [f"Quarantined {record.id} (status={record.status.value})"]
+            if notice:
+                lines.append(
+                    f"Warning: {notice['affected_downstream_total']} active derived "
+                    f"memory record(s) depend on {args.memory_id} or an earlier value: "
+                    + ", ".join(notice["affected_downstream_ids"])
+                    + " (inspect or run 'mnemocore-v3 revalidate <id>')."
+                )
             _emit(
                 out,
-                serialize_record(record),
+                {**serialize_record(record), **notice},
                 as_json=as_json,
-                text_lines=[f"Quarantined {record.id} (status={record.status.value})"],
+                text_lines=lines,
             )
             return 0
 

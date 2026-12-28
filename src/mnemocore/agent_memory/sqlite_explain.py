@@ -324,12 +324,17 @@ def _load_evidence_lineages(
             ],
         ).fetchall()
         for event_row in remembered_rows:
-            event = _row_to_event(path, event_row)
-            if event.scope != scope:
-                raise StorageError(
-                    f"Memory evidence provenance in {path} crosses event scope"
-                )
-            event_cache[event.id] = event
+            event_id = event_row["id"]
+            cached_event = event_cache.get(event_id)
+            if cached_event is None:
+                event = _row_to_event(path, event_row)
+                if event.scope != scope:
+                    raise StorageError(
+                        f"Memory evidence provenance in {path} crosses event scope"
+                    )
+                event_cache[event.id] = event
+            else:
+                event = cached_event
             if event.memory_id is not None:
                 remembered_by_memory_id.setdefault(event.memory_id, []).append(event)
 

@@ -778,7 +778,7 @@ class TestRetrievalAuditFixes:
     def test_m7_rrf_strategy_boosts_meaningful_arm_separation(self) -> None:
         scope = _scope("alice")
         records = [
-            _rec("hdv-only", "apples", scope=scope),
+            _rec("hdv-only", "applet", scope=scope),
             _rec("lex-hit", "apple orchard harvest report summary", scope=scope),
         ]
         req = RetrievalRequest(scope=scope, query="apple", limit=5)

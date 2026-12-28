@@ -513,6 +513,31 @@ class AgentMemory:
             include_quarantined=include_quarantined,
         )
 
+    async def resolve_id_prefix(self, memory_id: str) -> str:
+        """Resolve a unique 8..31-char hex prefix in this exact scope (fail closed)."""
+        self._ensure_open()
+        resolver = getattr(self._store, "resolve_id_prefix", None)
+        if not callable(resolver):
+            return memory_id
+        resolved: str = await resolver(self._scope, memory_id)
+        return resolved
+
+    async def unique_short_ids(
+        self,
+        memory_ids: Sequence[str],
+        *,
+        min_len: int = 8,
+    ) -> dict[str, str]:
+        """Compute exact-scope collision-free short handles for 32-char hex IDs."""
+        self._ensure_open()
+        shortener = getattr(self._store, "unique_short_ids", None)
+        if not callable(shortener):
+            return {mid: mid for mid in memory_ids}
+        mapping: dict[str, str] = await shortener(
+            self._scope, memory_ids, min_len=min_len
+        )
+        return mapping
+
     async def compile_context(
         self,
         query: str,
@@ -1172,6 +1197,21 @@ class SyncAgentMemory:
             )
         )
 
+    def resolve_id_prefix(self, memory_id: str) -> str:
+        """Resolve a unique 8..31-char hex prefix in this exact scope (fail closed)."""
+        return self._run(lambda: self._client.resolve_id_prefix(memory_id))
+
+    def unique_short_ids(
+        self,
+        memory_ids: Sequence[str],
+        *,
+        min_len: int = 8,
+    ) -> dict[str, str]:
+        """Compute exact-scope collision-free short handles for 32-char hex IDs."""
+        return self._run(
+            lambda: self._client.unique_short_ids(memory_ids, min_len=min_len)
+        )
+
     def compile_context(
         self,
         query: str,
@@ -1712,6 +1752,31 @@ class MemorySession:
             include_quarantined=include_quarantined,
         )
 
+    async def resolve_id_prefix(self, memory_id: str) -> str:
+        """Resolve a unique 8..31-char hex prefix in this exact scope (fail closed)."""
+        self._ensure_open()
+        resolver = getattr(self._store, "resolve_id_prefix", None)
+        if not callable(resolver):
+            return memory_id
+        resolved: str = await resolver(self._scope, memory_id)
+        return resolved
+
+    async def unique_short_ids(
+        self,
+        memory_ids: Sequence[str],
+        *,
+        min_len: int = 8,
+    ) -> dict[str, str]:
+        """Compute exact-scope collision-free short handles for 32-char hex IDs."""
+        self._ensure_open()
+        shortener = getattr(self._store, "unique_short_ids", None)
+        if not callable(shortener):
+            return {mid: mid for mid in memory_ids}
+        mapping: dict[str, str] = await shortener(
+            self._scope, memory_ids, min_len=min_len
+        )
+        return mapping
+
     async def compile_context(
         self,
         query: str,
@@ -1928,6 +1993,21 @@ class SyncMemorySession:
                 include_forgotten=include_forgotten,
                 include_quarantined=include_quarantined,
             )
+        )
+
+    def resolve_id_prefix(self, memory_id: str) -> str:
+        """Resolve a unique 8..31-char hex prefix in this exact scope (fail closed)."""
+        return self._run(lambda: self._session.resolve_id_prefix(memory_id))
+
+    def unique_short_ids(
+        self,
+        memory_ids: Sequence[str],
+        *,
+        min_len: int = 8,
+    ) -> dict[str, str]:
+        """Compute exact-scope collision-free short handles for 32-char hex IDs."""
+        return self._run(
+            lambda: self._session.unique_short_ids(memory_ids, min_len=min_len)
         )
 
     def compile_context(
