@@ -13,6 +13,7 @@ import sys
 from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -544,6 +545,69 @@ def test_doctor_readonly_misscope_tamper_and_cli_list(tmp_path: Path) -> None:
     rc_lmiss, _, _ = _run_cli(["--db", str(missing), "list"])
     assert rc_lmiss == 1
     assert not missing.exists()
+
+
+def test_a_brief_of_many_outdated_rules_is_built_a_few_times_at_most(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "many.db"
+    scope = MemoryScope(tenant_id="local", user_id="default", agent_id="default")
+    with SyncAgentMemory.open(db_path, scope=scope) as mem:
+        source = mem.remember("Source is v1.", kind=MemoryKind.FACT)
+        for i in range(60):
+            mem.remember_derived(
+                f"Rule {i}: ".ljust(40 + 4 * i, "x"),
+                source_memory_ids=[source.id],
+                kind=MemoryKind.PROCEDURE,
+            )
+        mem.supersede(source.id, "Source is v2.", effective_at=utc_now().isoformat())
+    built: list[int] = []
+    render = session_brief_mod.render_session_brief_data
+
+    def count(*args: Any, **options: Any) -> dict[str, Any]:
+        built.append(1)
+        return render(*args, **options)
+
+    monkeypatch.setattr(session_brief_mod, "render_session_brief_data", count)
+    brief = session_brief_mod.generate_session_brief_readonly(
+        db_path, scope, max_chars=500
+    )
+    assert brief["included_record_ids"]
+    assert brief["source_revised_ids"] == brief["included_record_ids"]
+    assert len(built) <= 5
+
+
+def test_a_rule_that_takes_the_place_of_a_marked_one_is_checked_too(
+    tmp_path: Path,
+) -> None:
+    """A warning takes room, which can let another rule into a full brief."""
+    db_path = tmp_path / "replaced.db"
+    scope = MemoryScope(tenant_id="local", user_id="default", agent_id="default")
+    with SyncAgentMemory.open(db_path, scope=scope) as mem:
+        rules = []
+        for name, length in (("Older", 150), ("Newer", 175)):
+            source = mem.remember(f"{name} source is v1.", kind=MemoryKind.FACT)
+            rule = mem.remember_derived(
+                f"{name} rule: ".ljust(length, "x"),
+                source_memory_ids=[source.id],
+                kind=MemoryKind.PROCEDURE,
+            )
+            mem.supersede(
+                source.id,
+                f"{name} source is v2.",
+                effective_at=utc_now().isoformat(),
+            )
+            rules.append(rule.id)
+        direct = mem._run(
+            lambda: _surface.build_session_brief(mem._client, scope, max_chars=500)
+        )
+    read_only = session_brief_mod.generate_session_brief_readonly(
+        db_path, scope, max_chars=500
+    )
+    for brief in (direct, read_only):
+        assert brief["included_record_ids"] == [rules[0]]
+        assert brief["source_revised_ids"] == [rules[0]]
+        assert "[SOURCE REVISED SINCE DERIVATION]" in brief["text"]
 
 
 def test_doctor_and_session_brief_accept_v3_db_without_a_performance_index(

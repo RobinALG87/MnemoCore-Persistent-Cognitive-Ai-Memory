@@ -9,6 +9,7 @@ import io
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 from uuid import UUID
@@ -18,6 +19,7 @@ import pytest
 from mnemocore.agent_memory import (
     MemoryKind,
     MemoryScope,
+    MemoryStatus,
     MemoryWrite,
     SyncAgentMemory,
     sqlite_writes,
@@ -180,6 +182,47 @@ def test_prefix_resolution_exact_scope_fail_closed_and_auto_widening(
     got_f = _mcp_wire(col_db, "memory_get", {"memory_id": "ffffffff"})
     assert got_f["isError"] is False
     assert got_f["structuredContent"]["id"] == id_f
+
+
+@pytest.mark.parametrize(
+    ("prefix", "other_id"),
+    [
+        ("ffffffff", "z-record"),
+        ("ffffffff", "g" * 32),
+        ("abcdef0f", "abcdef0z-imported"),
+        ("12345679", "1234567A-imported"),
+        ("1234567f", "1234567z"),
+    ],
+)
+def test_a_short_id_never_reaches_a_memory_that_does_not_start_with_it(
+    tmp_path: Path, prefix: str, other_id: str
+) -> None:
+    """Imported memories keep their ids, which need not be hexadecimal."""
+    db = tmp_path / "custom_ids.db"
+    ids = iter([other_id, "0" * 32])
+    with patch.object(
+        sqlite_writes, "uuid4", side_effect=lambda: SimpleNamespace(hex=next(ids))
+    ):
+        with SyncAgentMemory.open(db, scope=SCOPE) as mem:
+            assert mem.remember("Keep the harbour key in the safe.").id == other_id
+
+    with SyncAgentMemory.open(db, scope=SCOPE) as mem:
+        assert mem.resolve_id_prefix(prefix) == prefix
+    reply = _mcp_wire(db, "memory_forget", {"memory_id": prefix}, allow_write=True)
+    assert reply["isError"] is True
+    with SyncAgentMemory.open(db, scope=SCOPE) as mem:
+        assert mem.get(other_id).status is MemoryStatus.ACTIVE
+
+    # Such a neighbor does not make a real short id ambiguous or longer either.
+    real = prefix + "0" * (32 - len(prefix))
+    ids = iter([real, "1" * 32])
+    with patch.object(
+        sqlite_writes, "uuid4", side_effect=lambda: SimpleNamespace(hex=next(ids))
+    ):
+        with SyncAgentMemory.open(db, scope=SCOPE) as mem:
+            mem.remember("The boat leaves at nine.")
+            assert mem.resolve_id_prefix(prefix) == real
+            assert mem.unique_short_ids([real]) == {real: prefix}
 
 
 def test_core_schema_tightening_and_tool_documentation(tmp_path: Path) -> None:

@@ -19,6 +19,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from collections.abc import Set as AbstractSet
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -79,6 +80,7 @@ DEFAULT_REVISION_CHAIN_CONTENT_CHARS = 2_000
 DEFAULT_SESSION_BRIEF_MAX_CHARS = 8_000
 MIN_SESSION_BRIEF_MAX_CHARS = 500
 MAX_SESSION_BRIEF_MAX_CHARS = 10_000
+_MAX_BRIEF_PASSES = 4
 SESSION_BRIEF_RULE_KINDS = frozenset(
     {MemoryKind.PREFERENCE, MemoryKind.DECISION, MemoryKind.PROCEDURE}
 )
@@ -1147,6 +1149,24 @@ def render_session_brief_data(
     }
 
 
+def brief_ids_to_check(
+    brief: Mapping[str, Any],
+    records: Sequence[MemoryRecord],
+    checked: AbstractSet[str],
+    passes: int,
+) -> list[str]:
+    """Return the ids whose sources must be checked before *brief* can be used.
+
+    A warning takes room, which can let another record into a full brief, so the
+    brief is built again until every record in it has been checked. After a few
+    *passes* all remaining records are checked at once, which ends it.
+    """
+    missing = [i for i in brief["included_record_ids"] if i not in checked]
+    if missing and passes >= _MAX_BRIEF_PASSES:
+        return [record.id for record in records if record.id not in checked]
+    return missing
+
+
 async def build_session_brief(
     memory: AgentMemory,
     scope: MemoryScope,
@@ -1160,28 +1180,27 @@ async def build_session_brief(
     blocks = await memory.list_blocks()
     active_records = await list_all(memory, status=MemoryStatus.ACTIVE)
     active_records = await _records_that_hold(memory, scope, active_records)
-    # First pass without verdicts to select only the few shown IDs.
-    preview = render_session_brief_data(
-        blocks,
-        active_records,
-        max_chars=max_chars,
-        include_all=include_all,
-        total_active_count=len(active_records),
-    )
-    shown_ids: list[str] = preview["included_record_ids"]
-    revisions: Mapping[str, SourceRevision] = (
-        await fetch_source_revisions(memory, shown_ids, max_depth=depth)
-        if shown_ids and source_revisions_available(memory)
-        else {}
-    )
-    return render_session_brief_data(
-        blocks,
-        active_records,
-        revisions=revisions,
-        max_chars=max_chars,
-        include_all=include_all,
-        total_active_count=len(active_records),
-    )
+    can_check = source_revisions_available(memory)
+    passes = 0
+    checked: set[str] = set()
+    revisions: dict[str, SourceRevision] = {}
+    while True:
+        brief = render_session_brief_data(
+            blocks,
+            active_records,
+            revisions=revisions,
+            max_chars=max_chars,
+            include_all=include_all,
+            total_active_count=len(active_records),
+        )
+        passes += 1
+        unchecked = brief_ids_to_check(brief, active_records, checked, passes)
+        if not unchecked or not can_check:
+            return brief
+        revisions.update(
+            await fetch_source_revisions(memory, unchecked, max_depth=depth)
+        )
+        checked.update(unchecked)
 
 
 # ---------------------------------------------------------------------------

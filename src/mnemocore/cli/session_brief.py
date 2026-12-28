@@ -25,6 +25,7 @@ from urllib.parse import quote
 from mnemocore._surface import (
     DEFAULT_MAX_LINEAGE_DEPTH,
     DEFAULT_SESSION_BRIEF_MAX_CHARS,
+    brief_ids_to_check,
     render_session_brief_data,
     split_corrections,
     validate_max_lineage_depth,
@@ -34,6 +35,7 @@ from mnemocore.agent_memory.models import (
     MemoryRecord,
     MemoryScope,
     MemoryStatus,
+    SourceRevision,
     utc_now,
 )
 from mnemocore.agent_memory.schema import SCHEMA_VERSION, _is_up_to_date
@@ -193,24 +195,23 @@ def generate_session_brief_readonly(
         conn.row_factory = sqlite3.Row
         blocks = _read_blocks_readonly(conn, scope.scope_key)
         records = _read_live_records_readonly(conn, resolved, scope)
-        preview = render_session_brief_data(
-            blocks,
-            records,
-            max_chars=max_chars,
-            include_all=include_all,
-            total_active_count=len(records),
-        )
-        shown_ids: list[str] = preview["included_record_ids"]
-        revisions = (
-            _compute_source_revisions(conn, scope.scope_key, shown_ids, depth)
-            if shown_ids
-            else {}
-        )
-        return render_session_brief_data(
-            blocks,
-            records,
-            revisions=revisions,
-            max_chars=max_chars,
-            include_all=include_all,
-            total_active_count=len(records),
-        )
+        passes = 0
+        checked: set[str] = set()
+        revisions: dict[str, SourceRevision] = {}
+        while True:
+            brief = render_session_brief_data(
+                blocks,
+                records,
+                revisions=revisions,
+                max_chars=max_chars,
+                include_all=include_all,
+                total_active_count=len(records),
+            )
+            passes += 1
+            unchecked = brief_ids_to_check(brief, records, checked, passes)
+            if not unchecked:
+                return brief
+            revisions.update(
+                _compute_source_revisions(conn, scope.scope_key, unchecked, depth)
+            )
+            checked.update(unchecked)

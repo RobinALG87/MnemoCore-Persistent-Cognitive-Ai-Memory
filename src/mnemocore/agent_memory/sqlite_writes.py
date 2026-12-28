@@ -1892,27 +1892,20 @@ def _active_quarantine_histories(
 _HEX_PREFIX_RE = re.compile(r"\A[0-9a-f]{8,32}\Z")
 
 
-def _hex_prefix_upper_bound(prefix: str) -> Optional[str]:
-    """Exclusive lexicographic upper bound for a lowercase hex prefix, or None if all 'f'."""
-    upper_int = int(prefix, 16) + 1
-    upper_hex = f"{upper_int:0{len(prefix)}x}"
-    return None if len(upper_hex) > len(prefix) else upper_hex
-
-
 def _query_hex_prefix_matches(
     connection: sqlite3.Connection, scope_key: str, prefix: str
 ) -> list[str]:
-    upper = _hex_prefix_upper_bound(prefix)
-    if upper is None:
-        rows = connection.execute(
-            "SELECT id FROM memories WHERE scope_key = ? AND id >= ? LIMIT 2",
-            (scope_key, prefix),
-        ).fetchall()
-    else:
-        rows = connection.execute(
-            "SELECT id FROM memories WHERE scope_key = ? AND id >= ? AND id < ? LIMIT 2",
-            (scope_key, prefix, upper),
-        ).fetchall()
+    """Return up to two ids in the scope that start with *prefix*.
+
+    Ids are compared as text, and imported ones need not be hexadecimal. So the
+    range ends at the next character, not at the next hexadecimal number: "z-1"
+    comes after "ffffffff", and "1234567A" between "12345679" and "1234567a".
+    """
+    upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
+    rows = connection.execute(
+        "SELECT id FROM memories WHERE scope_key = ? AND id >= ? AND id < ? LIMIT 2",
+        (scope_key, prefix, upper),
+    ).fetchall()
     return [str(row[0]) for row in rows]
 
 
