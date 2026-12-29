@@ -225,6 +225,31 @@ def test_a_short_id_never_reaches_a_memory_that_does_not_start_with_it(
             assert mem.unique_short_ids([real]) == {real: prefix}
 
 
+def test_an_exact_short_id_is_found_among_longer_ids_that_start_with_it(
+    tmp_path: Path,
+) -> None:
+    """An imported id can itself be 8 to 31 hexadecimal characters."""
+    exact = "deadbeef"
+    stored = [exact + "0" * 23 + "1", exact + "0" * 23 + "2", exact]
+    db = tmp_path / "exact_short_id.db"
+    # One id for the memory and one for its event, the longer memories first.
+    ids = iter([value for i, mid in enumerate(stored) for value in (mid, f"{i:032x}")])
+    with patch.object(
+        sqlite_writes, "uuid4", side_effect=lambda: SimpleNamespace(hex=next(ids))
+    ):
+        with SyncAgentMemory.open(db, scope=SCOPE) as mem:
+            texts = ("The kiln is hot.", "The pump is off.", "The van is blue.")
+            assert [mem.remember(text).id for text in texts] == stored
+
+    with SyncAgentMemory.open(db, scope=SCOPE) as mem:
+        assert mem.resolve_id_prefix(exact) == exact
+        with pytest.raises(ValueError, match="Ambiguous"):
+            mem.resolve_id_prefix(exact + "0")
+    got = _mcp_wire(db, "memory_get", {"memory_id": exact})
+    assert got["isError"] is False
+    assert got["structuredContent"]["id"] == exact
+
+
 def test_core_schema_tightening_and_tool_documentation(tmp_path: Path) -> None:
     db = tmp_path / "schema.db"
     with SyncAgentMemory.open(db, scope=SCOPE):

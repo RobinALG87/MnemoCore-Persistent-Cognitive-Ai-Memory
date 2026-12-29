@@ -1900,10 +1900,12 @@ def _query_hex_prefix_matches(
     Ids are compared as text, and imported ones need not be hexadecimal. So the
     range ends at the next character, not at the next hexadecimal number: "z-1"
     comes after "ffffffff", and "1234567A" between "12345679" and "1234567a".
+    An id equal to *prefix* sorts first, so the limit never leaves it out.
     """
     upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
     rows = connection.execute(
-        "SELECT id FROM memories WHERE scope_key = ? AND id >= ? AND id < ? LIMIT 2",
+        "SELECT id FROM memories WHERE scope_key = ? AND id >= ? AND id < ? "
+        "ORDER BY id ASC LIMIT 2",
         (scope_key, prefix, upper),
     ).fetchall()
     return [str(row[0]) for row in rows]
