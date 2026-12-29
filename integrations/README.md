@@ -2,7 +2,7 @@
 
 Connect MnemoCore's persistent bitemporal memory to your AI coding tools.
 
-MnemoCore v8.0.0 ships **zero-daemon** surfaces that run directly against a local
+MnemoCore (`v8.3.0`) ships **zero-daemon** surfaces that run directly against a local
 SQLite file — no REST server, no API key, no Docker required:
 
 | Surface | Where it lives | What it is |

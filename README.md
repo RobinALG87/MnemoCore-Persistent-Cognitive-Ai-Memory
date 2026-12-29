@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/mnemocore_hero.png" alt="MnemoCore — Local-First, Zero-Dependency Bitemporal SQLite Memory for AI Agents" width="100%" />
+</p>
+
 # MnemoCore
 
 **Local-first, zero-dependency, bitemporal SQLite memory engine for AI agents.**
@@ -27,10 +31,15 @@ MnemoCore gives an AI agent durable memory in a single SQLite file. There is no 
 - **Bitemporal history.** Updates supersede instead of overwrite, so you can ask what was true at a time and what was known at a time.
 - **Hybrid retrieval without an LLM — boosted by your running agent (v7.x).** SQLite FTS5 BM25 plus 256-bit binary word fingerprints (`BinaryHDV`, not neural embeddings), with optional agent-supplied search `queries` and write-time `keywords` fused locally via RRF (local ONNX embeddings are an optional extra).
 - **Short, dense search answers (v8.0.0).** The MCP server's `memory_search` returns compact plain-text answers by default: the first five results always show a passage within a 6,000-character budget, fail-closed `omitted_tail` counts budget-emptied tail hits, and frame-protected `render_search_text()` output preserves original characters. `response_format="full"` and `--max-total-chars 0` restore whole texts.
+- **Session briefs, health checks & value history (v8.3.0).** Built-in `session-brief`, `doctor`, `list`, `history` / MCP `memory_history`, and `--workspace auto`. `supersede`, `forget`, and `quarantine` flag derived memories affected by the change, exact short hex IDs resolve cleanly among longer IDs, and dated searches run faster with improved English plural/singular recall.
 - **Auditable.** Hash-chained audit journal, content commitments, physical `erase()`, provenance tracking with quarantine, read-time flags on derived notes whose sources were revised, and portable hash-verified bundles.
 - **Three ways in.** A Python API, the `mnemocore-v3` CLI, and a stdio MCP server (`mnemocore-mcp`, read-only tools by default). An optional FastAPI app is available. "Read-only" gates the *tool surface*: the store file is still opened for reading, so point `--db` at an existing database if you need a read-only mount.
 
-Independent end-to-end benchmark ([MemROI `v9-season1`](https://huggingface.co/spaces/memroi/memroi-leaderboard), `mnemocore==8.1.0`, [PR #34](https://github.com/sl4m3/memroi/pull/34) / `a8d658f`, `semantic-judge-v2` 2026-12-26; `17` arms, `15` memory arms, `24` probes, `110` fields, `5` repeats/arm, `λ=10`, `R=323/24`, zero LLM/embedding calls, [dataset](https://huggingface.co/datasets/memroi/memroi-benchmark/tree/v9-season1) — `v8.2.0` has not yet been live-measured on MemROI):
+<p align="center">
+  <img src="docs/assets/mnemocore_architecture.png" alt="MnemoCore Architecture — Zero-Dependency Local Memory Engine" width="100%" />
+</p>
+
+Independent end-to-end benchmark ([MemROI `v9-season1`](https://huggingface.co/spaces/memroi/memroi-leaderboard), `mnemocore==8.1.0`, [PR #34](https://github.com/sl4m3/memroi/pull/34) / `a8d658f`, `semantic-judge-v2` 2026-12-26; `17` arms, `15` memory arms, `24` probes, `110` fields, `5` repeats/arm, `λ=10`, `R=323/24`, zero LLM/embedding calls, [dataset](https://huggingface.co/datasets/memroi/memroi-benchmark/tree/v9-season1) — `v8.2.0` and `v8.3.0` have not yet been live-measured on MemROI):
 
 | Metric | MnemoCore `v8.1.0` | Rank / Context (2026-12-26, `17` arms / `15` memory arms) |
 | --- | --- | --- |
@@ -53,7 +62,7 @@ Selected live leaderboard comparison (`v9-season1`, 2026-12-26 `semantic-judge-v
 | `raw_history` *(baseline)* | 19.02 (`#8/17`) | 19.02 (`#8/17`) | 109.2 | 102.6 | 23.77 | 0.00 | 0.0 |
 | `sqlite_fts5` *(baseline)* | -6.13 (`#15/17`) | -6.13 (`#15/17`) | 76.2 | 73.0 | 1.98 | 0.00 | 4.4 |
 
-> *Honest note:* **`k=1` vs `k=10`:** at `k=1` (single session, full build cost charged), `mnemocore v8.1.0` ranks **`#1/17`** (`45.31`, narrowly ahead of `ledgermind 5.10.0` at `44.18`). At `k=10` (build cost amortized 10×), `mnemocore v8.1.0` stays at `45.31` (**`#3/17`**) because its build cost is already `$0.0000`, trailing `ledgermind 5.10.0` (`56.83`) and `claude_mem` (`47.79`). Results come from **`24` probes and `5` repeats/arm** — treat small differences cautiously. `W` is the mean number of incorrect fields per run (not a weight); `U` is unanswered fields. Compared to `v8.0.0` (`40.27`, `P=107.6`, `W=2.4`, `agent×=3.77`), the `+5.04` (`+12.5%`) gain occurred with zero `max_total_chars_clamped` events and no adapter changes, attributing the delta to shipped `v8.1.0` defaults (`min_factor=0.9`, `enable_ppr=False`). Measurement caveat reported in [PR #34](https://github.com/sl4m3/memroi/pull/34): repeat `r2` logged `tool_errors=2` (requesting a non-existent `memory_id` twice inside one probe that still completed accurately). `v8.2.0` has not yet been live-measured on MemROI.
+> *Honest note:* **`k=1` vs `k=10`:** at `k=1` (single session, full build cost charged), `mnemocore v8.1.0` ranks **`#1/17`** (`45.31`, narrowly ahead of `ledgermind 5.10.0` at `44.18`). At `k=10` (build cost amortized 10×), `mnemocore v8.1.0` stays at `45.31` (**`#3/17`**) because its build cost is already `$0.0000`, trailing `ledgermind 5.10.0` (`56.83`) and `claude_mem` (`47.79`). Results come from **`24` probes and `5` repeats/arm** — treat small differences cautiously. `W` is the mean number of incorrect fields per run (not a weight); `U` is unanswered fields. Compared to `v8.0.0` (`40.27`, `P=107.6`, `W=2.4`, `agent×=3.77`), the `+5.04` (`+12.5%`) gain occurred with zero `max_total_chars_clamped` events and no adapter changes, attributing the delta to shipped `v8.1.0` defaults (`min_factor=0.9`, `enable_ppr=False`). Measurement caveat reported in [PR #34](https://github.com/sl4m3/memroi/pull/34): repeat `r2` logged `tool_errors=2` (requesting a non-existent `memory_id` twice inside one probe that still completed accurately). `v8.2.0` and `v8.3.0` have not yet been live-measured on MemROI.
 
 Offline retrieval-only replays (`mode=hybrid_fts5`, `embedder=None` — **retrieval-only, not QA accuracy**; see [docs/PERFORMANCE.md](docs/PERFORMANCE.md)). The first two rows use the shipped `v8.3.0` MCP/CLI defaults (with records at their real age); the last two were measured on `v7.1.0` without age decay or graph/PPR steps:
 

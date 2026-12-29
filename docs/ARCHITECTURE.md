@@ -6,6 +6,10 @@ MnemoCore v8.3.0 is a **zero-dependency Python 3.10+ stdlib cognitive memory eng
 
 ## System Overview
 
+<p align="center">
+  <img src="assets/mnemocore_architecture.png" alt="MnemoCore Architecture — Zero-Dependency Local Memory Engine" width="100%" />
+</p>
+
 ```mermaid
 flowchart TD
     Client["AI Agent / Application"]
