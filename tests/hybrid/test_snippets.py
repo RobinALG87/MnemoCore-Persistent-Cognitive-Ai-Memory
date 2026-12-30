@@ -1055,3 +1055,32 @@ def test_excerpt_terms_handles_tiny_max_chars(max_chars: int) -> None:
         assert shown != text[:-1]
     assert excerpt_terms(text, [], 1) == ""
     assert excerpt_terms("a", [], 1) == "a"
+
+
+def test_share_passages_rejected_limit_passage_does_not_demote_identical_peer() -> None:
+    # Hit 0 fills its per-hit limit with its best passage; its second passage
+    # (shared verbatim with hit 1) is rejected by hit 0's per-hit limit and
+    # must NOT poison `seen` to demote hit 1 behind a lower-scoring hit 2.
+    best_a = "Alpha zebra primary specification details " + ("word " * 14) + "endA."
+    shared = (
+        "Alpha shared calibration checklist entry "
+        + ("note " * 12)
+        + "value=4200 confirmed."
+    )
+    weaker = "Alpha generic background summary paragraph " + ("info " * 14) + "endC."
+    filler = "Unrelated padding line without matches " + ("pad " * 18) + "stop."
+    texts = [
+        f"{best_a}\n{shared}\n{filler}",
+        f"{filler}\n{shared}\n{filler}",
+        f"{filler}\n{weaker}\n{filler}",
+    ]
+    out = share_passages(
+        texts,
+        ["Alpha zebra calibration"],
+        total=320,
+        limit=175,
+        scores=[1.0, 0.9, 0.4],
+        guarantee_top=1,
+    )
+    assert "value=4200" in out[1]
+    assert out[2] == ""

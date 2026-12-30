@@ -112,6 +112,7 @@ class PlannedRetrievalResponse:
     ppr_hits: tuple[AssociativeHit, ...] = ()
     time_window_dropped: bool = False
     _reference_time: datetime | None = field(default=None, repr=False, compare=False)
+    weak_match: bool = False
 
 
 DEFAULT_CANDIDATE_BUDGET = 5_000
@@ -890,8 +891,24 @@ def _execute_planned_retrieval(
         if final_abstained:
             final_results = ()
 
+    # Evaluate each wording before rank fusion. An RRF score is not a
+    # similarity, and a reformulation can be stronger than the original.
+    weak_match = bool(
+        final_results
+        and not effective_abstention.enabled
+        and not active_retriever._semantic_weight
+        and evaluate_abstention(
+            final_results,
+            replace(effective_abstention, enabled=True),
+            has_lexical_evidence=final_results[0].lexical_score > 0,
+            query=effective_query,
+            stopwords=fts_index.stopwords,
+            stem_nordic=is_nordic(fts_index.language),
+        ).abstained
+    )
     return PlannedRetrievalResponse(
         results=final_results,
+        weak_match=weak_match,
         plan=plan,
         abstained=final_abstained,
         abstention=final_abstention,
@@ -1811,6 +1828,7 @@ class HybridMemoryRuntime:
                 candidate_count=candidate_count,
                 ppr_hits=primary.ppr_hits,
                 time_window_dropped=any(r.time_window_dropped for r in responses),
+                weak_match=all(r.weak_match for r in answering),
                 _reference_time=reference_time,
             )
         self._last_retrieval_observability = RetrievalObservability(
@@ -1878,15 +1896,31 @@ class HybridMemoryRuntime:
         active_records: tuple[MemoryRecord, ...] | None = None
         not_yet: frozenset[str] = frozenset()
         last_not_yet: frozenset[str] = frozenset()
+        extras: tuple[MemoryRecord, ...] = ()
         for _attempt in range(_MAX_READ_ATTEMPTS):
             await self._refresh_cache_if_needed()
             watermark, epoch = self._cached_watermark, self._cache_epoch
             candidate_records = self._cached_active_records
+            # A correction may also have aged out of the warm index. Re-read
+            # bounded matches so we never reuse text from a prior search after
+            # a forget/erase. Discard them on the same epoch check as the pool.
+            outside: dict[str, MemoryRecord] = {}
+            if self._pool_truncated:
+                for text in dict.fromkeys(texts):
+                    for record in await self._overflow_records(
+                        text,
+                        limit=len(response.results),
+                        kind=kind_filter,
+                        pools={MemoryStatus.ACTIVE: candidate_records},
+                        temporal=False,
+                    ):
+                        outside.setdefault(record.id, record)
             _, candidate_not_yet = await self._corrections_to_come(soon)
             last_not_yet = candidate_not_yet
             if self._cached_watermark == watermark and self._cache_epoch == epoch:
                 active_records = candidate_records
                 not_yet = candidate_not_yet
+                extras = tuple(outside.values())
                 break
         if active_records is None:
             await self._refresh_cache_if_needed()
@@ -1902,14 +1936,15 @@ class HybridMemoryRuntime:
                 and not any(dates_rule_out_period(record, p, now=now) for p in periods)
             )
 
-        return find_later_related(
-            self._fts_index,
-            texts,
-            [hit.memory for hit in response.results],
-            active_records,
-            limit=limit,
-            eligible=eligible,
-        )
+        with self._fts_index.overlay(extras) if extras else nullcontext():
+            return find_later_related(
+                self._fts_index,
+                texts,
+                [hit.memory for hit in response.results],
+                active_records + extras,
+                limit=limit,
+                eligible=eligible,
+            )
 
     async def recall(
         self,

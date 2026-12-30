@@ -1,4 +1,4 @@
-# MnemoCore v8.3.0 Integrations Guide
+# MnemoCore v8.4.0 Integrations Guide
 
 MnemoCore integrates cleanly with coding agents and web services through a **zero-daemon stdio MCP server** (`mnemocore-mcp`), project-scoped **Claude Code**, **OpenAI Codex**, **Cursor**, and **Windsurf** configurations, and an optional **scoped FastAPI** HTTP layer (`mnemocore[server]`).
 
@@ -28,7 +28,7 @@ MnemoCore integrates cleanly with coding agents and web services through a **zer
 | `--tools core\|all` | `core` | Tools listed to the client. `core`: `memory_search`, `memory_get`, `memory_history`, and with `--allow-write` also `memory_remember`, `memory_supersede`, `memory_forget`, `memory_revalidate`, with `--allow-export` also `memory_export`. `all` adds the tools for operators and integrations, and the options that `core` leaves out of the list. The flag shortens the list and is no access control: an unlisted tool can still be called if the other flags permit it, and an unlisted option is still accepted. |
 | `--response-format full\|compact` | `compact` | Default `memory_search` payload. `compact` leaves out values at their default, component scores and metadata other than provenance. |
 | `--max-total-chars <int>` | `6000` | Characters of stored text in one `memory_search` response, shared by its results. Longer texts are cut to the passages that match best. `0`: no limit. |
-| `--later-related <int>` | `2` | How many newer memories (0 to 5) `memory_search` may point to in `later_related`, on top of the limit above (at most 240 characters each). |
+| `--later-related <int>` | `2` | Per-question cap (`0` to `5`) on indirect newer-update hints in `later_related` (plus up to one newer direct answer per question, capped at `8` total across multi-part queries), on top of `--max-total-chars` (at most 240 characters each). |
 | `--max-payload-bytes <int>` | `1048576` | Maximum JSON-RPC message body size. |
 
 ### Safety Invariants in MCP
@@ -76,7 +76,7 @@ This server only reads, so a new database stays empty until you fill it with the
 
 ### Automatic recall (experimental, opt-in)
 
-With the MCP server alone, the agent decides when to search. [`mnemocore-v3 recall-hook`](CLI.md#recall-hook) searches for every prompt and gives the model the matches before it starts. It works in Claude Code and Codex, changes no memory, and is **experimental and off** unless you add it to the client's configuration. It needs MnemoCore 8.0.0: with an older version, the client rejects every prompt.
+With the MCP server alone, the agent decides when to search. [`mnemocore-v3 recall-hook`](CLI.md#recall-hook) searches for every prompt (and each part of a multi-question prompt separately) and prints framed compact text lines (`[1]`, `[L1->1]`, matching compact `memory_search`) before the model starts. It works in Claude Code and Codex, changes no memory, and is **experimental and off** unless you add it to the client's configuration. It needs MnemoCore 8.0.0: with an older version, the client rejects every prompt.
 
 It costs up to about 800 tokens for each prompt (CLI `--max-chars` default: `2500`), and stored text reaches the model without the agent asking for it. The text is marked as untrusted data, but do not use the hook with a scope that untrusted sources write to. On Windows, direct execution requires `mnemocore-v3.exe` (installed by `pip`, not a `.cmd`/`.bat` wrapper); `uvx --from mnemocore mnemocore-v3 recall-hook ...` works if `mnemocore-v3` is not on `PATH` but adds cold-start overhead inside the hook `timeout`.
 

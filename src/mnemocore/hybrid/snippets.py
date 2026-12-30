@@ -758,18 +758,62 @@ def share_passages(
 
     chosen: list[list[Span]] = [[] for _ in texts]
     used = [0] * len(texts)
-    for index in sorted(range(len(spans)), key=order):
-        rank, span = ranks[index], spans[index]
-        cost = span[1] - span[0] + len(_JOINT)
-        fits = sum(used) + cost <= total and used[rank] + cost <= most + len(_JOINT)
-        if index in of_texts or (answers[index][0] > 0 and fits):
+    total_used = 0
+    ranked = sorted(range(len(spans)), key=order)
+    if guarantee_top is not None:
+        # Repeated logs can exhaust the allowance before a different value
+        # is shown. Prefer distinct passages, retaining each guaranteed hit
+        # and trying repeats last in their original rank order if room remains.
+        seen: set[str] = set()
+        repeats: list[int] = []
+        for index in ranked:
+            rank, span = ranks[index], spans[index]
+            cost = span[1] - span[0] + len(_JOINT)
+            fits = total_used + cost <= total and used[rank] + cost <= most + len(
+                _JOINT
+            )
+            if not (index in of_texts or (answers[index][0] > 0 and fits)):
+                continue
+            piece = texts[rank][span[0] : span[1]].strip()
+            if (
+                index not in of_texts
+                and len(piece) >= _MIN_PASSAGE_CHARS
+                and piece in seen
+            ):
+                repeats.append(index)
+                continue
             chosen[rank].append(span)
             used[rank] += cost
+            total_used += cost
+            seen.add(piece)
+        for index in repeats:
+            rank, span = ranks[index], spans[index]
+            cost = span[1] - span[0] + len(_JOINT)
+            if (
+                answers[index][0] > 0
+                and total_used + cost <= total
+                and used[rank] + cost <= most + len(_JOINT)
+            ):
+                chosen[rank].append(span)
+                used[rank] += cost
+                total_used += cost
+    else:
+        for index in ranked:
+            rank, span = ranks[index], spans[index]
+            cost = span[1] - span[0] + len(_JOINT)
+            fits = total_used + cost <= total and used[rank] + cost <= most + len(
+                _JOINT
+            )
+            if index in of_texts or (answers[index][0] > 0 and fits):
+                chosen[rank].append(span)
+                used[rank] += cost
+                total_used += cost
     for rank, text in enumerate(texts):
         # Leaving out a few words saves nothing: the reader has to ask for them.
         whole = len(text) + len(_JOINT)
-        fits = sum(used) - used[rank] + whole <= total and len(text) <= most
+        fits = total_used - used[rank] + whole <= total and len(text) <= most
         if chosen[rank] and fits and whole - used[rank] <= size:
+            total_used += whole - used[rank]
             chosen[rank] = [(0, len(text))]
             used[rank] = whole
     return [_join(text, parts) for text, parts in zip(texts, chosen)]

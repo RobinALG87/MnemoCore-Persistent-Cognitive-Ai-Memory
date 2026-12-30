@@ -318,8 +318,8 @@ def test_multi_query_surfaces_updates_for_both_topics_fairly(db: Path) -> None:
     )
 
     later = response["later_related"]
-    assert [item["id"] for item in later] == [ids[6], ids[4]]
-    assert [item["later_than"] for item in later] == [ids[3], ids[1]]
+    assert [item["id"] for item in later] == [ids[6], ids[5], ids[4]]
+    assert [item["later_than"] for item in later] == [ids[3], ids[3], ids[1]]
 
 
 @pytest.mark.parametrize(
@@ -402,3 +402,54 @@ def test_find_later_returns_empty_when_response_is_abstained(db: Path) -> None:
             await memory.close()
 
     assert asyncio.run(run()) == ()
+
+
+def test_mcp_search_prioritizes_real_update_over_competing_field_collision(
+    db: Path,
+) -> None:
+    """A real update crowds out a newer wrong-field change sharing the old value."""
+    _write(
+        db,
+        (
+            "Uttern starttryck är 1767. Kontrollera Uttern starttryck vid service.",
+            "Uttern starttryck är 1767 för Uttern vid normal drift.",
+            "Uttern reservgräns är 1767.",
+            "Uttern starttryck 1767 → 2831.",
+            "Uttern reservgräns 1767 → 9999.",
+        ),
+    )
+
+    response = _search(
+        db,
+        arguments={"query": "Vilket värde gäller för Uttern starttryck?", "limit": 1},
+        response_format="compact",
+    )
+
+    assert response["results"][0]["content"].startswith("Uttern starttryck är 1767")
+    later = response.get("later_related", ())
+    assert [item["content"] for item in later] == ["Uttern starttryck 1767 → 2831."]
+
+
+def test_mcp_search_keeps_short_fieldless_arrow_when_competing_field_exists(
+    db: Path,
+) -> None:
+    ids = _write(
+        db,
+        (
+            "Uttern starttryck är 1767. Kontrollera Uttern starttryck vid service.",
+            "Genomgång: Uttern starttryck är 1767 för Uttern.",
+            "Uttern reservgräns är 1767.",
+            "Uttern reservgräns 1767 → 9999.",
+            "Uttern 1767 → 2831.",
+        ),
+    )
+
+    response = _search(
+        db,
+        arguments={"query": "Vilket värde gäller för Uttern starttryck?", "limit": 2},
+        response_format="compact",
+    )
+
+    later = response.get("later_related", ())
+    assert [item["id"] for item in later] == [ids[4]]
+    assert later[0]["content"] == "Uttern 1767 → 2831."

@@ -24,7 +24,7 @@ from mnemocore.hybrid import (
     SyncHybridMemoryRuntime,
     fts_index,
 )
-from mnemocore.hybrid.later import find_later_related
+from mnemocore.hybrid.later import find_later_related, split_sentences
 
 SCOPE = MemoryScope(tenant_id="t", user_id="u", agent_id="a")
 START = datetime(2026, 5, 4, 8, 0, tzinfo=timezone.utc)
@@ -374,5 +374,548 @@ def test_the_index_counts_and_finds_words(log: Log, use_fts5: bool | None) -> No
         }
         assert index.documents_with(["kiln", "order"], ["1010"]) == {kiln.id, order.id}
         assert index.documents_with(["kiln"], []) == set()
+    finally:
+        index.close()
+
+
+@pytest.mark.parametrize("fts5", [True, False])
+@pytest.mark.parametrize(
+    ("old_text", "question", "update_text", "noise_text"),
+    [
+        (
+            "Initial melting temperature for the Prusa extruder: 205C.",
+            "What is the melting temperature of the Prusa extruder?",
+            "Can you put the Prusa extruder at 220C?",
+            "Prusa extruder layer height is now 0.15mm.",
+        ),
+        (
+            "Initial melting temperature for the Prusa extruder: 205 C.",
+            "What is the melting temperature of the Prusa extruder?",
+            "Can you put the Prusa extruder at 220C?",
+            "Cleaned the Prusa extruder after the weekend print.",
+        ),
+        (
+            "The listening port of staging Redis is 6379.",
+            "What listening port does staging Redis use?",
+            "Put staging Redis on 6380.",
+            "Staging Redis processed 1200 keys during the load test.",
+        ),
+        (
+            "The monthly price for the Pro plan is $1,250.50.",
+            "What is the monthly price for the Pro plan?",
+            "Move the Pro plan to $980.25.",
+            "Pro plan seat allowance bumped to 15 seats.",
+        ),
+        (
+            "The submission deadline for the Phoenix launch is 2026-07-15.",
+            "What is the submission deadline for the Phoenix launch?",
+            "Move the Phoenix launch to 2027-01-10.",
+            "Phoenix launch kickoff slides are in Drive.",
+        ),
+        (
+            "The start time of the frontend standup is 09:30.",
+            "What is the start time of the frontend standup?",
+            "Shift the frontend standup to 10:15.",
+            "Frontend standup duration stays at 15 min.",
+        ),
+        (
+            "The runtime release of the billing microservice is v1.4.3.",
+            "Which runtime release does the billing microservice run?",
+            "Upgrade the billing microservice to v2.6.0.",
+            "Billing microservice replica count raised to 6 pods.",
+        ),
+        (
+            "The engine edition of the analytics cluster is postgres-15.",
+            "Which engine edition does the analytics cluster use?",
+            "Move the analytics cluster to postgres-17.",
+            "Analytics cluster storage quota expanded to 4TB.",
+        ),
+        (
+            "The feed velocity of the laser cutter is 45 mm/s.",
+            "What is the feed velocity of the laser cutter?",
+            "Run the laser cutter at 60 mm/s.",
+            "Laser cutter beam power lowered to 70%.",
+        ),
+        (
+            "The traffic share of the canary rollout is 10%.",
+            "What traffic share is assigned to the canary rollout?",
+            "Take the canary rollout to 35%.",
+            "Canary rollout bake window extended to 4 hours.",
+        ),
+    ],
+    ids=[
+        "glued_unit",
+        "spaced_to_glued_unit",
+        "bare_number",
+        "comma_grouped_currency",
+        "iso_date",
+        "clock_time",
+        "semver",
+        "prefixed_id",
+        "slash_unit",
+        "percentage",
+    ],
+)
+def test_implicit_value_update_type_a_is_discovered(
+    log: Log,
+    monkeypatch: pytest.MonkeyPatch,
+    fts5: bool,
+    old_text: str,
+    question: str,
+    update_text: str,
+    noise_text: str,
+) -> None:
+    if not fts5:
+        monkeypatch.setattr(fts_index, "_FTS5_AVAILABLE", False)
+    old = log.write(old_text, f"Confirmed: {old_text}")
+    change, _ = log.write(update_text, noise_text, start=10)
+
+    found = log.later(question, shown=2)
+
+    assert _ids(found) == [change.id]
+    assert found[0].later_than == old[-1].id
+
+
+@pytest.mark.parametrize("fts5", [True, False])
+def test_implicit_value_update_type_b_omitting_subject_in_query(
+    log: Log, monkeypatch: pytest.MonkeyPatch, fts5: bool
+) -> None:
+    if not fts5:
+        monkeypatch.setattr(fts_index, "_FTS5_AVAILABLE", False)
+    log.write(
+        "Initial configuration: the Ultimaker extruder melting temperature is 205C.",
+        "Confirmed during testing that Ultimaker extruder melting temperature is 205C.",
+        "Team agreed to keep Ultimaker extruder melting temperature at 205C.",
+    )
+    change, _ = log.write(
+        "Can you put the Ultimaker extruder at 220C?",
+        "Ultimaker extruder layer height is now 0.15mm.",
+        start=20,
+    )
+
+    found = log.later("What is the melting temperature?", shown=3)
+
+    assert _ids(found) == [change.id]
+
+
+def test_implicit_update_rejects_non_update_controls_and_other_attributes(
+    log: Log,
+) -> None:
+    log.write(
+        "The retry limit of the print queue is 12.",
+        "Confirmed print queue retry limit stays at 12.",
+    )
+    log.write(
+        "Updated: print queue page cap = 450.",
+        "The print queue processed 450 jobs yesterday.",
+        "Summary: print queue retry limit is 12.",
+        "No issues reported on the print queue this week.",
+        start=10,
+    )
+
+    assert log.later("What is the retry limit of the print queue?", shown=2) == ()
+
+
+def test_transition_reversal_back_to_prior_value_is_found(log: Log) -> None:
+    log.write(
+        "Initial misting interval for the greenhouse: 28 min.",
+        '{"tool": "edit", "old": "misting_interval = 28 min", "new": "misting_interval = 40 min"}',
+    )
+    back = log.write("ok, greenhouse 40 -> 28 min", start=10)
+
+    assert _ids(
+        log.later("What is the misting interval of the greenhouse?", shown=2)
+    ) == [back[0].id]
+
+
+def test_digit_in_subject_does_not_suppress_categorical_update(log: Log) -> None:
+    log.write(
+        "Initial infill pattern for the 3d printer: gyroid.",
+        "Confirmed 3d printer infill pattern is gyroid.",
+    )
+    change = log.write("3d printer was gyroid, now honeycomb.", start=10)
+
+    assert _ids(
+        log.later("What is the infill pattern of the 3d printer?", shown=2)
+    ) == [change[0].id]
+
+
+def test_categorical_domain_carryover_ignores_numeric_other_settings(log: Log) -> None:
+    log.write(
+        "Initial impeller mode for the aquarium pump: wave.",
+        "Aquarium pump impeller mode set to tide.",
+    )
+    change, _ = log.write(
+        "wave for the aquarium pump, please.",
+        "Note on the aquarium pump: night pause 85 minutes was agreed.",
+        start=10,
+    )
+
+    assert _ids(
+        log.later("Tell me the impeller mode for the aquarium pump.", shown=2)
+    ) == [change.id]
+
+
+def test_nfd_unicode_in_anchor_and_update_matches_cleanly(tmp_path: Path) -> None:
+    with SyncAgentMemory.open(tmp_path / "memory.db", scope=SCOPE) as memory:
+        log = Log(memory, language="nordic")
+        nfd_anchor = "Va\u0308rmepumpens framledning a\u0308r 45 grader."
+        nfd_anchor_2 = "Kontrollerade va\u0308rmepumpen: framledning 45 grader."
+        log.write(nfd_anchor, nfd_anchor_2)
+        change, _ = log.write(
+            "Sa\u0308tt va\u0308rmepumpen pa\u030a 52 grader.",
+            "Va\u0308rmepumpen ko\u0308rde utan fel idag.",
+            start=10,
+        )
+
+        found = log.later("Vilken framledning har värmepumpen?", shown=2)
+
+    assert _ids(found) == [change.id]
+
+
+def test_value_slot_scanner_is_linear_on_adversarial_inputs() -> None:
+    import time
+
+    from mnemocore.hybrid.later import _extract_value_slots
+
+    adversarial = [
+        "$" + " " * 20_000 + "abc",
+        "a-" * 15_000 + "1.2.3.4.5.6",
+        "1234567890" * 5_000,
+        "v1." * 10_000 + "x",
+        "99 " + "ab/cd " * 8_000,
+    ]
+    started = time.perf_counter()
+    for text in adversarial:
+        _extract_value_slots(text, frozenset())
+    assert time.perf_counter() - started < 1.0
+
+
+@pytest.mark.parametrize("fts5", [True, False])
+@pytest.mark.parametrize(
+    ("anchor_lines", "question", "wrong_field", "fieldless_update", "explicit_update"),
+    [
+        (
+            (
+                "Uttern starttryck är 1767.",
+                "Uttern starttryck kontrollerades vid service: 1767.",
+            ),
+            "Vilket värde gäller för Uttern starttryck?",
+            "Uttern reservgräns 1767 → 2831.",
+            "Uttern 1767 → 2831.",
+            "Uttern starttryck 1767 → 2831.",
+        ),
+        (
+            (
+                "The listening port of staging Redis is 6379.",
+                "Confirmed staging Redis listening port stays at 6379.",
+            ),
+            "What listening port does staging Redis use?",
+            "Staging Redis max_connections 6379 -> 8000.",
+            "Staging Redis 6379 -> 6380.",
+            "Staging Redis listening port 6379 -> 6380.",
+        ),
+        (
+            (
+                "The monthly price for the Pro plan is $1,250.50.",
+                "Confirmed Pro plan monthly price is $1,250.50.",
+            ),
+            "What is the monthly price for the Pro plan?",
+            "Pro plan annual deposit $1,250.50 -> $2,000.00.",
+            "Pro plan $1,250.50 -> $980.25.",
+            "Pro plan monthly price $1,250.50 -> $980.25.",
+        ),
+        (
+            (
+                "Initial nozzle temperature for the Prusa extruder: 205C.",
+                "Confirmed Prusa extruder nozzle temperature is 205C.",
+            ),
+            "What is the nozzle temperature of the Prusa extruder?",
+            "Prusa extruder bed 205C -> 65C.",
+            "Can you put the Prusa extruder at 220C?",
+            "Prusa extruder nozzle temperature 205C -> 220C.",
+        ),
+        (
+            (
+                "The runtime version of the billing service is v1.4.0.",
+                "Confirmed billing service runtime version is v1.4.0.",
+            ),
+            "Which runtime version does the billing service run?",
+            "Billing service schema v1.4.0 -> v2.0.0.",
+            "Upgrade the billing service to v2.6.0.",
+            "Billing service runtime version v1.4.0 -> v2.6.0.",
+        ),
+        (
+            (
+                "The launch deadline for the Phoenix release is 2026-07-15.",
+                "Confirmed Phoenix release launch deadline is 2026-07-15.",
+            ),
+            "What is the launch deadline for the Phoenix release?",
+            "Phoenix release audit 2026-07-15 -> 2026-08-01.",
+            "Move the Phoenix release to 2027-01-10.",
+            "Phoenix release launch deadline 2026-07-15 -> 2027-01-10.",
+        ),
+        (
+            (
+                "The vent position of the kiln is closed.",
+                "Confirmed kiln vent position stays closed.",
+            ),
+            "What is the vent position of the kiln?",
+            "Kiln door closed -> open.",
+            "Kiln was closed, now open.",
+            "Kiln vent position closed -> open.",
+        ),
+    ],
+    ids=[
+        "swedish_shared_number",
+        "port_vs_max_connections",
+        "currency_price_vs_deposit",
+        "temperature_nozzle_vs_bed",
+        "semver_runtime_vs_schema",
+        "date_deadline_vs_audit",
+        "categorical_vent_vs_door",
+    ],
+)
+def test_field_collision_blocks_competing_attribute_but_keeps_fieldless_and_explicit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fts5: bool,
+    anchor_lines: tuple[str, str],
+    question: str,
+    wrong_field: str,
+    fieldless_update: str,
+    explicit_update: str,
+) -> None:
+    if not fts5:
+        monkeypatch.setattr(fts_index, "_FTS5_AVAILABLE", False)
+
+    # 1. Short fieldless update on same entity is preserved and crowds out a
+    #    newer competing-attribute change sharing the old value.
+    with SyncAgentMemory.open(tmp_path / "fieldless.db", scope=SCOPE) as memory:
+        log = Log(memory)
+        old = log.write(*anchor_lines)
+        (change,) = log.write(fieldless_update, start=10)
+        log.write(wrong_field, start=12)
+        pool = memory.list()
+        index = ScopedFTSIndex(SCOPE, use_fts5=fts5)
+        try:
+            index.rebuild(pool)
+            found = find_later_related(
+                index,
+                [question],
+                old,
+                pool,
+                limit=2,
+                eligible=lambda record: True,
+            )
+        finally:
+            index.close()
+        assert _ids(found) == [change.id]
+
+    # 2. Explicit field update is preserved and crowds out competing-attribute changes.
+    with SyncAgentMemory.open(tmp_path / "explicit.db", scope=SCOPE) as memory:
+        log = Log(memory)
+        old = log.write(*anchor_lines)
+        log.write(wrong_field, start=8)
+        (explicit_rec,) = log.write(explicit_update, start=10)
+        pool = memory.list()
+        index = ScopedFTSIndex(SCOPE, use_fts5=fts5)
+        try:
+            index.rebuild(pool)
+            found = find_later_related(
+                index,
+                [question],
+                old,
+                pool,
+                limit=2,
+                eligible=lambda record: True,
+            )
+        finally:
+            index.close()
+        assert _ids(found) == [explicit_rec.id]
+
+
+def test_explicit_field_match_is_prioritized_over_newer_fieldless_candidate(
+    log: Log,
+) -> None:
+    old = log.write(
+        "The firing temperature of the kiln is 1010 C.",
+        "Checked the kiln: a firing temperature of 1010 C is right for the kiln.",
+    )
+    (explicit_rec,) = log.write("Kiln firing temperature is now 1040 C.", start=10)
+    (fieldless_rec,) = log.write("Kiln 1010 -> 1080.", start=12)
+    pool = [*old, explicit_rec, fieldless_rec]
+    index = ScopedFTSIndex(SCOPE)
+    try:
+        index.rebuild(pool)
+        found = find_later_related(
+            index,
+            ["What is the firing temperature of the kiln?"],
+            old,
+            pool,
+            limit=1,
+            eligible=lambda record: True,
+        )
+    finally:
+        index.close()
+
+    assert _ids(found) == [explicit_rec.id]
+
+
+def test_field_collision_rejects_non_value_anchor_word_and_different_old_value(
+    log: Log,
+) -> None:
+    log.write("Uttern starttryck är 1767.")
+    log.write(
+        "Uttern reservgräns är 5767.",
+        "Uttern reservgräns 5767 → 2831.",
+        start=10,
+    )
+
+    assert log.later("Vilket värde gäller för Uttern starttryck?", shown=1) == ()
+
+
+def test_field_collision_ranks_clear_update_over_competing_typed_value(
+    log: Log,
+) -> None:
+    old = log.write(
+        "The nozzle heat of the Prusa printer is 205C.",
+        "Confirmed Prusa printer nozzle heat is 205C.",
+    )
+    (real_change,) = log.write("Prusa printer nozzle heat is 220C.", start=10)
+    log.write("Prusa printer bed 65C.", start=12)
+    pool = log.memory.list()
+    index = ScopedFTSIndex(SCOPE)
+    try:
+        index.rebuild(pool)
+        found = find_later_related(
+            index,
+            ["What is the nozzle heat of the Prusa printer?"],
+            old,
+            pool,
+            limit=2,
+            eligible=lambda record: True,
+        )
+    finally:
+        index.close()
+
+    assert _ids(found) == [real_change.id]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "Kontrollera t.ex. Uttern starttryck kl. 14? Kontrollera bl.a. Falken stopptryck kl. 14.30?",
+            [
+                "Kontrollera t.ex. Uttern starttryck kl. 14?",
+                "Kontrollera bl.a. Falken stopptryck kl. 14.30?",
+            ],
+        ),
+        (
+            "Check e.g. Staging Redis v2.4.1 in app.config? Check i.e. Production Redis, etc. for timeouts?",
+            [
+                "Check e.g. Staging Redis v2.4.1 in app.config?",
+                "Check i.e. Production Redis, etc. for timeouts?",
+            ],
+        ),
+        (
+            "Use v2.4.1. What is the port?",
+            ["Use v2.4.1.", "What is the port?"],
+        ),
+        (
+            "Check app.config. What is the port?",
+            ["Check app.config.", "What is the port?"],
+        ),
+        (
+            "Check foo.bar. What is the port?",
+            ["Check foo.bar.", "What is the port?"],
+        ),
+        (
+            "First line with t.ex. Uttern\nSecond line with kl. 14\r\nThird line",
+            [
+                "First line with t.ex. Uttern",
+                "Second line with kl. 14",
+                "Third line",
+            ],
+        ),
+        (
+            "We checked logs, etc. What is the retry limit?",
+            ["We checked logs, etc.", "What is the retry limit?"],
+        ),
+        (
+            "Dr. Smith checked Fig. 2 at nr. 5. What did he find?",
+            ["Dr. Smith checked Fig. 2 at nr. 5.", "What did he find?"],
+        ),
+        (
+            "check kiln temp. check pump limit.",
+            ["check kiln temp.", "check pump limit."],
+        ),
+    ],
+    ids=[
+        "swedish_tex_bla_kl",
+        "english_eg_ie_etc_version_dotted",
+        "version_at_sentence_end",
+        "dotted_config_at_sentence_end",
+        "short_dotted_ident_at_sentence_end",
+        "newlines_preserved",
+        "etc_at_sentence_end",
+        "titles_and_figure_numbers",
+        "all_lowercase_sentences",
+    ],
+)
+def test_split_sentences_preserves_abbreviations_and_dotted_tokens(
+    text: str, expected: list[str]
+) -> None:
+    assert split_sentences(text) == expected
+
+
+def test_abbreviations_in_multi_question_query_do_not_drop_arrow_updates(
+    log: Log,
+) -> None:
+    log.write(
+        "Genomgång 1. Uttern har starttryck 1767. Kontrollera starttryck för Uttern.",
+        "Genomgång 2. Uttern har starttryck 1767. Kontrollera starttryck för Uttern.",
+        "Genomgång 1. Falken har stopptryck 1277. Kontrollera stopptryck för Falken.",
+        "Genomgång 2. Falken har stopptryck 1277. Kontrollera stopptryck för Falken.",
+    )
+    u_upd, f_upd = log.write("Uttern 1767 → 2831.", "Falken 1277 → 2962.", start=10)
+
+    found = log.later(
+        "Kontrollera t.ex. Uttern starttryck kl. 14? Kontrollera bl.a. Falken stopptryck kl. 14?",
+        shown=4,
+    )
+
+    assert set(_ids(found)) == {u_upd.id, f_upd.id}
+
+
+def test_find_later_related_caps_pathological_multi_sentence_queries(
+    log: Log, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mnemocore.hybrid import later as later_mod
+
+    records = log.write(*OLD)
+    index = ScopedFTSIndex(SCOPE)
+    try:
+        index.rebuild(records)
+        calls = 0
+        original = later_mod._find_for_query
+
+        def counted(*args: Any, **kwargs: Any) -> Any:
+            nonlocal calls
+            calls += 1
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(later_mod, "_find_for_query", counted)
+        huge = " ".join(f"Check metric alpha{i} kiln value?" for i in range(200))
+        find_later_related(
+            index,
+            [huge],
+            records,
+            records,
+            limit=2,
+            eligible=lambda _r: True,
+        )
+        assert calls == later_mod._MAX_ACTIVE_QUERIES
     finally:
         index.close()

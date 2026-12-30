@@ -734,3 +734,20 @@ def test_a_repeated_supersede_does_not_name_what_builds_on_the_new_value(
             await srv.close()
 
     asyncio.run(run_flow())
+
+
+def test_render_compact_search_tolerates_null_groups(tmp_path: Path) -> None:
+    async def run_flow() -> None:
+        srv = await V3StdioMCPServer.open(tmp_path / "null_groups.db", scope=SCOPE)
+        try:
+            for payload in (
+                {"results": [], "later_related": None},
+                {"results": None, "later_related": None},
+            ):
+                rendered = await srv.render_compact_search(payload)
+                assert "<<<UNTRUSTED_STORED_CONTENT:SEARCH>>>" in rendered
+                assert "<<<END_UNTRUSTED_STORED_CONTENT>>>" in rendered
+        finally:
+            await srv.close()
+
+    asyncio.run(run_flow())

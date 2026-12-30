@@ -5,6 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.4.0] - 2026-12-30
+
+The schema stays at version 3, runtime dependencies remain empty (`dependencies = []`), and `8.3.0` and `8.4.0` can take turns on the same database.
+
+On LongMemEval-S (`n=500`, `--as-shipped`, `turn` granularity), retrieval is 500/500 identical to `8.3.0` (`86.8%` R@1, `96.0%` R@5, `76.8%` `turn@5`; 0 better, 0 worse). Live MemROI `v9-season1` leaderboard results remain measured on `v8.1.0` (`45.31`); `v8.2.0`–`v8.4.0` have not yet been live-measured on MemROI. Offline search replays are documented in [docs/SEARCH_EVALUATION.md](docs/SEARCH_EVALUATION.md).
+
+### Added
+
+- `mnemocore-v3 doctor --deep` inspects active FTS5 index coverage, duplicate groups, stale derived memories, and bounded potential contradictions (up to 64 recent eligible records of at most 2,048 characters each) in the same read-only snapshot, reporting counts and sample IDs without exposing stored text. Empty scopes skip scanning the full `memory_fts` table.
+- `mnemocore-v3 suggest-update` previews a possible correction in the bound scope without writing to SQLite, supporting `--previous-id` for short or ambiguous updates, escaping untrusted preview lines and tags, validating against lone UTF-16 surrogates, and running a single candidate fetch across `fact`, `preference`, and `procedure`.
+- Optional local ONNX semantic search flags (`--semantic`, `--semantic-model`, `--semantic-weight`) on `mnemocore-v3 recall` and `mnemocore-mcp` / `mnemocore-v3 mcp` (requires `mnemocore[semantic]`; off by default and operator-configured at startup only).
+- `weak_match` signal on MCP `memory_search`, CLI `recall`, and REST `/v3/memories/recall` when automatic abstention is off and lexical evidence is weak across all answering wordings (omitted for semantic searches; results remain visible).
+- `V3StdioMCPServer.render_compact_search(payload)` for in-process hosts that want the exact framed compact text emitted by stdio (tolerating `None` result/hint groups).
+- Source-revision staleness fields (`source_revised_since_derivation`, `stale_source_ids`, `unavailable_source_ids`, `eligibility_changed_since_review`) on REST `/v3/memories/recall` and `/v3/memories/{memory_id}`.
+- Offline search evaluation scripts and documentation: `docs/SEARCH_EVALUATION.md`, `benchmarks/memroi_search_replay.py`, `benchmarks/swedish_search_eval.py`, `benchmarks/zero_overlap.jsonl`, and `benchmarks/zero_overlap_replay.py`.
+
+### Changed
+
+- **`later_related` / `find_later()` precision and coverage:** rejects competing-attribute field collisions structurally without hardcoded word lists, detects implicit typed-value slot and corpus-derived categorical updates, splits sentences without breaking common abbreviations (`t.ex.`, `bl.a.`, `kl.`, `e.g.`, `i.e.`, `etc.`) or dotted identifiers (`v2.4.1`), checks overflow matches beyond `candidate_budget`, caps per-call split queries (`_MAX_ACTIVE_QUERIES = 16`), and allows up to `--later-related` indirect hints plus one newer direct answer per question (capped at `8` total across multi-part queries).
+- **`recall-hook` output and multi-question splitting:** prints framed compact plain-text lines (`[1]`, `[L1->1]`, matching compact `memory_search`) and splits multi-question prompts with the same abbreviation-aware sentence splitter, merging per-question hits fairly.
+- **Snippet passage selection (`share_passages`):** prefers distinct passages before repeating identical excerpts while keeping guaranteed top hits, recording seen passages only when actually accepted into the budget and tracking remaining budget in O(1).
+- **Deterministic tie-breaking:** orders tied lexical, full-text, semantic pre-screen, and `pack_context()` candidates by stable content before random memory IDs.
+- **Non-blocking routine WAL truncation:** routine writes attempt `PRAGMA wal_checkpoint(TRUNCATE)` with `busy_timeout=0` and retry on the next write instead of blocking on pinned readers; physical `erase()` keeps its mandatory strict checkpoints.
+- **CI and release workflows:** pre-cache `tiktoken` `cl100k_base` before running offline tests.
+
+### Fixed
+
+- **Same-tick `restore` / `recall` / `explain` race:** `snapshot_timeline_query()` reads the latest committed open lifecycle interval when `known_at` is omitted, preventing stale reads when two writes share one wall-clock tick on Windows while strictly preserving explicit `known_at` and valid-time boundaries.
+- **`session-brief` snapshot parity and speed:** native SQLite reads now run in one snapshot, exclude future and expired records even with `--include-all`, use `_legacy_compatible_timestamp_sql` for legacy 20-char UTC timestamps, fail closed on scope mismatch, and reduced median latency at 10,000 unrelated observations from 153.52 ms to 7.33 ms in local runs.
+- Deterministic clock handling in coarse-clock Windows tests (`test_recall_completeness.py`, `test_sqlite_store.py`).
+
 ## [8.3.0] - 2026-12-29
 
 The schema stays at version 3, and `8.2.0` and this version can take turns on the same database.

@@ -110,6 +110,27 @@ def _normalize_now(now: Any) -> datetime:
         raise ValidationError("now must be a timezone-aware datetime") from error
 
 
+def snapshot_timeline_query(
+    *,
+    as_of: Optional[str],
+    valid_at: Optional[str],
+    known_at: Optional[str],
+    now: datetime,
+) -> tuple[str, str]:
+    """Resolve SQLite read boundaries inside a committed snapshot.
+
+    With no knowledge cutoff, take the open lifecycle interval. Two writes can
+    share a wall-clock tick, in which case _next_event_time advances the
+    logical clock by a microsecond. Using wall time for knowledge would then
+    return the previous value just after a committed correction or forget.
+    No such adjustment is made on the valid-time axis or for explicit history.
+    """
+    valid, known = normalize_timeline_query(
+        as_of=as_of, valid_at=valid_at, known_at=known_at, now=now
+    )
+    return valid, known if known_at is not None else "9999-12-31T23:59:59.999999Z"
+
+
 def normalize_timeline_query(
     *,
     as_of: Optional[str],

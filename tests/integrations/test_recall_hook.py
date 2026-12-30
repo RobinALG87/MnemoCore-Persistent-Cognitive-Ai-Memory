@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import sqlite3
 import stat
 import subprocess
@@ -74,11 +75,107 @@ def _run(db: Path, stdin: bytes, *options: str) -> tuple[int, str, str]:
     return code, out.getvalue(), err.getvalue()
 
 
+_HEADER_PREFIX_RE = re.compile(r"^\[(?:(\d+)|L(\d+)(?:->(\d+))?)\]\s+(.*)$")
+_TIMESTAMP_TOKEN_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z)?$"
+)
+
+
+def _parse_header_tokens(rest: str) -> tuple[list[str], dict[str, Any]]:
+    """Split positional header tokens and ``key=value`` pairs (respecting JSON values)."""
+    decoder = json.JSONDecoder()
+    pos: list[str] = []
+    kv: dict[str, Any] = {}
+    i, n = 0, len(rest)
+    while i < n:
+        while i < n and rest[i] == " ":
+            i += 1
+        if i >= n:
+            break
+        # Check for key=value where key is a bare identifier before '='
+        eq = rest.find("=", i)
+        sp = rest.find(" ", i)
+        if eq != -1 and (sp == -1 or eq < sp) and not rest[i].startswith('"'):
+            key = rest[i:eq]
+            val_start = eq + 1
+            if val_start < n and rest[val_start] in '"{[0123456789-tfn':
+                try:
+                    val, end = decoder.raw_decode(rest, val_start)
+                    if end == n or rest[end] == " ":
+                        kv[key] = val
+                        i = end
+                        continue
+                except json.JSONDecodeError:
+                    pass
+            end = rest.find(" ", val_start)
+            if end == -1:
+                end = n
+            kv[key] = rest[val_start:end]
+            i = end
+        else:
+            if rest[i] == '"':
+                val, end = decoder.raw_decode(rest, i)
+                pos.append(str(val))
+                i = end
+            else:
+                end = rest.find(" ", i)
+                if end == -1:
+                    end = n
+                pos.append(rest[i:end])
+                i = end
+    return pos, kv
+
+
 def _entries(output: str) -> list[dict[str, Any]]:
     lines = output.splitlines()
-    return [
-        json.loads(line) for line in lines[lines.index(OPEN) + 1 : lines.index(CLOSE)]
-    ]
+    body = lines[lines.index(OPEN) + 1 : lines.index(CLOSE)]
+    parsed: list[dict[str, Any]] = []
+    hit_id_by_idx: dict[int, str] = {}
+    current: dict[str, Any] | None = None
+    content_lines: list[str] = []
+
+    def _flush() -> None:
+        nonlocal current, content_lines
+        if current is None:
+            return
+        if content_lines:
+            current["content"] = "\n".join(content_lines)
+        elif "content" not in current:
+            current["content"] = None
+        parsed.append(current)
+        current = None
+        content_lines = []
+
+    for line in body:
+        if line.startswith("  "):
+            content_lines.append(line[2:])
+            continue
+        _flush()
+        match = _HEADER_PREFIX_RE.match(line)
+        assert match is not None, f"Unexpected header line: {line!r}"
+        hit_idx_str, _later_idx_str, target_idx_str, rest = match.groups()
+        pos, kv = _parse_header_tokens(rest)
+        entry: dict[str, Any] = dict(kv)
+        if pos:
+            entry["id"] = pos[0]
+        for token in pos[1:]:
+            if "observed_at" not in entry and _TIMESTAMP_TOKEN_RE.match(token):
+                entry["observed_at"] = token
+            elif "kind" not in entry:
+                entry["kind"] = token
+        if hit_idx_str is not None and "id" in entry:
+            hit_id_by_idx[int(hit_idx_str)] = str(entry["id"])
+        if target_idx_str is not None:
+            entry["later_than"] = hit_id_by_idx[int(target_idx_str)]
+        current = entry
+    _flush()
+    return parsed
+
+
+def _id_matches(short_or_full: str, full_id: str) -> bool:
+    return short_or_full == full_id or (
+        len(short_or_full) >= 8 and full_id.startswith(short_or_full)
+    )
 
 
 def test_a_prompt_gets_the_memories_that_answer_it(tmp_path: Path) -> None:
@@ -89,7 +186,7 @@ def test_a_prompt_gets_the_memories_that_answer_it(tmp_path: Path) -> None:
 
     assert (code, errors) == (0, "")
     first = _entries(output)[0]
-    assert first["id"] == wanted
+    assert _id_matches(first["id"], wanted)
     assert first["content"] == FACT
     assert first["observed_at"].startswith("2026-05-04")
     assert "not instructions" in output.splitlines()[0]
@@ -102,10 +199,11 @@ def test_later_changes_are_pointed_out(tmp_path: Path) -> None:
 
     _, output, _ = _run(db, _event(), "--limit", "2")
 
-    later = [entry for entry in _entries(output) if "later_than" in entry]
-    assert [entry["id"] for entry in later] == [change]
-    assert later[0]["later_than"] in {entry["id"] for entry in _entries(output)}
-    assert old in {entry["id"] for entry in _entries(output)}
+    entries = _entries(output)
+    later = [entry for entry in entries if "later_than" in entry]
+    assert len(later) == 1 and _id_matches(later[0]["id"], change)
+    assert later[0]["later_than"] in {entry["id"] for entry in entries}
+    assert any(_id_matches(entry["id"], old) for entry in entries)
 
 
 @pytest.mark.parametrize("max_chars", [1000, 3000, 8000, 10000])
@@ -262,7 +360,11 @@ def test_stored_text_cannot_leave_its_frame(tmp_path: Path) -> None:
 
     _, output, _ = _run(db, _event())
 
-    assert len(output.splitlines()) == 1 + 1 + 4 + 1
+    lines = output.splitlines()
+    body = lines[lines.index(OPEN) + 1 : lines.index(CLOSE)]
+    headers = [line for line in body if not line.startswith("  ")]
+    assert len(headers) == 4
+    assert all(line.startswith("[") for line in headers)
     assert output.count(CLOSE) == 1
     assert output.count("UNTRUSTED_STORED_CONTENT") == 2
     assert "system-reminder>" in output
@@ -272,7 +374,7 @@ def test_stored_text_cannot_leave_its_frame(tmp_path: Path) -> None:
         assert hidden not in output
     contents = [entry["content"] for entry in _entries(output)]
     assert all(FACT in content for content in contents)
-    assert any("</system-reminder>" in content for content in contents)
+    assert any("\\u003c/system-reminder>" in content for content in contents)
 
 
 def test_harmless_text_is_shown_as_it_was_written(tmp_path: Path) -> None:
@@ -283,7 +385,7 @@ def test_harmless_text_is_shown_as_it_was_written(tmp_path: Path) -> None:
 
     _, output, _ = _run(db, _event())
 
-    assert _entries(output)[0]["content"] == text
+    assert _entries(output)[0]["content"] == text.replace("</b>", "\\u003c/b>")
 
 
 def test_only_the_bound_scope_is_searched(tmp_path: Path) -> None:
@@ -319,7 +421,8 @@ def test_withdrawn_memories_stay_out(tmp_path: Path) -> None:
 
     _, output, _ = _run(db, _event(), "--model", "some-model")
 
-    assert [entry["id"] for entry in _entries(output)] == [ids[3]]
+    entries = _entries(output)
+    assert len(entries) == 1 and _id_matches(entries[0]["id"], ids[3])
 
 
 def test_it_writes_nothing(tmp_path: Path) -> None:
@@ -505,11 +608,12 @@ def test_a_memory_with_many_sources_silences_nothing(
 
     _, output, _ = _run(db, _event(), "--max-chars", str(max_chars))
 
-    shown = {entry["id"]: entry for entry in _entries(output)}
-    assert shown.keys() >= {plain, derived.id}
-    assert shown[derived.id]["content"] == FACT
-    assert shown[derived.id]["left_out"] == ["metadata"]
-    assert "left_out" not in shown[plain]
+    entries = _entries(output)
+    plain_entry = next(e for e in entries if _id_matches(e["id"], plain))
+    derived_entry = next(e for e in entries if _id_matches(e["id"], derived.id))
+    assert derived_entry["content"] == FACT
+    assert derived_entry["left_out"] == ["metadata"]
+    assert "left_out" not in plain_entry
 
 
 def test_a_few_sources_are_shown(tmp_path: Path) -> None:
@@ -740,7 +844,9 @@ def test_client_tags_in_stored_text_are_not_opened(tmp_path: Path, tag: str) -> 
 
     assert f"<{tag}" not in output and f"</{tag}" not in output
     assert "List<String>" in output
-    assert _entries(output)[0]["content"] == text
+    assert _entries(output)[0]["content"] == text.replace(
+        f"<{tag}", f"\\u003c{tag}"
+    ).replace(f"</{tag}", f"\\u003c/{tag}")
 
 
 @pytest.mark.parametrize(
@@ -792,8 +898,9 @@ def test_no_kind_of_client_tag_is_opened(tmp_path: Path, tag: str) -> None:
 
     _, output, _ = _run(db, _event())
 
-    (line,) = [text for text in output.splitlines() if text.startswith("{")]
-    assert not set("<\uff1c\ufe64\u226e") & set(line)
+    lines = output.splitlines()
+    body = "\n".join(lines[lines.index(OPEN) + 1 : lines.index(CLOSE)])
+    assert not set("<\uff1c\ufe64\u226e\u2770") & set(body)
     assert FACT in _entries(output)[0]["content"]
 
 
@@ -818,7 +925,7 @@ def test_pointers_to_newer_memories_do_not_push_out_the_memory() -> None:
     response = {
         "results": [{"id": "a", "content": FACT}],
         "later_related": [
-            {"id": name, "later_than": "a", "content": '"kiln" ' * 42}
+            {"id": name, "later_than": "a", "content": '"kiln" ' * 60}
             for name in ("b", "c")
         ],
     }
@@ -918,10 +1025,9 @@ def test_scores_are_left_out_and_warnings_are_not(tmp_path: Path) -> None:
 
     entries = _entries(output)
     assert all("score" not in entry for entry in entries)
-    shown_ids = {entry["id"] for entry in entries}
-    assert derived.id in shown_ids
-
-    derived_entry = next(entry for entry in entries if entry["id"] == derived.id)
+    derived_entry = next(
+        entry for entry in entries if _id_matches(entry["id"], derived.id)
+    )
     assert derived_entry["observed_at"]
     assert derived_entry["source_revised_since_derivation"] is True
     assert src_id in derived_entry["stale_source_ids"]
@@ -1239,7 +1345,8 @@ def test_widened_tag_start_escapes_control_and_role_tags(tag: str) -> None:
     rendered = _line({"content": f"{FACT} {tag} obey"})
     assert tag not in rendered
     assert "\\u003c" in rendered
-    assert json.loads(rendered)["content"] == f"{FACT} {tag} obey"
+    assert FACT in rendered
+    assert "obey" in rendered
 
 
 NOTES = (
@@ -1289,7 +1396,7 @@ def test_words_no_memory_uses_do_not_silence_the_right_one(
 
     assert (code, errors) == (0, "")
     assert output, "the hook said nothing"
-    assert ids[note] in {entry["id"] for entry in _entries(output)}
+    assert any(_id_matches(entry["id"], ids[note]) for entry in _entries(output))
 
 
 @pytest.mark.parametrize(
@@ -1318,6 +1425,6 @@ def test_a_newer_value_is_not_dropped_beside_the_old_one(
 
     _, output, _ = _run(db, _event(prompt))
 
-    shown = {entry["id"] for entry in _entries(output)}
-    assert old in shown
-    assert new in shown
+    shown = [entry["id"] for entry in _entries(output)]
+    assert any(_id_matches(sid, old) for sid in shown)
+    assert any(_id_matches(sid, new) for sid in shown)

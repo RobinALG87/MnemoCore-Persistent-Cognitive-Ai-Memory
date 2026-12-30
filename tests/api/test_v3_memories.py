@@ -2,6 +2,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from mnemocore.agent_memory import (
+    AgentMemory,
+    MemoryKind,
     MemoryScope,
     StorageError,
     SyncAgentMemory,
@@ -76,6 +78,88 @@ def test_v3_requires_every_required_scope_identifier(tmp_path):
         "/v3/memories", json={"user_id": "u", "agent_id": "a", "content": "x"}
     )
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "change", ["clean", "supersede", "aba", "forgotten", "reviewed", "restored"]
+)
+def test_v3_reads_match_batch_source_revisions(tmp_path, monkeypatch, change):
+    path = tmp_path / "revisions.db"
+    with SyncAgentMemory.open(path, scope=MemoryScope(**_scope())) as memory:
+        source = memory.remember("Atlas releases Tuesday", kind=MemoryKind.FACT)
+        note = memory.remember_derived(
+            "Atlas checklist for Tuesday", source_memory_ids=[source.id]
+        )
+        memory.remember("Atlas checklist instructions")
+        if change in {"supersede", "aba", "reviewed"}:
+            replacement = memory.supersede(
+                source.id, "Atlas releases Friday", effective_at="2025-01-01T00:00:00Z"
+            )
+            if change == "aba":
+                memory.supersede(
+                    replacement.id, source.content, effective_at="2025-01-02T00:00:00Z"
+                )
+        if change == "forgotten":
+            memory.forget(source.id)
+        if change in {"reviewed", "restored"}:
+            memory.revalidate(note.id)
+        if change == "restored":
+            memory.quarantine(source.id, reason="withdrawn")
+            memory.restore(source.id)
+        verdict = memory.source_revisions([note.id])[note.id]
+
+    calls = []
+    original = AgentMemory.source_revisions
+
+    async def tracked(self, ids, **kwargs):
+        calls.append(list(ids))
+        return await original(self, ids, **kwargs)
+
+    monkeypatch.setattr(AgentMemory, "source_revisions", tracked)
+    with _client(path, authorizer=_HeaderScopeAuthorizer()) as client:
+        client.headers.update({"X-Test-Subject": "user-a"})
+        fetched = client.get(f"/v3/memories/{note.id}", params=_scope())
+        recalled = client.post(
+            "/v3/memories/recall", json={**_scope(), "query": "Atlas checklist"}
+        )
+    assert fetched.status_code == recalled.status_code == 200
+    hits = {hit["memory"]["id"]: hit["memory"] for hit in recalled.json()["results"]}
+    assert len(hits) >= 2
+    assert calls == [[note.id], list(hits)]
+    for payload in (fetched.json()["memory"], hits[note.id]):
+        assert payload["content"] == note.content
+        assert (
+            payload["source_revised_since_derivation"]
+            == verdict.source_revised_since_derivation
+        )
+        assert payload["stale_source_ids"] == list(verdict.stale_source_ids)
+        assert payload["unavailable_source_ids"] == list(verdict.unavailable_source_ids)
+        assert payload["revalidated"] == verdict.revalidated
+        assert (
+            payload["eligibility_changed_since_review"]
+            == verdict.eligibility_changed_since_review
+        )
+        assert payload["review_current"] == verdict.review_current
+
+
+def test_v3_unchecked_memory_omits_verdict_fields(tmp_path, monkeypatch):
+    async def unchecked(self, ids, **kwargs):
+        return {}
+
+    monkeypatch.setattr(AgentMemory, "source_revisions", unchecked)
+    with _client(
+        tmp_path / "unchecked.db", authorizer=_HeaderScopeAuthorizer()
+    ) as client:
+        client.headers.update({"X-Test-Subject": "user-a"})
+        created = client.post("/v3/memories", json={**_scope(), "content": "Atlas"})
+        memory_id = created.json()["memory"]["id"]
+        record = client.get(f"/v3/memories/{memory_id}", params=_scope())
+        recalled = client.post(
+            "/v3/memories/recall", json={**_scope(), "query": "Atlas"}
+        )
+        assert record.json()["memory"] == created.json()["memory"]
+        assert recalled.json()["results"][0]["memory"] == created.json()["memory"]
+        assert "source_revised_since_derivation" not in record.json()["memory"]
 
 
 def test_v3_remember_rejects_deep_or_reserved_metadata(tmp_path):
@@ -413,14 +497,23 @@ def test_v3_memory_payload_carries_scope_trust_and_validity_window(tmp_path):
         f"/v3/memories/{memory['id']}", headers=headers, params=_scope()
     )
     assert fetched.status_code == 200
-    assert fetched.json()["memory"] == memory
+    checked = {
+        **memory,
+        "source_revised_since_derivation": False,
+        "stale_source_ids": [],
+        "unavailable_source_ids": [],
+        "revalidated": False,
+        "eligibility_changed_since_review": False,
+        "review_current": False,
+    }
+    assert fetched.json()["memory"] == checked
 
     recall = client.post(
         "/v3/memories/recall",
         headers=headers,
         json={**_scope(), "query": "serializer fact"},
     )
-    assert recall.json()["results"][0]["memory"]["trust"] == "untrusted-stored-content"
+    assert recall.json()["results"][0]["memory"] == checked
 
 
 @pytest.mark.parametrize(

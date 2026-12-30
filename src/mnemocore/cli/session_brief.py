@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -25,12 +25,13 @@ from urllib.parse import quote
 from mnemocore._surface import (
     DEFAULT_MAX_LINEAGE_DEPTH,
     DEFAULT_SESSION_BRIEF_MAX_CHARS,
+    SESSION_BRIEF_RULE_KINDS,
     brief_ids_to_check,
     render_session_brief_data,
-    split_corrections,
     validate_max_lineage_depth,
 )
 from mnemocore.agent_memory.blocks import MemoryBlock
+from mnemocore.agent_memory.errors import ScopeError
 from mnemocore.agent_memory.models import (
     MemoryRecord,
     MemoryScope,
@@ -40,6 +41,7 @@ from mnemocore.agent_memory.models import (
 )
 from mnemocore.agent_memory.schema import SCHEMA_VERSION, _is_up_to_date
 from mnemocore.agent_memory.sqlite_codecs import _row_to_record, _timestamp_to_storage
+from mnemocore.agent_memory.sqlite_explain import _legacy_compatible_timestamp_sql
 from mnemocore.agent_memory.sqlite_revision import _compute_source_revisions
 
 _ENV_SQLITE_CODES = frozenset({3, 5, 6, 8, 14})
@@ -135,47 +137,93 @@ def _read_blocks_readonly(
 
 
 def _read_live_records_readonly(
-    conn: sqlite3.Connection, db_path: Path, scope: MemoryScope
-) -> list[MemoryRecord]:
-    active_rows = conn.execute(
-        """
-        SELECT * FROM memories
-        WHERE scope_key = ? AND status = ?
-        ORDER BY created_at ASC, id ASC
-        """,
-        (scope.scope_key, MemoryStatus.ACTIVE.value),
-    ).fetchall()
-    active_records = [_row_to_record(db_path, row) for row in active_rows]
+    conn: sqlite3.Connection,
+    db_path: Path,
+    scope: MemoryScope,
+    moment: datetime,
+    *,
+    include_all: bool,
+) -> tuple[list[MemoryRecord], int]:
+    # supersede() writes the same boundary to the old valid_to and the new
+    # valid_from. The half-open intervals select exactly one version, even
+    # for chains of scheduled corrections. Storage uses UTC microseconds, with
+    # legacy 20-char ``...Z`` timestamps normalized to match Python parity.
+    valid_from_sql = _legacy_compatible_timestamp_sql("valid_from")
+    valid_to_sql = _legacy_compatible_timestamp_sql("valid_to")
+    where = f"""
+        WHERE scope_key = ? AND status IN (?, ?)
+          AND (valid_from IS NULL OR {valid_from_sql} <= ?)
+          AND (
+              (valid_to IS NOT NULL AND {valid_to_sql} > ?)
+              OR (valid_to IS NULL AND status = ?)
+          )
+    """
+    now = _timestamp_to_storage(moment)
+    active = MemoryStatus.ACTIVE.value
+    params: tuple[str, ...] = (
+        scope.scope_key,
+        active,
+        MemoryStatus.SUPERSEDED.value,
+        now,
+        now,
+        active,
+    )
+    total = None
+    if not include_all:
+        # Count without decoding unrelated facts, observations or their metadata.
+        total = conn.execute(
+            "SELECT COUNT(*) FROM memories " + where, params
+        ).fetchone()[0]
+        kinds = tuple(kind.value for kind in SESSION_BRIEF_RULE_KINDS)
+        where += " AND kind IN (" + ",".join("?" for _ in kinds) + ")"
+        params = (*params, *kinds)
+    rows = conn.execute("SELECT * FROM memories " + where, params)
+    records: list[MemoryRecord] = []
+    for row in rows:
+        record = _row_to_record(db_path, row, expected_scope=scope)
+        if record.scope != scope:
+            raise ScopeError("inconsistent memory scope")
+        records.append(record)
+    return records, len(records) if total is None else total
 
-    # Mirror _records_that_hold: if a correction takes effect in the future,
-    # keep the superseded record active until its valid_to boundary and hide
-    # the future-dated replacement until it holds.
-    moment = utc_now() + timedelta(seconds=1)
-    moment_ts = _timestamp_to_storage(moment)
-    replaced_rows = conn.execute(
-        """
-        SELECT * FROM memories
-        WHERE scope_key = ? AND status = ? AND valid_to IS NOT NULL AND valid_to > ?
-        ORDER BY created_at ASC, id ASC
-        """,
-        (scope.scope_key, MemoryStatus.SUPERSEDED.value, moment_ts),
-    ).fetchall()
-    if not replaced_rows:
-        return active_records
 
-    pairs: list[tuple[MemoryRecord, list[str]]] = []
-    for row in replaced_rows:
-        rec = _row_to_record(db_path, row)
-        rel_rows = conn.execute(
-            """
-            SELECT source_id FROM memory_relations
-            WHERE scope_key = ? AND target_id = ? AND relation_type = 'supersedes'
-            """,
-            (scope.scope_key, rec.id),
-        ).fetchall()
-        pairs.append((rec, [str(r["source_id"]) for r in rel_rows]))
-    still_valid, not_yet = split_corrections(pairs, moment)
-    return [r for r in (*active_records, *still_valid) if r.id not in not_yet]
+def _brief_from_snapshot(
+    conn: sqlite3.Connection,
+    db_path: Path,
+    scope: MemoryScope,
+    *,
+    max_chars: int,
+    include_all: bool,
+    max_depth: int,
+) -> dict[str, Any]:
+    """Read blocks, effective records and all revision passes in one transaction."""
+    conn.row_factory = sqlite3.Row
+    moment = utc_now()
+    blocks = _read_blocks_readonly(conn, scope.scope_key)
+    records, total = _read_live_records_readonly(
+        conn, db_path, scope, moment, include_all=include_all
+    )
+    passes = 0
+    checked: set[str] = set()
+    revisions: dict[str, SourceRevision] = {}
+    while True:
+        brief = render_session_brief_data(
+            blocks,
+            records,
+            revisions=revisions,
+            max_chars=max_chars,
+            include_all=include_all,
+            total_active_count=total,
+            moment=moment,
+        )
+        passes += 1
+        unchecked = brief_ids_to_check(brief, records, checked, passes)
+        if not unchecked:
+            return brief
+        revisions.update(
+            _compute_source_revisions(conn, scope.scope_key, unchecked, max_depth)
+        )
+        checked.update(unchecked)
 
 
 def generate_session_brief_readonly(
@@ -192,26 +240,14 @@ def generate_session_brief_readonly(
     with closing(
         sqlite3.connect(_readonly_sqlite_uri(resolved), uri=True, timeout=2)
     ) as conn:
-        conn.row_factory = sqlite3.Row
-        blocks = _read_blocks_readonly(conn, scope.scope_key)
-        records = _read_live_records_readonly(conn, resolved, scope)
-        passes = 0
-        checked: set[str] = set()
-        revisions: dict[str, SourceRevision] = {}
-        while True:
-            brief = render_session_brief_data(
-                blocks,
-                records,
-                revisions=revisions,
-                max_chars=max_chars,
-                include_all=include_all,
-                total_active_count=len(records),
-            )
-            passes += 1
-            unchecked = brief_ids_to_check(brief, records, checked, passes)
-            if not unchecked:
-                return brief
-            revisions.update(
-                _compute_source_revisions(conn, scope.scope_key, unchecked, depth)
-            )
-            checked.update(unchecked)
+        # sqlite3 does not implicitly begin a transaction for SELECT. Closing
+        # this read-only connection releases the snapshot on every exit path.
+        conn.execute("BEGIN")
+        return _brief_from_snapshot(
+            conn,
+            resolved,
+            scope,
+            max_chars=max_chars,
+            include_all=include_all,
+            max_depth=depth,
+        )

@@ -426,7 +426,7 @@ def gen_constants() -> str:
 
 def _describe_db(path: Path) -> dict[str, tuple[str, list[str]]]:
     """Return {table: (kind, columns)} for user-visible tables, excluding FTS shadows."""
-    uri = f"file:{path.as_posix()}?mode=ro"
+    uri = f"{path.resolve().as_uri()}?mode=ro"
     conn = sqlite3.connect(uri, uri=True)
     try:
         entries = conn.execute(

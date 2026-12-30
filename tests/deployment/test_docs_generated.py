@@ -8,7 +8,9 @@ tables in the docs can never drift from the code.
 from __future__ import annotations
 
 import importlib.util
+import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 from types import ModuleType
 
@@ -34,6 +36,13 @@ def gen() -> ModuleType:
 def test_checked_in_docs_match_generated_blocks(gen: ModuleType) -> None:
     code, report = gen.run(ROOT, check=True)
     assert code == 0, report
+
+
+def test_describe_db_escapes_uri_characters(gen: ModuleType, tmp_path: Path) -> None:
+    path = tmp_path / "docs #1 %20.db"
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute("CREATE TABLE sample (id INTEGER PRIMARY KEY)")
+    assert gen._describe_db(path) == {"sample": ("table", ["id"])}
 
 
 def test_every_generator_is_used_by_some_document(gen: ModuleType) -> None:

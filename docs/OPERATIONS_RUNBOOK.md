@@ -1,6 +1,6 @@
 # MnemoCore Operations Runbook (Backup, Restore, Upgrade & Platform Support)
 
-This runbook documents verified operational procedures for single-machine local/embedded MnemoCore deployments (`v8.x` / `v8.3.0`, SQLite Schema v3).
+This runbook documents verified operational procedures for single-machine local/embedded MnemoCore deployments (`v8.x` / `v8.4.0`, SQLite Schema v3).
 
 ---
 

@@ -325,7 +325,11 @@ def test_core_recall_two_stage_boundary_ties_and_multi_scope_fallback(
         )
         # Add 40 identical-score tie rows to exercise exact BM25 boundary tie handling.
         tie_ids = [
-            mem_a.remember("identical tie stress token zebra").id for _ in range(40)
+            mem_a.remember(
+                "identical tie stress token zebra",
+                observed_at=(NOW - timedelta(days=1)).isoformat(),
+            ).id
+            for _ in range(40)
         ]
 
         # Multi-scope fallback must find SCOPE_A's replacement with zero SCOPE_B leakage.
@@ -335,10 +339,17 @@ def test_core_recall_two_stage_boundary_ties_and_multi_scope_fallback(
         assert any(h.memory.id == rep.id for h in hits)
         assert all(len(h.evidence_ids) >= 1 for h in hits)
 
-        # Exact tie ordering by (bm25_raw ASC, id ASC).
+        # Identical BM25, observation time and content still use id ASC.
         tie_hits = mem_a.recall("identical tie stress token zebra", limit=10)
         assert len(tie_hits) == 10
         assert [h.memory.id for h in tie_hits] == sorted(tie_ids)[:10]
+        newest = mem_a.remember(
+            "identical tie stress token zebra", observed_at=NOW.isoformat()
+        )
+        assert [
+            h.memory.id
+            for h in mem_a.recall("identical tie stress token zebra", limit=10)
+        ] == [newest.id, *sorted(tie_ids)[:9]]
 
 
 def test_fast_row_hydration(tmp_path: Path) -> None:

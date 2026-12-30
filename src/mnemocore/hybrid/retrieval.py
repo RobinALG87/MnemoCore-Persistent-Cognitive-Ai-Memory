@@ -1282,7 +1282,7 @@ class HybridRetriever:
                     else ()
                 )
                 must_keep_ids = set(fts_scores.keys()) | set(recent_fallback_ids)
-                top_heap: list[tuple[float, str]] = []
+                top_heap: list[tuple[float, tuple[datetime, str, datetime, str]]] = []
                 min_h = math.inf
                 max_h = -math.inf
                 for memory in records_to_score:
@@ -1317,13 +1317,14 @@ class HybridRetriever:
                     if h_sim > max_h:
                         max_h = h_sim
 
-                    item = (h_sim, memory.id)
+                    item = (h_sim, arrival_key(memory))
                     if len(top_heap) < screen_k:
                         heapq.heappush(top_heap, item)
                         if embedding_cache is None:
                             quantized_stage2_units[memory.id] = (rec_unit, rec_zero)
                     elif item > top_heap[0]:
-                        _ev_h, ev_id = heapq.heapreplace(top_heap, item)
+                        _ev_h, evicted = heapq.heapreplace(top_heap, item)
+                        ev_id = evicted[-1]
                         if embedding_cache is None:
                             if ev_id not in must_keep_ids:
                                 quantized_stage2_units.pop(ev_id, None)
@@ -1343,8 +1344,8 @@ class HybridRetriever:
                         reverse=True,
                     )
                     stage2_ids: dict[str, None] = dict.fromkeys(fts_scores.keys())
-                    for _sim, mid in top_sem:
-                        stage2_ids.setdefault(mid, None)
+                    for _sim, arrival in top_sem:
+                        stage2_ids.setdefault(arrival[-1], None)
                     for mid in recent_fallback_ids:
                         stage2_ids.setdefault(mid, None)
                     stage2_records = [records_by_id[mid] for mid in stage2_ids]

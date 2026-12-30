@@ -1,8 +1,9 @@
 """Zero-LLM deterministic contradiction and supersession candidate detection.
 
 Experimental: the public helpers here (``find_contradictions``, ``detect_contradictions``
-and their config/candidate types) are not called by any shipped surface; they may change
-or be removed in any minor release (see ``mnemocore.experimental``). The opt-in
+and their config/candidate types) may change or be removed in any minor release
+(see ``mnemocore.experimental``). The read-only CLI commands ``doctor --deep`` and
+``suggest-update`` use them to flag statements for human review. The opt-in
 ``AdmissionConfig.detect_contradictions`` / ``auto_supersede`` flags (default off) use
 them internally.
 

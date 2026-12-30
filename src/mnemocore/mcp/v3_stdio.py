@@ -109,6 +109,11 @@ from mnemocore.hybrid.multi_query import (
     RRF_SCORE_KIND,
     normalize_reformulations,
 )
+from mnemocore.hybrid.semantic import (
+    SemanticEmbedder,
+    add_semantic_options,
+    local_search_options,
+)
 from mnemocore.hybrid.snippets import (
     excerpt,
     excerpt_terms,
@@ -951,11 +956,10 @@ def _tool_definitions(
         {
             "name": "memory_search",
             "description": (
-                "Search exact-scope memory (word-based; pass 2-4 'queries' rewordings). "
-                "Newest observed_at normally holds; later_related hints at newer updates "
-                "(absence proves nothing). content_length means excerpted—use memory_get. "
-                "omitted_tail counts budget-dropped hits—narrow query or use memory_get. "
-                "For prior/superseded values, call memory_history or memory_get on derived_from. "
+                "Search exact-scope memory. Start with one search and 2-4 'queries' rewordings. "
+                "Compare observed_at and later_related for updates (absence proves nothing). "
+                "weak_match means low support. content_length marks excerpts, omitted_tail "
+                "counts omitted hits. Use memory_get for missing detail or derived_from, memory_history for old values. "
                 "source_revised_since_derivation, stale_source_ids, unavailable_source_ids and "
                 "eligibility_changed_since_review warn of changed sources. "
                 f"{_UNTRUSTED_NOTE}"
@@ -1846,6 +1850,8 @@ class V3StdioMCPServer:
         memory_review_mode: str = "off",
         review_policy: ReviewPolicy | None = None,
         candidate_budget: int = 5000,
+        embedder: SemanticEmbedder | None = None,
+        semantic_weight: float = 0.0,
         max_payload_bytes: int = MAX_PAYLOAD_BYTES,
         language: str = "default",
         response_format: str = DEFAULT_RESPONSE_FORMAT,
@@ -1894,6 +1900,8 @@ class V3StdioMCPServer:
                 memory,
                 scope=scope,
                 candidate_budget=candidate_budget,
+                embedder=embedder,
+                semantic_weight=semantic_weight,
                 decay=DecayConfig.kind_aware(),
                 language=language,
                 projection_store=projection_store,
@@ -1935,6 +1943,21 @@ class V3StdioMCPServer:
             memory_review_mode=self._memory_review_mode,
             tool_set=self._tool_set,
         )
+
+    async def render_compact_search(self, payload: Mapping[str, Any]) -> str:
+        """Render a compact call_tool result exactly as stdio does.
+
+        For in-process hosts that send text to a model. Resolve handles
+        against the whole scope, not just against the current result page.
+        """
+        entry_ids = [
+            entry["id"]
+            for group in ("results", "later_related")
+            for entry in (payload.get(group) or ())
+            if isinstance(entry.get("id"), str)
+        ]
+        id_map = await self._memory.unique_short_ids(entry_ids)
+        return render_search_text(payload, id_map=id_map)
 
     async def _stats_payload(self) -> dict[str, Any]:
         stats = await collect_stats(self._memory, self._scope)
@@ -2129,6 +2152,7 @@ class V3StdioMCPServer:
                     **({"omitted_tail": omitted_tail} if omitted_tail else {}),
                     **({"score_kind": RRF_SCORE_KIND} if reformulations else {}),
                     "results": kept_hits,
+                    **({"weak_match": True} if response.weak_match else {}),
                     **({"later_related": pointers} if pointers else {}),
                     **_search_warnings(observability),
                     **clamp_fields,
@@ -2138,6 +2162,7 @@ class V3StdioMCPServer:
                 "trust": UNTRUSTED_CONTENT_TRUST_TAG,
                 "count": len(hits),
                 "query_count": 1 + len(reformulations),
+                **({"weak_match": True} if response.weak_match else {}),
                 "score_kind": RRF_SCORE_KIND if reformulations else "hybrid",
                 "results": payloads,
                 **({"later_related": pointers} if pointers else {}),
@@ -2859,23 +2884,14 @@ class V3StdioMCPServer:
                 # Claude Code, Codex and VS Code show the model structuredContent
                 # and drop the text next to it, and with it the frame and the
                 # escaping. So the framed text goes alone.
-                entry_ids = [
-                    entry["id"]
-                    for entry in (
-                        *(result_payload.get("results") or ()),
-                        *(result_payload.get("later_related") or ()),
-                    )
-                    if isinstance(entry.get("id"), str)
-                ]
-                id_map = await self._memory.unique_short_ids(entry_ids)
                 return _jsonrpc_result(
                     req_id,
                     {
                         "content": [
                             {
                                 "type": "text",
-                                "text": render_search_text(
-                                    result_payload, id_map=id_map
+                                "text": await self.render_compact_search(
+                                    result_payload
                                 ),
                             }
                         ],
@@ -3074,6 +3090,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=2,
         help="Maximum review batches issued per MCP session (default: 2).",
     )
+    add_semantic_options(parser)
     parser.add_argument(
         "--candidate-budget",
         type=int,
@@ -3234,8 +3251,11 @@ async def _run_server(
             budget=budget,
         )
 
+    embedder, weight = local_search_options(args)
     server = await V3StdioMCPServer.open(
         args.db,
+        embedder=embedder,
+        semantic_weight=weight,
         scope=scope,
         allow_write=args.allow_write,
         allow_export=args.allow_export,

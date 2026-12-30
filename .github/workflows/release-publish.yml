@@ -38,6 +38,9 @@ jobs:
           test "${GITHUB_REF_NAME}" = "v${version}"
           echo "value=${version}" >> "$GITHUB_OUTPUT"
 
+      - name: Prepare tokenizer vocabulary before offline tests
+        run: python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
+
       # tests/deployment includes the AgentMemory release smoke
       # (scripts/ops/agent_memory_release_smoke.py) and the pipeline contracts.
       - name: Run AgentMemory and Hybrid v3 release test suite
