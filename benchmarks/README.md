@@ -6,6 +6,8 @@ All benchmarks run directly from a source checkout (`PYTHONPATH=src`) or an edit
 
 ## Available Benchmarks
 
+See [search evaluation](../docs/SEARCH_EVALUATION.md) for the Swedish fixtures and the offline MemROI search replay. The latter requires published traces plus pre-probe snapshots or a local checkout of the public MemROI harness. Optional token counts need tiktoken with a cached vocabulary.
+
 | Script | What it measures | Quick command |
 | --- | --- | --- |
 | `benchmarks/retrieval_eval.py` | Recall@1, Recall@5, MRR, scope isolation against cross-scope decoys, bitemporal supersession accuracy, score-shape abstention, latency (p50/p95), `tracemalloc` peak RAM, `ScopedHDVCache` hit rate, and `pack_context` retention at 256 & 512 token budgets. | `PYTHONPATH=src python benchmarks/retrieval_eval.py` |

@@ -33,7 +33,7 @@ from .sqlite_codecs import (
 from .sqlite_rebuild import _record_from_remembered_event
 from .sqlite_relations import _SYSTEM_RELATION_TYPES
 from .sqlite_writes import _connection_scope
-from .timeline import normalize_timeline_query, parse_superseded_payload
+from .timeline import parse_superseded_payload, snapshot_timeline_query
 
 _SQL_IN_CHUNK_SIZE = 400
 
@@ -515,7 +515,7 @@ def _explain(
     valid_at: Optional[str],
     known_at: Optional[str],
 ) -> MemoryReceipt:
-    valid_timestamp, known_timestamp = normalize_timeline_query(
+    valid_timestamp, known_timestamp = snapshot_timeline_query(
         as_of=None,
         valid_at=valid_at,
         known_at=known_at,

@@ -1,6 +1,6 @@
-# MnemoCore Configuration — v8.3.0
+# MnemoCore Configuration — v8.4.0
 
-MnemoCore v8.3.0 uses **typed Python dataclasses** and **explicit CLI / MCP flags**. There is no required external daemon config file, Redis/Qdrant connection string, or external API key. The one optional exception is the opt-in dreamer (see [DREAM.md](DREAM.md)), which is off by default and can call an LLM provider (a local Ollama daemon, or a hosted OpenAI-compatible endpoint that needs `OPENAI_API_KEY`) only when you explicitly enable it. See [Environment variables](#environment-variables) for everything the code reads from the environment.
+MnemoCore v8.4.0 uses **typed Python dataclasses** and **explicit CLI / MCP flags**. There is no required external daemon config file, Redis/Qdrant connection string, or external API key. The one optional exception is the opt-in dreamer (see [DREAM.md](DREAM.md)), which is off by default and can call an LLM provider (a local Ollama daemon, or a hosted OpenAI-compatible endpoint that needs `OPENAI_API_KEY`) only when you explicitly enable it. See [Environment variables](#environment-variables) for everything the code reads from the environment.
 
 ---
 
@@ -225,7 +225,7 @@ Key subcommand flags:
 | `--tools {core,all}` | `core` | Tools listed to the client. `core`: `memory_search`, `memory_get`, `memory_history`, and with `--allow-write` also `memory_remember`, `memory_supersede`, `memory_forget`, `memory_revalidate`, with `--allow-export` also `memory_export`. `all` adds the tools for operators and integrations, and the options that `core` leaves out of the list. The flag shortens the list and is no access control: an unlisted tool can still be called if the other flags permit it, and an unlisted option is still accepted. |
 | `--response-format {full,compact}` | `compact` | Default `memory_search` payload. `compact` leaves out values at their default, component scores and metadata other than provenance. |
 | `--max-total-chars` | `6000` | Characters of stored text in one `memory_search` response, shared by its results. Longer texts are cut to the passages that match best. `0`: no limit. |
-| `--later-related` | `2` | How many newer memories (0 to 5) `memory_search` may point to in `later_related`, on top of the limit above (at most 240 characters each). |
+| `--later-related` | `2` | Per-question cap (`0` to `5`) on indirect newer-update hints in `later_related` (plus up to one newer direct answer per question, capped at `8` total across multi-part queries), on top of `--max-total-chars` (at most 240 characters each). |
 | `--max-payload-bytes` | `1048576` | Maximum JSON-RPC message payload size in bytes (1 MiB). |
 
 See [CLI.md](CLI.md) and [AGENT_MEMORY_INTEGRATIONS.md](AGENT_MEMORY_INTEGRATIONS.md) for usage examples.

@@ -694,7 +694,16 @@ async def test_remember_serializes_immutable_json_and_utc_timestamps(tmp_path, s
 
 
 @pytest.mark.asyncio
-async def test_list_filters_orders_and_validates_limit(tmp_path, scope):
+async def test_list_filters_orders_and_validates_limit(tmp_path, scope, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    tick = [datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)]
+
+    def next_now() -> datetime:
+        tick[0] = tick[0] + timedelta(seconds=1)
+        return tick[0]
+
+    monkeypatch.setattr("mnemocore.agent_memory.sqlite_writes.utc_now", next_now)
     store = await SQLiteMemoryStore.open(tmp_path / "memory.db")
     first = await store.remember(scope, "First", kind=MemoryKind.FACT)
     second = await store.remember(scope, "Second", kind=MemoryKind.PROCEDURE)
@@ -714,7 +723,16 @@ async def test_list_filters_orders_and_validates_limit(tmp_path, scope):
 
 
 @pytest.mark.asyncio
-async def test_list_pages_in_stable_scope_local_order(tmp_path, scope):
+async def test_list_pages_in_stable_scope_local_order(tmp_path, scope, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    tick = [datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)]
+
+    def next_now() -> datetime:
+        tick[0] = tick[0] + timedelta(seconds=1)
+        return tick[0]
+
+    monkeypatch.setattr("mnemocore.agent_memory.sqlite_writes.utc_now", next_now)
     store = await SQLiteMemoryStore.open(tmp_path / "memory.db")
     first = await store.remember(scope, "First")
     second = await store.remember(scope, "Second")

@@ -11,7 +11,7 @@ Every push and pull request targeting `main` or `develop` runs the following req
 | Job | Scope | Commands |
 | --- | --- | --- |
 | **Lint & Format Check** (`lint`) | `src`, `tests`, `benchmarks` and `scripts` (Python 3.11, tools installed from the `dev` extra so CI, local runs and `.pre-commit-config.yaml` use the same versions) | `ruff check src tests benchmarks scripts` (includes import sorting)<br>`ruff format --check --diff src tests benchmarks scripts` (line length 88, hard gate)<br>`mypy` (configuration in `[tool.mypy]` in `pyproject.toml`)<br>`python scripts/ops/check_links.py` (offline relative Markdown link check)<br>`PYTHONPATH=src python scripts/docs/gen_reference.py --check` (generated documentation blocks match the code) |
-| **v3 Suite (Python 3.10, 3.11, 3.12, 3.13)** (`test-v3`) | Unit, integration, API, deployment, contract, fuzz and Hypothesis property suite (**3,130 collected** on `v8.3.0`; up from 3,034 on `v8.2.0`, 2,838 on `v8.1.0`, 2,750 on `v8.0.0`, and 2,061 on `v7.5.0` `ed7af5e`) with coverage (`fail_under = 80` from `[tool.coverage.report]`) | `pytest tests/agent_memory tests/hybrid tests/integrations tests/api tests/deployment tests/test_version_contract.py tests/test_binary_hdv_properties.py tests/test_security_and_core_properties.py benchmarks/test_agent_memory_baseline.py benchmarks/test_public_eval_harness.py benchmarks/test_longmemeval_retrieval.py benchmarks/test_source_revision_eval.py benchmarks/test_asi06_security_eval.py benchmarks/test_wave2_evals.py benchmarks/test_aba_comparison_bench.py benchmarks/test_changed_values_eval.py --cov=src/mnemocore --cov-report=xml:coverage-v3.xml --tb=short -q` |
+| **v3 Suite (Python 3.10, 3.11, 3.12, 3.13)** (`test-v3`) | Unit, integration, API, deployment, contract, fuzz and Hypothesis property suite (**3,272 collected** on `v8.4.0`; up from 3,130 on `v8.3.0`, 3,034 on `v8.2.0`, 2,838 on `v8.1.0`, 2,750 on `v8.0.0`, and 2,061 on `v7.5.0` `ed7af5e`) with coverage (`fail_under = 80` from `[tool.coverage.report]`) | `pytest tests/agent_memory tests/hybrid tests/integrations tests/api tests/deployment tests/test_version_contract.py tests/test_binary_hdv_properties.py tests/test_security_and_core_properties.py benchmarks/test_agent_memory_baseline.py benchmarks/test_public_eval_harness.py benchmarks/test_longmemeval_retrieval.py benchmarks/test_source_revision_eval.py benchmarks/test_asi06_security_eval.py benchmarks/test_wave2_evals.py benchmarks/test_aba_comparison_bench.py benchmarks/test_changed_values_eval.py --cov=src/mnemocore --cov-report=xml:coverage-v3.xml --tb=short -q` |
 | **Packaging smoke** (`packaging-smoke`) | Wheel and sdist build, sdist content check, clean-venv install of both, import surface and version check, entry points, PEP 561 `py.typed` marker. Folded into `ci.yml`; there is no separate packaging workflow. | `python -m build`, then in fresh virtualenvs: `pip install dist/*.whl` and `pip install dist/*.tar.gz`, `mnemocore-v3 --version`, `mnemocore-cli --version`, `mnemocore-mcp --help`, `py.typed` present |
 | **Security Scan** (`security`) | Static security analysis over `src/mnemocore` | `bandit -r src/mnemocore -ll --skip B101,B601,B608` |
 | **Build Status** (`build-status`) | Aggregated gate requiring `lint`, `test-v3`, `packaging-smoke` and `security` | Uploads `coverage-v3.xml` to Codecov and fails if any upstream job did not pass |
@@ -22,7 +22,7 @@ The release workflow (`.github/workflows/release-publish.yml`) runs the same `te
 
 ## Test counts
 
-Measured across `v8.3.0` and prior Linux CI baselines (`ubuntu-latest`, Python 3.10–3.13):
+Measured across `v8.4.0` and prior Linux CI baselines (`ubuntu-latest`, Python 3.10–3.13):
 
 | Selection | Result / Total |
 | --- | ---: |
@@ -33,7 +33,8 @@ Measured across `v8.3.0` and prior Linux CI baselines (`ubuntu-latest`, Python 3
 | `v8.0.0` (`c69b1b77`) Linux CI `test-v3` selection (adds compact search, plain-text MCP rendering, `later_related` per-query anchors, `omitted_tail`, `recall-hook`, hardened snippet extraction, `benchmarks/test_changed_values_eval.py`, and `benchmarks/test_aba_comparison_bench.py`) | **2,750** (`2,745 passed, 5 skipped` Linux CI 3.10–3.13; `2,748 passed, 2 skipped` Windows) |
 | `v8.1.0` (`0a9727dc`) Linux CI `test-v3` selection (run `51784056654`, adds repaired search defaults, server-enforced `max_total_chars` ceiling, import tombstone guard, CLI `erase`, non-`episode` supersession, MCP `source_ids`, and recall-hook/framing hardening) | **2,838** (`2,833 passed, 5 skipped`, Python 3.10–3.13) |
 | `v8.2.0` `test-v3` selection (adds Swedish temporal phrases, `inherit_primary_period`, future-correction visibility, lock-free CAS refresh, value/negation-aware packing, erased relation-reason scrubbing, interval-overlap admission dedup, Unicode `ß`/NFC recall, and 196 new regression tests) | **3,034** (`3,032 passed, 2 skipped` Windows CPython 3.12) |
-| Current `v8.3.0` `test-v3` selection (adds plural and age ranking, warm period indexes, `session-brief`, `doctor`, `list`, `history`, `memory_history`, short ids, downstream warnings, and the stricter `recall-hook`) | **3,130** (`3,128 passed, 2 skipped` Windows CPython 3.12) |
+| `v8.3.0` `test-v3` selection (adds plural and age ranking, warm period indexes, `session-brief`, `doctor`, `list`, `history`, `memory_history`, short ids, downstream warnings, and the stricter `recall-hook`) | **3,130** (`3,128 passed, 2 skipped` Windows CPython 3.12) |
+| Current `v8.4.0` `test-v3` selection (adds `doctor --deep`, `suggest-update`, CLI/MCP `--semantic`, `weak_match`, REST source revisions, `later_related` competing-attribute/typed-slot/abbreviation/overflow coverage, compact `recall-hook`, single-snapshot `session-brief`, same-tick timeline snapshot, and stable content tie-breaking) | **3,272** (Windows CPython 3.12; Linux CI Python 3.10–3.13) |
 
 The Hypothesis property and fuzz tests live in `tests/test_binary_hdv_properties.py` (4), `tests/test_security_and_core_properties.py` (5 Hypothesis + 1 unit), and `tests/integrations/test_mcp_and_bundle_fuzz.py` (5 Hypothesis + 1 unit). Coverage gate: `fail_under = 80`.
 
@@ -44,7 +45,7 @@ The Hypothesis property and fuzz tests live in `tests/test_binary_hdv_properties
 ### Linux / macOS (bash / zsh)
 
 ```bash
-# CI-equivalent test suite (3,130 collected on v8.3.0, Python 3.10-3.13)
+# CI-equivalent test suite (3,272 collected on v8.4.0, Python 3.10-3.13)
 PYTHONPATH=src python -m pytest \
   tests/agent_memory \
   tests/hybrid \

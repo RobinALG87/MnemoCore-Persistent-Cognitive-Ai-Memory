@@ -203,7 +203,7 @@ The tables above leave out ranking by age, and all their records were written on
 | `turn` | after `v8.0.0` | 86.0% | 95.0% | 98.2% | 81.4% | 88.6% | 88.5 | 75.0% | 83.0% |
 | `turn` | `v8.3.0` | 86.8% | 96.0% | 98.0% | 83.8% | 90.2% | 89.4 | 76.8% | 83.6% |
 
-The rows "after `v8.0.0`" hold for `v8.1.0` and `v8.2.0`. Unless a point below says otherwise, it compares them with `v8.0.0`.
+The rows "after `v8.0.0`" hold for `v8.1.0` and `v8.2.0`; `v8.4.0` is 500/500 identical to `v8.3.0` at `turn` granularity (`86.8%` `any@1`, `96.0%` `any@5`, `76.8%` `turn@5`; 0 better, 0 worse). Unless a point below says otherwise, it compares them with `v8.0.0`.
 
 - **What changed:** the oldest record keeps 90% of its score instead of 30%, and the graph step is off.
 - **`turn`:** the turn that holds the answer is among the first five for 40 more questions and lost for 8; the right session comes first for 46 more and is lost for 6 (sign tests, both p < 0.001). `any@5` and `any@10` can be chance.
@@ -229,6 +229,8 @@ PYTHONPATH=src python benchmarks/longmemeval_retrieval.py \
 ```
 
 ### Zero-Overlap Paraphrase Replay (`n = 48` pairs, retrieval-only, not QA accuracy)
+
+For the newer comparison with and without local embeddings, see [search evaluation](SEARCH_EVALUATION.md#local-regression-checks). The table below describes the historical experiment.
 
 48 zero-word-overlap `(fact, query)` pairs hidden among 247 real user turns from LongMemEval-S instance[7], evaluated with `mode=hybrid_fts5` (no embedder, `granularity=turn/fact`, `candidate_budget=10000`, retrieval-only, not QA accuracy):
 

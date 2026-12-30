@@ -11,7 +11,8 @@ Provides:
   content commitments, and (strictly CLI-only) aggregate counts of records in
   other scopes when the bound scope is empty.  Opens SQLite strictly read-only
   (``?mode=ro``), mutates zero bytes, and never exposes foreign scope keys or
-  record contents.
+  record contents. With ``deep=True``, report scoped index coverage and
+  memory review suggestions from the same read transaction.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from typing import Any
 from urllib.parse import quote
 
 from mnemocore._surface import serialize_scope
+from mnemocore.agent_memory.errors import AgentMemoryError
 from mnemocore.agent_memory.hashchain import verify_chain, verify_commitments
 from mnemocore.agent_memory.models import MemoryScope, MemoryStatus
 from mnemocore.agent_memory.schema import SCHEMA_VERSION, _is_up_to_date
@@ -138,7 +140,9 @@ def _find_damage(conn: sqlite3.Connection) -> str | None:
     return None if answer == "ok" else answer
 
 
-def run_doctor(db_path: str | Path, scope: MemoryScope) -> dict[str, Any]:
+def run_doctor(
+    db_path: str | Path, scope: MemoryScope, *, deep: bool = False
+) -> dict[str, Any]:
     """Run strictly read-only health and integrity checks (0 DB bytes written)."""
     path = Path(db_path)
     wal_path = Path(f"{db_path}-wal")
@@ -175,6 +179,7 @@ def run_doctor(db_path: str | Path, scope: MemoryScope) -> dict[str, Any]:
     commitments_mismatched = 0
     db_error: str | None = None
     damage: str | None = None
+    care: dict[str, Any] | None = None
 
     if not db_exists:
         warnings.append("database_missing")
@@ -184,6 +189,8 @@ def run_doctor(db_path: str | Path, scope: MemoryScope) -> dict[str, Any]:
                 sqlite3.connect(_readonly_sqlite_uri(path), uri=True, timeout=2)
             ) as conn:
                 conn.row_factory = sqlite3.Row
+                # All checks see one snapshot, even during concurrent writes.
+                conn.execute("BEGIN")
                 uv_row = conn.execute("PRAGMA user_version").fetchone()
                 schema_version = int(uv_row[0]) if uv_row is not None else None
                 schema_ok = _is_up_to_date(conn, require_optional_indexes=False)
@@ -277,6 +284,26 @@ def run_doctor(db_path: str | Path, scope: MemoryScope) -> dict[str, Any]:
                         warnings.append("scope_empty_other_scopes_present")
                     else:
                         warnings.append("scope_empty")
+
+                if (
+                    deep
+                    and schema_ok
+                    and not damage
+                    and chain_valid
+                    and commitments_valid
+                ):
+                    from .memory_care import scan_memory_care
+
+                    try:
+                        care = scan_memory_care(conn, path, scope)
+                    except (AgentMemoryError, sqlite3.Error, UnicodeDecodeError):
+                        # Row validation errors can quote stored text.
+                        warnings.append("deep_scan_failed")
+                    else:
+                        if care["active_missing_from_index"]:
+                            warnings.append("fts_coverage_incomplete")
+                        if care["suggestions"]:
+                            warnings.append("memory_review_suggested")
         except (sqlite3.Error, UnicodeDecodeError) as exc:
             # SQLite quotes broken bytes in its messages, which Python cannot decode.
             db_error = str(exc)
@@ -291,6 +318,7 @@ def run_doctor(db_path: str | Path, scope: MemoryScope) -> dict[str, Any]:
         and schema_ok
         and (chain_valid is not False)
         and (commitments_valid is not False)
+        and (not deep or care is not None)
     )
     return {
         "healthy": healthy,
@@ -323,4 +351,36 @@ def run_doctor(db_path: str | Path, scope: MemoryScope) -> dict[str, Any]:
         "commitments_checked": commitments_checked,
         "commitments_mismatched": commitments_mismatched,
         "warnings": warnings,
+        **({"deep": care} if deep else {}),
     }
+
+
+def format_deep_report(report: dict[str, Any]) -> list[str]:
+    """Render bounded review suggestions without content or free-form metadata."""
+    care = report["deep"]
+    if care is None:
+        return ["Deep scan unavailable. Check the database diagnostics."]
+    lines = [
+        f"FTS coverage: {care['active_indexed']}/{report['by_status']['active']} "
+        "active records with matching index rows",
+        f"Current records: {care['current_records']} | stale derived: {care['stale_derived']} "
+        f"| eligibility changed since review: {care['eligibility_changed_since_review']} "
+        f"| duplicate groups: {care['duplicate_groups']}",
+        f"Potential contradictions: {care['potential_contradictions']} "
+        f"(checked {care['contradiction_records_checked']}/"
+        f"{care['contradiction_records_eligible']} eligible stateful records, newest first, "
+        f"skipped {care['contradiction_records_too_long']} over "
+        f"{care['contradiction_char_limit']} characters)",
+    ]
+    if care["suggestions"]:
+        lines.append("Suggestions require human approval. No changes made.")
+        for item in care["suggestions"]:
+            ids = ", ".join(item["memory_ids"])
+            if item["ids_omitted"]:
+                ids += f" (+{item['ids_omitted']} more)"
+            action = item["action"].replace("_", " ").capitalize()
+            reason = item["reason"].replace("_", " ")
+            lines.append(f"  {action} ({reason}): {ids}")
+        if care["suggestions_omitted"]:
+            lines.append(f"Additional suggestions: {care['suggestions_omitted']}")
+    return lines

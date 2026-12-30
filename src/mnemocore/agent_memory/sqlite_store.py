@@ -119,6 +119,20 @@ if TYPE_CHECKING:
 _T = TypeVar("_T")
 
 
+def _checkpoint_after_write(connection: sqlite3.Connection) -> None:
+    """Try truncation without waiting for readers under the operation lock.
+
+    Every later write retries. Restore the pooled connection's timeout for
+    regular transactions. Physical erasure has its own mandatory checkpoints.
+    """
+    timeout = int(connection.execute("PRAGMA busy_timeout").fetchone()[0])
+    try:
+        connection.execute("PRAGMA busy_timeout=0")
+        connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    finally:
+        connection.execute(f"PRAGMA busy_timeout={timeout}")
+
+
 def _with_conn(
     path: Path,
     operation: Callable[[sqlite3.Connection], _T],
@@ -425,9 +439,11 @@ class SQLiteMemoryStore:
                         and not conn.in_transaction
                     ):
                         try:
-                            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                            _checkpoint_after_write(conn)
                         except sqlite3.Error:
-                            pass
+                            # The write already committed. Retire the connection
+                            # in case even restoring its busy timeout failed.
+                            self._conn_holder.close()
                     return result
 
             worker_task = asyncio.create_task(asyncio.to_thread(run_locked))

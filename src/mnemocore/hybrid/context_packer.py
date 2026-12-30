@@ -440,7 +440,7 @@ def _greedy_select(
     skipped_redundant = 0
     skipped_over_budget = 0
 
-    def rank(cand: _Candidate) -> tuple[float, float, str]:
+    def rank(cand: _Candidate) -> tuple[float, float, str, str]:
         gain = _marginal_gain(
             cand,
             token_counts,
@@ -448,8 +448,8 @@ def _greedy_select(
             term_weights=term_weights,
         )
         scaled = gain / (cand.cost**alpha) if alpha > 0.0 else gain
-        # Maximize scaled gain, break ties by relevance score then item_id.
-        return (-scaled, -cand.item.score, cand.item.item_id)
+        # A generated ID should only decide between equivalent texts.
+        return (-scaled, -cand.item.score, cand.item.content, cand.item.item_id)
 
     while remaining:
         last_selected = selected[-1] if selected else None
@@ -593,8 +593,12 @@ def pack_context(
         if obj > best_singleton_obj or (
             obj == best_singleton_obj
             and best_singleton is not None
-            and (-cand.item.score, cand.item.item_id)
-            < (-best_singleton.item.score, best_singleton.item.item_id)
+            and (-cand.item.score, cand.item.content, cand.item.item_id)
+            < (
+                -best_singleton.item.score,
+                best_singleton.item.content,
+                best_singleton.item.item_id,
+            )
         ):
             best_singleton = cand
             best_singleton_obj = obj
@@ -619,7 +623,7 @@ def pack_context(
 
     top_hit = min(
         fitting_singletons,
-        key=lambda c: (-c.item.score, c.cost, c.item.item_id),
+        key=lambda c: (-c.item.score, c.cost, c.item.content, c.item.item_id),
         default=None,
     )
     if (

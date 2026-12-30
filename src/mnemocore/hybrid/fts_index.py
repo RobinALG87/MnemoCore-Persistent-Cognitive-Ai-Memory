@@ -523,7 +523,7 @@ class ScopedFTSIndex:
         # Fallback in-memory corpus: memory_id -> weighted term frequency
         # (content tokens count 1, keyword tokens KEYWORD_COLUMN_WEIGHT).
         self._fallback_docs: dict[str, dict[str, float]] = {}
-        self._fallback_arrival: dict[str, tuple[int, int]] = {}
+        self._fallback_arrival: dict[str, tuple[int, int, str]] = {}
         self._fallback_lengths: dict[str, float] = {}
         self._doc_count = 0
 
@@ -952,7 +952,7 @@ class ScopedFTSIndex:
                 weights[token] = weights.get(token, 0.0) + KEYWORD_COLUMN_WEIGHT
             length += KEYWORD_COLUMN_WEIGHT * len(keyword_tokens)
         self._fallback_docs[record.id] = weights
-        self._fallback_arrival[record.id] = _arrival(record)
+        self._fallback_arrival[record.id] = (*_arrival(record), record.content)
         self._fallback_lengths[record.id] = length
 
     def delete(self, memory_id: str) -> None:
@@ -1287,7 +1287,7 @@ class ScopedFTSIndex:
                        observed, created
                 FROM fts_memories
                 WHERE fts_memories MATCH ?
-                ORDER BY rank_score ASC, observed DESC, created DESC, memory_id ASC
+                ORDER BY rank_score ASC, observed DESC, created DESC, content ASC, memory_id ASC
                 LIMIT ?
                 """,
                 (KEYWORD_COLUMN_WEIGHT, fts_expr, limit),
@@ -1320,7 +1320,7 @@ class ScopedFTSIndex:
             (float(rval), -meta[int(rid)][1], -meta[int(rid)][2], meta[int(rid)][0])
             for rid, rval in raw
         ]
-        enriched.sort()
+        enriched.sort(key=lambda hit: (*hit[:3], self._mem_content[hit[3]], hit[3]))
         return [
             (mid, rval, -neg_obs, -neg_crt)
             for rval, neg_obs, neg_crt, mid in enriched[:limit]
@@ -1388,6 +1388,7 @@ class ScopedFTSIndex:
                         -kv[1],
                         -arrivals[kv[0]][0],
                         -arrivals[kv[0]][1],
+                        self._mem_content.get(kv[0], ""),
                         kv[0],
                     ),
                 )[:limit]
@@ -1492,10 +1493,12 @@ class ScopedFTSIndex:
             if matched_any:
                 scored.append((bm25_val, memory_id))
 
-        scored.sort(key=lambda item: item[1])
-        scored.sort(
-            key=lambda item: (item[0], self._fallback_arrival[item[1]]), reverse=True
-        )
+        def rank(item: tuple[float, str]) -> tuple[float, int, int, str, str]:
+            score, mid = item
+            observed, created, content = self._fallback_arrival[mid]
+            return (-score, -observed, -created, content, mid)
+
+        scored.sort(key=rank)
         top_hits = scored[:limit]
         scaled = _calibrated_scores(
             [bm25_val for bm25_val, _ in top_hits],

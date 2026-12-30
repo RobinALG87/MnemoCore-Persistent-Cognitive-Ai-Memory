@@ -22,6 +22,7 @@ from collections.abc import (
 from collections.abc import Set as AbstractSet
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from mnemocore.agent_memory import (
@@ -42,10 +43,10 @@ from mnemocore.agent_memory import (
     utc_now,
 )
 from mnemocore.agent_memory.context import (
-    holds_now,
     neutralize_source_revised_marker,
     source_revision_marker,
 )
+from mnemocore.agent_memory.errors import ScopeError
 from mnemocore.agent_memory.models import (
     MAX_IDENTIFIER_LENGTH,
     SourceRevision,
@@ -55,7 +56,11 @@ from mnemocore.agent_memory.sqlite_revision import (
     DEFAULT_MAX_LINEAGE_DEPTH,
     MAX_LINEAGE_DEPTH,
 )
-from mnemocore.agent_memory.sqlite_store import store_read
+from mnemocore.agent_memory.sqlite_store import (
+    SQLiteMemoryStore,
+    _read_snapshot,
+    store_read,
+)
 from mnemocore.agent_memory.sqlite_writes import supersede_neighbors
 from mnemocore.agent_memory.untrusted import (
     escape_tags,
@@ -649,14 +654,19 @@ def split_corrections(
 
 
 async def _records_that_hold(
-    memory: AgentMemory, scope: MemoryScope, active: Sequence[MemoryRecord]
+    memory: AgentMemory,
+    scope: MemoryScope,
+    active: Sequence[MemoryRecord],
+    *,
+    moment: datetime | None = None,
 ) -> list[MemoryRecord]:
     """Return *active* with the old value of each correction that comes later."""
     read = store_read(memory._store, "replaced_after")
     if read is None:
         return list(active)
     # A replacement made just now may start within the same second.
-    moment = utc_now() + timedelta(seconds=1)
+    if moment is None:
+        moment = utc_now() + timedelta(seconds=1)
     still_valid, not_yet = split_corrections(await read(scope, moment), moment)
     return [r for r in (*active, *still_valid) if r.id not in not_yet]
 
@@ -960,6 +970,7 @@ def render_session_brief_data(
     max_chars: int = DEFAULT_SESSION_BRIEF_MAX_CHARS,
     include_all: bool = False,
     total_active_count: int | None = None,
+    moment: datetime | None = None,
 ) -> dict[str, Any]:
     """Build a deterministic, byte-stable session brief payload from pure data.
 
@@ -968,7 +979,9 @@ def render_session_brief_data(
     observation counts from its header so unrelated observation/fact writes
     never invalidate prompt-cache prefixes.  With ``include_all=True``,
     remaining active records are included up to *max_chars* and ``complete`` is
-    True when every active record and block fit.
+    True when every active record and block fit. Here "active" means effective
+    at *moment*, including still-valid predecessors and excluding future or
+    expired records. A SQL-filtered caller supplies that count across all kinds.
     """
     if (
         isinstance(max_chars, bool)
@@ -982,9 +995,16 @@ def render_session_brief_data(
     rev_map: Mapping[str, SourceRevision] = (
         revisions if isinstance(revisions, Mapping) else {}
     )
-    now = utc_now()
+    now = moment if moment is not None else utc_now()
     live_records = [
-        r for r in records if holds_now(r) and (r.valid_to is None or r.valid_to > now)
+        r
+        for r in records
+        if (r.valid_from is None or r.valid_from <= now)
+        and (r.valid_to is None or r.valid_to > now)
+        and (
+            r.status is MemoryStatus.ACTIVE
+            or (r.status is MemoryStatus.SUPERSEDED and r.valid_to is not None)
+        )
     ]
     active_total = (
         len(live_records) if total_active_count is None else total_active_count
@@ -1167,6 +1187,27 @@ def brief_ids_to_check(
     return missing
 
 
+_BRIEF_READS = ("list_blocks", "list", "source_revisions")
+_NATIVE_BRIEF_READS = tuple(
+    (cls, name, getattr(cls, name))
+    for cls in (AgentMemory, SQLiteMemoryStore)
+    for name in _BRIEF_READS
+) + ((SQLiteMemoryStore, "replaced_after", SQLiteMemoryStore.replaced_after),)
+
+
+def _native_brief_reads(memory: AgentMemory) -> bool:
+    """Direct SQL must not bypass a custom store's or client's filtered reads."""
+    for cls, name, native in _NATIVE_BRIEF_READS:
+        owner = memory if cls is AgentMemory else memory._store
+        method = getattr(owner, name, None)
+        if (
+            getattr(method, "__self__", None) is not owner
+            or getattr(method, "__func__", None) is not native
+        ):
+            return False
+    return True
+
+
 async def build_session_brief(
     memory: AgentMemory,
     scope: MemoryScope,
@@ -1176,10 +1217,33 @@ async def build_session_brief(
     max_depth: int = DEFAULT_MAX_LINEAGE_DEPTH,
 ) -> dict[str, Any]:
     """Compile a deterministic, pure-SQLite session brief for *scope*."""
+    if scope != memory._scope:
+        raise ScopeError("session brief scope does not match the AgentMemory scope")
     depth = validate_max_lineage_depth(max_depth, "max_depth")
+    if isinstance(memory._store, SQLiteMemoryStore) and _native_brief_reads(memory):
+        from mnemocore.cli.session_brief import _brief_from_snapshot
+
+        memory._ensure_open()
+
+        def read(path: Path) -> dict[str, Any]:
+            with _read_snapshot(path) as conn:
+                return _brief_from_snapshot(
+                    conn,
+                    path,
+                    memory._scope,
+                    max_chars=max_chars,
+                    include_all=include_all,
+                    max_depth=depth,
+                )
+
+        return await memory._store._run(read)
+
+    moment = utc_now()
     blocks = await memory.list_blocks()
     active_records = await list_all(memory, status=MemoryStatus.ACTIVE)
-    active_records = await _records_that_hold(memory, scope, active_records)
+    active_records = await _records_that_hold(
+        memory, scope, active_records, moment=moment
+    )
     can_check = source_revisions_available(memory)
     passes = 0
     checked: set[str] = set()
@@ -1191,7 +1255,7 @@ async def build_session_brief(
             revisions=revisions,
             max_chars=max_chars,
             include_all=include_all,
-            total_active_count=len(active_records),
+            moment=moment,
         )
         passes += 1
         unchecked = brief_ids_to_check(brief, active_records, checked, passes)
@@ -1313,7 +1377,6 @@ def export_jsonl_records_sync(
     memory: SyncAgentMemory, *, allow_secrets: bool = False
 ) -> list[dict[str, Any]]:
     """Read plain records from the CLI client's bound scope."""
-    from mnemocore.agent_memory.sqlite_store import SQLiteMemoryStore
 
     async def read(client: AgentMemory) -> list[dict[str, Any]]:
         client._ensure_open()

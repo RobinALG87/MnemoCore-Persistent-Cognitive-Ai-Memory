@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from mnemocore._surface import (
+    fetch_source_revisions,
     serialize_record,
     supersede_memory,
     validate_identifier_text,
@@ -270,12 +271,18 @@ async def recall(request: Request, body: V3RecallRequest):
         response = await runtime.recall_with_plan(
             scope, body.query, limit=body.limit, drop_empty_time_window=True
         )
+        revisions = await fetch_source_revisions(
+            runtime._memory, [hit.memory.id for hit in response.results]
+        )
         return {
             "scope_key": scope.scope_key,
             **({"time_window_dropped": True} if response.time_window_dropped else {}),
+            **({"weak_match": True} if response.weak_match else {}),
             "results": [
                 {
-                    "memory": serialize_record(result.memory),
+                    "memory": serialize_record(
+                        result.memory, source_revision=revisions.get(result.memory.id)
+                    ),
                     "score": result.score,
                     "scoring_version": result.scoring_version,
                     "score_components": dict(result.score_components),
@@ -330,7 +337,13 @@ async def get(memory_id: str, request: Request, scope: V3ScopeRequest = Depends(
     factory, runtime = await _open(request, exact_scope)
     try:
         record = await runtime.get(memory_id)
-        return {"scope_key": exact_scope.scope_key, "memory": serialize_record(record)}
+        revisions = await fetch_source_revisions(runtime._memory, [record.id])
+        return {
+            "scope_key": exact_scope.scope_key,
+            "memory": serialize_record(
+                record, source_revision=revisions.get(record.id)
+            ),
+        }
     except MemoryNotFoundError as error:
         raise HTTPException(status_code=404, detail="memory not found") from error
     finally:

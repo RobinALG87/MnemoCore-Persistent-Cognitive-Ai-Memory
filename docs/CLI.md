@@ -1,6 +1,6 @@
 # MnemoCore CLI Reference
 
-> **Version**: 8.3.0 &nbsp;|&nbsp; **Entry Points**: `mnemocore-v3`, `mnemocore-cli`, or `python -m mnemocore.cli.v3_cli` &nbsp;|&nbsp; **Dependencies**: Zero (Python 3.10+ stdlib)
+> **Version**: 8.4.0 &nbsp;|&nbsp; **Entry Points**: `mnemocore-v3`, `mnemocore-cli`, or `python -m mnemocore.cli.v3_cli` &nbsp;|&nbsp; **Dependencies**: Zero (Python 3.10+ stdlib)
 
 `mnemocore-v3` is MnemoCore's local-first, zero-daemon command-line interface for exact-scope bitemporal SQLite memory, pinned core blocks, cache-stable context compilation, quarantine and lineage inspection, audit-journal verification, portable bundles, and stdio MCP hosting.
 
@@ -28,18 +28,19 @@ python -m mnemocore.cli.v3_cli --help
 | Command | Arguments and options | Description |
 | --- | --- | --- |
 | `mnemocore-v3 remember` | `<content>` `--kind` `--confidence` `--metadata` `--idempotency-key` `--source` `--keyword` `--valid-from` `--valid-to` | Persist a new memory. |
+| `mnemocore-v3 suggest-update` | `<content>` `--previous-id` | Preview a possible correction in this scope without changing the database. |
 | `mnemocore-v3 supersede` | `<memory_id>` `<content>` `--effective-at` `--reason` `--confidence` `--metadata` `--idempotency-key` | Replace an active memory (all kinds except episode) with a new value, keeping the old one in history. |
 | `mnemocore-v3 get` | `<memory_id>` | Show one memory record by ID. |
 | `mnemocore-v3 forget` | `<memory_id>` `--reason` | Soft-forget an active or superseded memory: hidden from recall, text stays in SQLite. |
 | `mnemocore-v3 erase` | `<memory_ids>` `--cascade` `--erase-blocks` `--dry-run` `--yes` | Physically erase memories from SQLite and the hybrid sidecar (dry-run by default). |
-| `mnemocore-v3 recall` | `<query>` `--language` `--limit` `--kind` `--max-depth` | Search memories using hybrid lexical + HDV retrieval. |
+| `mnemocore-v3 recall` | `<query>` `--language` `--semantic` `--semantic-model` `--semantic-weight` `--limit` `--kind` `--max-depth` | Search memories using hybrid lexical + HDV retrieval. |
 | `mnemocore-v3 recall-hook` | `--language` `--limit` `--max-chars` `--model` | Print the memories that answer a prompt, for a coding client's UserPromptSubmit hook (event as JSON on stdin). |
 | `mnemocore-v3 history` | `<memory_id>` `--no-chain` | Show audit/event history and revision chain for a memory ID. |
 | `mnemocore-v3 list` | `--status` `--kind` `--limit` `--offset` `--max-depth` | List memories in the bound scope. |
 | `mnemocore-v3 session-brief` | `--max-chars` `--include-all` `--max-depth` | Print a compact, byte-stable SessionStart brief of pinned blocks and standing rules (strictly read-only). |
-| `mnemocore-v3 doctor` | `--strict` | Run strictly read-only environment, scope, and integrity diagnostics. |
+| `mnemocore-v3 doctor` | `--deep` `--strict` | Run strictly read-only environment, scope, and integrity diagnostics. |
 | `mnemocore-v3 stats` | - | Show memory counts by status and kind for the bound scope. |
-| `mnemocore-v3 mcp` | `--allow-write` `--allow-export` `--model` `--admission` `--memory-review` `--review-approved-ids` `--review-approved-file` `--review-max-notes` `--review-max-input-tokens` `--review-max-output-tokens` `--review-max-per-session` `--candidate-budget` `--language` `--tools` `--response-format` `--max-total-chars` `--later-related` `--max-payload-bytes` | Run the zero-daemon v3 stdio MCP server. |
+| `mnemocore-v3 mcp` | `--allow-write` `--allow-export` `--model` `--admission` `--memory-review` `--review-approved-ids` `--review-approved-file` `--review-max-notes` `--review-max-input-tokens` `--review-max-output-tokens` `--review-max-per-session` `--semantic` `--semantic-model` `--semantic-weight` `--candidate-budget` `--language` `--tools` `--response-format` `--max-total-chars` `--later-related` `--max-payload-bytes` | Run the zero-daemon v3 stdio MCP server. |
 | `mnemocore-v3 verify` | - | Verify the SHA-256 hash-chained audit journal for the scope. |
 | `mnemocore-v3 manifest` | - | Emit the content-free self-hashing store manifest. |
 | `mnemocore-v3 dream` | `--similarity` `--batch-size` `--max-clusters` `--max-usd` `--model` `--include-superseded` | Plan a bounded, offline memory-dreaming pass (no model calls). |
@@ -64,6 +65,44 @@ python -m mnemocore.cli.v3_cli --help
 
 Scope and output options (`--db`, `--tenant`, `--user`, `--agent`, `--workspace`, `--json`) apply to every command and are omitted from the options column.
 <!-- END GENERATED: cli-commands -->
+
+## Reviewing memories and searches
+
+Use the same database and scope options on each command.
+
+```bash
+mnemocore-v3 --db team.db --workspace iris doctor --deep
+mnemocore-v3 --db team.db --workspace iris session-brief
+mnemocore-v3 --db team.db --workspace iris suggest-update "The cache limit is 600 MB."
+mnemocore-v3 --db team.db --workspace iris suggest-update "The cache limit is 600 MB." --previous-id FULL_ID
+```
+
+- `doctor --deep` checks active index coverage, duplicate groups, source revisions and possible conflicts. It reports counts and sample IDs without printing memory text. Conflict checks cover up to 64 recent eligible records of at most 2,048 characters each. Check the reported coverage and omitted counts before drawing conclusions.
+- `session-brief` reads pinned blocks, current rules and their source status in one SQLite snapshot. Future and expired entries stay out even with `--include-all`. Custom stores can provide weaker consistency.
+- `suggest-update` previews a change. If it cannot identify one current candidate, supply the full ID from the same scope. Treat the displayed text as untrusted. Check the old value and sources, then use a separate `supersede` command with a complete statement only if approved. The preview reserves nothing.
+
+### Reading search results
+
+`weak_match` signals weak evidence when automatic abstention is off. Results remain visible.
+With rewordings, every wording that returned results must have weak support for the flag to appear.
+Semantic searches omit this lexical warning. A missing warning never proves that an answer is correct.
+In MCP, inspect `later_related` for possible changes, including requests that may never have been applied.
+REST recall and individual reads now report source revisions for derived memories.
+Read the source before relying on an outdated summary.
+
+### Local embeddings
+
+```bash
+python -m pip install -e ".[semantic]"
+mnemocore-v3 --db team.db --workspace iris recall "where was the vehicle repaired" --semantic
+mnemocore-v3 --db team.db --workspace iris mcp --semantic --semantic-weight 0.5
+```
+
+The operator opts in at startup. First use may download the English model
+`BAAI/bge-small-en-v1.5`. Use `--semantic-model` for another FastEmbed model and
+`--semantic-weight` for a weight above zero and at most one (default 0.5).
+Both options require `--semantic`. MCP tool calls cannot enable downloads.
+For Swedish lexical retrieval, use `--language sv`.
 
 ---
 
@@ -146,7 +185,7 @@ echo '{"hook_event_name": "UserPromptSubmit", "prompt": "Which SQLite journal mo
 | `--language` | `default` | Search profile, as for `recall`. |
 | `--model` | *(none)* | Leave out records that are hidden for this model ID. |
 
-- **Output:** one JSON object per line between `<<<UNTRUSTED_STORED_CONTENT:RECALL>>>` and `<<<END_UNTRUSTED_STORED_CONTENT>>>`. The entries are those of a compact [`memory_search`](API.md#search-responses): long texts are cut to the passages that match, and an entry with `later_than` points to a newer memory that may have changed a value. Lists of sources that take much room are named in `left_out` instead. Question sentences in a longer prompt are also searched on their own. A date counts in a question, or when the prompt is a single sentence; one mentioned in passing hides nothing.
+- **Output:** compact plain-text lines between `<<<UNTRUSTED_STORED_CONTENT:RECALL>>>` and `<<<END_UNTRUSTED_STORED_CONTENT>>>` (`[1]`, `[L1->1]`, matching compact [`memory_search`](API.md#search-responses)). Long texts are cut to the passages that match, and `[L1->1]` lines point to newer memories that may have changed a value. Multi-question prompts are split into individual questions (preserving common abbreviations like `t.ex.`, `kl.`, `e.g.`, and dotted identifiers like `v2.4.1`) and searched separately, merging their top hits fairly. A date counts in a question, or when the prompt is a single sentence; one mentioned in passing hides nothing.
 - **Silent when it has nothing to add:** for any other event, for a prompt with fewer than two search words, when no memory shares two of them, when those it shares are common in the database or a small part of the question, and when the database does not exist. Common words, single letters and digits, and parts of longer words do not count. Chinese and Japanese sentences have no spaces between their words and count as one word, so such prompts get nothing; the agent can still search.
 - **Read-only and local:** it does not change a memory, does not create or upgrade a database, does not store the prompt, and makes no network or model calls. For a database of an older version it ends with an error; `mnemocore-v3 stats` upgrades it.
 - **Never stops a prompt:** every failure, a misspelled command or option included, exits with `1` and a line on `stderr`. Exit code `2` would make the client reject what the user wrote. **MnemoCore before 8.0.0 does exit with `2`, because it does not know the command.**
@@ -469,4 +508,4 @@ The options column of the generated command table above lists the forwarded flag
 | `--tools {core,all}` | `core` | Tools listed to the client. `core`: `memory_search`, `memory_get`, `memory_history`, and with `--allow-write` also `memory_remember`, `memory_supersede`, `memory_forget`, `memory_revalidate`, with `--allow-export` also `memory_export`. `all` adds the tools for operators and integrations, and the options that `core` leaves out of the list. The flag shortens the list and is no access control: an unlisted tool can still be called if the other flags permit it, and an unlisted option is still accepted. |
 | `--response-format {full,compact}` | `compact` | Default `memory_search` payload. `compact` leaves out values at their default, component scores and metadata other than provenance. |
 | `--max-total-chars N` | `6000` | Characters of stored text in one `memory_search` response, shared by its results. Longer texts are cut to the passages that match best. `0`: no limit. |
-| `--later-related N` | `2` | How many newer memories (0 to 5) `memory_search` may point to in `later_related`, on top of the limit above (at most 240 characters each). |
+| `--later-related N` | `2` | Per-question cap (`0` to `5`) on indirect newer-update hints in `later_related` (plus up to one newer direct answer per question, capped at `8` total across multi-part queries), on top of `--max-total-chars` (at most 240 characters each). |

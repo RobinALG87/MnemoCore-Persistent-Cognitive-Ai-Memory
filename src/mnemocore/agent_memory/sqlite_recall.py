@@ -31,7 +31,7 @@ from .sqlite_explain import (
 )
 from .sqlite_writes import _SELECT_WITH_PRIOR_INTERVAL, _connection_scope
 from .stopwords import DEFAULT_STOPWORDS
-from .timeline import normalize_timeline_query
+from .timeline import snapshot_timeline_query
 
 _MAX_QUERY_LENGTH = 100_000
 _MAX_FTS_TOKENS = 64
@@ -40,6 +40,12 @@ _MIN_PREFIX_TERM_LENGTH = 4
 _ID_CHUNK_SIZE = 500
 _MATCH_WINDOW_FACTOR = 4
 _MAX_CANDIDATES = 1_000_000
+
+
+def _tie_order(table: str) -> str:
+    """Keep lexical cutoffs reproducible even across freshly assigned UUIDs."""
+    observed = _legacy_compatible_timestamp_sql(f"{table}.observed_at")
+    return f"{observed} DESC, {table}.content ASC, {table}.id ASC"
 
 
 def _fts_match_query(query: str) -> str:
@@ -89,31 +95,36 @@ def _ranked_content_ids(
     # Rank inside the FTS table and look up only the best matches there: common
     # words match thousands of rows, and each lookup reads a full row.
     window = limit * _MATCH_WINDOW_FACTOR
-    ranked = [
-        row["memory_id"]
-        for row in connection.execute(
-            """
-            SELECT memory_id FROM memory_fts WHERE memory_fts MATCH ?
-            ORDER BY bm25(memory_fts) ASC, memory_id ASC LIMIT ?
-            """,
-            (match, window),
-        )
-    ]
-    passing: set[str] = set()
-    for start in range(0, len(ranked), _ID_CHUNK_SIZE):
-        chunk = ranked[start : start + _ID_CHUNK_SIZE]
-        placeholders = ", ".join("?" for _ in chunk)
-        passing.update(
+    ranked = connection.execute(
+        "SELECT memory_id, rank FROM memory_fts WHERE memory_fts MATCH ? "
+        "ORDER BY rank LIMIT ?",
+        (match, window + 1),
+    ).fetchall()
+    passing: list[str] = []
+    for start in range(0, min(len(ranked), window), _ID_CHUNK_SIZE):
+        end = min(start + _ID_CHUNK_SIZE, window)
+        # A tie across a chunk or window boundary needs the full join below.
+        if end < len(ranked) and ranked[end - 1]["rank"] == ranked[end]["rank"]:
+            break
+        scores = {row["memory_id"]: row["rank"] for row in ranked[start:end]}
+        placeholders = ", ".join("?" for _ in scores)
+        # SQLite orders ties without sending potentially long texts to Python.
+        chunk = [
             row["id"]
             for row in connection.execute(
                 f"SELECT m.id FROM memories AS m "
-                f"WHERE {filters} AND m.id IN ({placeholders})",
-                (*filter_values, *chunk),
+                f"WHERE {filters} AND m.id IN ({placeholders}) "
+                f"ORDER BY {_tie_order('m')}",
+                (*filter_values, *scores),
             )
-        )
-    if len(passing) >= limit or len(ranked) < window:
-        return [memory_id for memory_id in ranked if memory_id in passing][:limit]
-    # Other scopes, statuses or kinds filled the window, so look up every match.
+        ]
+        passing.extend(sorted(chunk, key=scores.__getitem__))
+        if len(passing) >= limit:
+            return passing[:limit]
+    else:
+        if len(ranked) <= window:
+            return passing
+    # A boundary tie or other scopes, statuses or kinds filled the window.
     # CROSS JOIN pins the join order: the FTS match drives, never a scan.
     return [
         row["id"]
@@ -122,7 +133,7 @@ def _ranked_content_ids(
             SELECT m.id FROM memory_fts CROSS JOIN memories AS m
                 ON m.id = memory_fts.memory_id
             WHERE memory_fts MATCH ? AND {filters}
-            ORDER BY bm25(memory_fts) ASC, m.id ASC LIMIT ?
+            ORDER BY bm25(memory_fts) ASC, {_tie_order("m")} LIMIT ?
             """,
             (match, *filter_values, limit),
         )
@@ -185,14 +196,14 @@ def _lexical_candidates(
             keyword_rows = connection.execute(
                 f"""
                 SELECT id FROM (
-                    SELECT m.id AS id, m.created_at AS created_at,
+                    SELECT m.id, m.observed_at, m.content,
                            {keyword_hits} AS hits
                     FROM memories AS m
                     WHERE {filters.replace("+m.", "m.")}
                       AND instr(m.metadata_json, ?) > 0
-                )
+                ) AS matches
                 WHERE hits > 0
-                ORDER BY hits DESC, created_at DESC, id DESC LIMIT ?
+                ORDER BY hits DESC, {_tie_order("matches")} LIMIT ?
                 """,
                 (*keyword_terms, *filter_values, f'"{RECALL_KEYWORDS_KEY}"', limit),
             ).fetchall()
@@ -474,7 +485,7 @@ def _fts_candidate_provider(
           AND ({validity_from_value_sql} IS NULL OR {valid_from_sql} <= ?)
           AND ({validity_to_value_sql} IS NULL OR {valid_to_sql} > ?)
           {kind_clause}
-        ORDER BY bm25(memory_fts) ASC, memories.id ASC LIMIT ?
+        ORDER BY bm25(memory_fts) ASC, {_tie_order("memories")} LIMIT ?
     """
     full_parameters: list[Any] = [
         match_query,
@@ -519,6 +530,7 @@ def _fts_candidate_provider(
             stage2_sql = f"""
                 WITH ranked(memory_id, bm25_raw) AS (VALUES {values_ph})
                 SELECT memories.*, ranked.bm25_raw AS bm25_raw,
+                       {_legacy_compatible_timestamp_sql("memories.observed_at")} AS observed_sort,
                        lifecycle.status AS lifecycle_status,
                        {validity_from_value_sql} AS lifecycle_valid_from,
                        {validity_to_value_sql} AS lifecycle_valid_to,
@@ -535,7 +547,6 @@ def _fts_candidate_provider(
                   AND ({validity_from_value_sql} IS NULL OR {valid_from_sql} <= ?)
                   AND ({validity_to_value_sql} IS NULL OR {valid_to_sql} > ?)
                   {kind_clause}
-                ORDER BY ranked.bm25_raw ASC, memories.id ASC
             """
             stage2_rows.extend(
                 conn.execute(
@@ -553,12 +564,13 @@ def _fts_candidate_provider(
                     ),
                 ).fetchall()
             )
-        if len(stage1) > pair_chunk_size:
-            stage2_rows.sort(key=lambda r: (float(r["bm25_raw"]), str(r["id"])))
-
         cutoff = float(stage1[-1]["bm25_raw"])
         strictly_better = sum(1 for r in stage2_rows if float(r["bm25_raw"]) < cutoff)
         if strictly_better >= fetch_limit or len(stage1) < window:
+            # Stable sorts across all chunks, matching the full join's tie order.
+            stage2_rows.sort(key=lambda r: (r["content"], r["id"]))
+            stage2_rows.sort(key=lambda r: r["observed_sort"], reverse=True)
+            stage2_rows.sort(key=lambda r: r["bm25_raw"])
             return stage2_rows[:fetch_limit]
 
         return conn.execute(full_sql, full_parameters).fetchall()
@@ -634,7 +646,7 @@ def _recall(
         raise ValidationError("limit must be between 1 and 1000")
     normalized_kinds = _normalize_memory_kinds(kinds)
 
-    valid_timestamp, known_timestamp = normalize_timeline_query(
+    valid_timestamp, known_timestamp = snapshot_timeline_query(
         as_of=as_of,
         valid_at=valid_at,
         known_at=known_at,

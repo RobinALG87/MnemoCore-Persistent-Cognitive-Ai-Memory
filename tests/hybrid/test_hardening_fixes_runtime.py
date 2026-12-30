@@ -287,7 +287,7 @@ def test_m1_find_later_excludes_future_supersede_replacements(db: Path) -> None:
             effective_at=_in_days(60).isoformat(),
         )
         standalone = memory.remember(
-            "Office rent conference budget is 100 kSEK in Oslo.",
+            "Office rent 100 kSEK -> 115 kSEK in Oslo.",
             kind=MemoryKind.FACT,
             valid_from=_in_days(40).isoformat(),
         )

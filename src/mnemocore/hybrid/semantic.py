@@ -10,6 +10,7 @@ with :class:`ScopedEmbeddingCache`, or opt into local ONNX embeddings with
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import itertools
 import math
@@ -530,6 +531,48 @@ class ScopedEmbeddingCache:
             )
 
 
+DEFAULT_LOCAL_MODEL = "BAAI/bge-small-en-v1.5"
+
+
+def add_semantic_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--semantic",
+        action="store_true",
+        help="Enable local FastEmbed search (requires mnemocore[semantic], downloads the model on first use).",
+    )
+    parser.add_argument(
+        "--semantic-model",
+        help=f"FastEmbed model with --semantic (default: {DEFAULT_LOCAL_MODEL}).",
+    )
+    parser.add_argument(
+        "--semantic-weight",
+        type=float,
+        help="Semantic contribution with --semantic, in (0, 1] (default: 0.5).",
+    )
+
+
+def local_search_options(
+    args: argparse.Namespace,
+) -> tuple[SemanticEmbedder | None, float]:
+    """Only operator configuration can trigger a model download."""
+    if not args.semantic:
+        if args.semantic_model is not None or args.semantic_weight is not None:
+            raise ValueError(
+                "--semantic-model and --semantic-weight require --semantic"
+            )
+        return None, 0.0
+    weight = 0.5 if args.semantic_weight is None else args.semantic_weight
+    if not 0 < weight <= 1:
+        raise ValueError("--semantic-weight must be in (0, 1]")
+    model = DEFAULT_LOCAL_MODEL if args.semantic_model is None else args.semantic_model
+    try:
+        return FastEmbedAdapter(model), weight
+    except ImportError as exc:
+        raise ValueError(str(exc)) from exc
+    except (RuntimeError, ValueError, OSError) as exc:
+        raise ValueError(f"Cannot load local embedding model: {exc}") from exc
+
+
 class FastEmbedAdapter:
     """Optional local ONNX semantic embedder backed by ``fastembed``.
 
@@ -539,7 +582,7 @@ class FastEmbedAdapter:
 
     def __init__(
         self,
-        model_name: str = "BAAI/bge-small-en-v1.5",
+        model_name: str = DEFAULT_LOCAL_MODEL,
         **kwargs: Any,
     ) -> None:
         if not isinstance(model_name, str) or not model_name.strip():

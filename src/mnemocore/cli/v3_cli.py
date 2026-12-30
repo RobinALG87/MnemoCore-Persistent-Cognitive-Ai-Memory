@@ -72,7 +72,7 @@ from mnemocore.agent_memory.recall_keywords import (
     normalize_recall_keywords,
 )
 from mnemocore.agent_memory.untrusted import strip_invisible
-from mnemocore.cli import doctor, recall_hook, session_brief
+from mnemocore.cli import doctor, recall_hook, session_brief, suggest_update
 from mnemocore.hybrid import (
     DecayConfig,
     DreamError,
@@ -80,6 +80,7 @@ from mnemocore.hybrid import (
     SyncHybridMemoryRuntime,
 )
 from mnemocore.hybrid.fts_index import SEARCH_LANGUAGES
+from mnemocore.hybrid.semantic import add_semantic_options, local_search_options
 from mnemocore.mcp import v3_stdio
 from mnemocore.mcp.v3_stdio import DEFAULT_DB_PATH
 
@@ -313,6 +314,17 @@ def build_parser() -> argparse.ArgumentParser:
             help=f"Optional ISO-8601 time at which the statement {what} being true.",
         )
 
+    p_suggest = subparsers.add_parser(
+        "suggest-update",
+        help="Preview a possible correction in this scope without changing the database.",
+    )
+    _add_common_options(p_suggest, suppress_defaults=True)
+    p_suggest.add_argument("content", help="Proposed statement or short correction.")
+    p_suggest.add_argument(
+        "--previous-id",
+        help="Exact ID of the current memory. Supply this for short or ambiguous replies.",
+    )
+
     p_supersede = subparsers.add_parser(
         "supersede",
         help="Replace an active memory (all kinds except episode) with a new value, keeping the old one in history.",
@@ -394,6 +406,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_options(p_recall, suppress_defaults=True)
     p_recall.add_argument("query", help="Search query text.")
     _add_language_option(p_recall)
+    add_semantic_options(p_recall)
     p_recall.add_argument(
         "--limit", type=int, default=10, help="Maximum hits to return (default: 10)."
     )
@@ -532,6 +545,11 @@ def build_parser() -> argparse.ArgumentParser:
         help=("Run strictly read-only environment, scope, and integrity diagnostics."),
     )
     _add_common_options(p_doctor, suppress_defaults=True)
+    p_doctor.add_argument(
+        "--deep",
+        action="store_true",
+        help="Inspect index coverage and suggest reviews of stale, duplicate or conflicting memories without changing them.",
+    )
     p_doctor.add_argument(
         "--strict",
         action="store_true",
@@ -939,6 +957,7 @@ _EXISTING_DB_REQUIRED_COMMANDS = frozenset(
         "relation",
         "restore",
         "revalidate",
+        "suggest-update",
         "supersede",
         "trace-downstream",
         "verify",
@@ -1237,6 +1256,18 @@ def main(
             )
             return 0
 
+        if args.command == "suggest-update":
+            proposal = suggest_update.preview(
+                db_path, scope, args.content, previous_id=args.previous_id
+            )
+            _emit(
+                out,
+                proposal,
+                as_json=as_json,
+                text_lines=suggest_update.format_preview(proposal),
+            )
+            return 0
+
         if args.command == "supersede":
             metadata = _parse_metadata_option(args.metadata)
             with SyncAgentMemory.open(db_path, scope=scope) as memory:
@@ -1408,6 +1439,7 @@ def main(
             if not 1 <= args.limit <= _MAX_LIMIT:
                 raise ValueError(f"--limit must be between 1 and {_MAX_LIMIT}")
             max_depth = validate_max_lineage_depth(args.max_depth, "--max-depth")
+            embedder, weight = local_search_options(args)
             with (
                 SyncAgentMemory.open(db_path, scope=scope) as memory,
                 SyncHybridMemoryRuntime(
@@ -1415,6 +1447,8 @@ def main(
                     scope=scope,
                     decay=DecayConfig.kind_aware(),
                     language=args.language,
+                    embedder=embedder,
+                    semantic_weight=weight,
                 ) as runtime,
             ):
                 kind_filter = MemoryKind(args.kind) if args.kind is not None else None
@@ -1434,6 +1468,7 @@ def main(
             payload = {
                 "scope": serialize_scope(scope),
                 "count": len(hits),
+                **({"weak_match": True} if response.weak_match else {}),
                 **(
                     {"time_window_dropped": True}
                     if response.time_window_dropped
@@ -1455,6 +1490,10 @@ def main(
                 if hits
                 else ["No matching memories found."]
             )
+            if response.weak_match and not as_json:
+                err.write(
+                    "Note: weak match. Check the source or try different wording.\n"
+                )
             if response.time_window_dropped and not as_json:
                 err.write(f"Note: {TIME_WINDOW_DROPPED}.\n")
             _emit(out, payload, as_json=as_json, text_lines=lines)
@@ -1649,7 +1688,7 @@ def main(
             return 0
 
         if args.command == "doctor":
-            doctor_report = doctor.run_doctor(db_path, scope)
+            doctor_report = doctor.run_doctor(db_path, scope, deep=args.deep)
             lines = [
                 f"Healthy: {doctor_report['healthy']}",
                 f"Python: {doctor_report['python_version']} (ok={doctor_report['python_ok']}) | "
@@ -1685,6 +1724,8 @@ def main(
                 )
             elif doctor_report["warnings"]:
                 lines.append("Warnings: " + ", ".join(doctor_report["warnings"]))
+            if args.deep:
+                lines.extend(doctor.format_deep_report(doctor_report))
             _emit(out, doctor_report, as_json=as_json, text_lines=lines)
             ok = bool(doctor_report["healthy"]) and (
                 not args.strict or not doctor_report["warnings"]

@@ -11,7 +11,13 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from mnemocore.agent_memory import AgentMemory, MemoryKind, MemoryScope, MemoryWrite
+from mnemocore.agent_memory import (
+    AgentMemory,
+    MemoryKind,
+    MemoryScope,
+    MemoryWrite,
+    sqlite_writes,
+)
 from mnemocore.agent_memory.sqlite_store import SQLiteMemoryStore
 from mnemocore.hybrid import HybridMemoryRuntime
 from mnemocore.mcp.v3_stdio import V3StdioMCPServer
@@ -19,6 +25,25 @@ from mnemocore.mcp.v3_stdio import V3StdioMCPServer
 BUDGET = 8
 SCOPE = MemoryScope(tenant_id="t", user_id="u", agent_id="a")
 NEEDLE = "The zanzibar vault code phrase is heliotrope."
+
+
+@pytest.fixture(autouse=True)
+def _monotonic_write_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Guarantee strictly increasing write timestamps on coarse OS clocks.
+
+    The warm candidate pool orders by ``created_at DESC, id DESC LIMIT budget``.
+    When ``remember(NEEDLE)`` and ``remember_many(_filler(...))`` land on the
+    same clock tick (common on Windows), random UUID tie-breaking can place
+    ``NEEDLE`` inside the warm pool instead of past ``candidate_budget``.
+    """
+    current = datetime.now(timezone.utc) - timedelta(hours=1)
+
+    def _tick() -> datetime:
+        nonlocal current
+        current += timedelta(milliseconds=1)
+        return current
+
+    monkeypatch.setattr(sqlite_writes, "utc_now", _tick)
 
 
 def _filler(count: int, *, kind: MemoryKind = MemoryKind.OBSERVATION):
