@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/mnemocore_hero.png" alt="MnemoCore — Local-First, Zero-Dependency Bitemporal SQLite Memory for AI Agents" width="100%" />
+  <img src="https://raw.githubusercontent.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory/main/docs/assets/mnemocore_hero.png" alt="MnemoCore — Local-First, Zero-Dependency Bitemporal SQLite Memory for AI Agents" width="100%" />
 </p>
 
 # MnemoCore
@@ -37,7 +37,7 @@ MnemoCore gives an AI agent durable memory in a single SQLite file. There is no 
 - **Three ways in.** A Python API, the `mnemocore-v3` CLI, and a stdio MCP server (`mnemocore-mcp`, read-only tools by default). An optional FastAPI app is available. "Read-only" gates the *tool surface*: the store file is still opened for reading, so point `--db` at an existing database if you need a read-only mount.
 
 <p align="center">
-  <img src="docs/assets/mnemocore_architecture.png" alt="MnemoCore Architecture — Zero-Dependency Local Memory Engine" width="100%" />
+  <img src="https://raw.githubusercontent.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory/main/docs/assets/mnemocore_architecture.png" alt="MnemoCore Architecture — Zero-Dependency Local Memory Engine" width="100%" />
 </p>
 
 Independent end-to-end benchmark ([MemROI `v9-season1`](https://huggingface.co/spaces/memroi/memroi-leaderboard), `mnemocore==8.1.0`, [PR #34](https://github.com/sl4m3/memroi/pull/34) / `a8d658f`, `semantic-judge-v2` 2026-12-26; `17` arms, `15` memory arms, `24` probes, `110` fields, `5` repeats/arm, `λ=10`, `R=323/24`, zero LLM/embedding calls, [dataset](https://huggingface.co/datasets/memroi/memroi-benchmark/tree/v9-season1) — `v8.2.0`–`v8.4.0` have not yet been live-measured on MemROI):
@@ -77,7 +77,7 @@ Offline retrieval-only replays (`mode=hybrid_fts5`, `embedder=None` — **retrie
 The full inventory, split into stable and experimental features, is in [docs/FEATURES.md](docs/FEATURES.md).
 
 <p align="center">
-  <img src="docs/assets/aba_demo.gif" alt="MnemoCore ABA Bug Demo" width="820" />
+  <img src="https://raw.githubusercontent.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory/main/docs/assets/aba_demo.gif" alt="MnemoCore ABA Bug Demo" width="820" />
 </p>
 
 Offline comparison subtest (`python -m benchmarks.aba_comparison_bench`, zero API keys): MnemoCore **6/6** (`6.11 ms` median local read) vs. naive `text_match` **1/6** and `latest_row_only` **1/6** across ABA (`8080 -> 9090 -> 8080`), unreviewed identical siblings, quarantined upstream sources, and `Review -> quarantine -> restore`.

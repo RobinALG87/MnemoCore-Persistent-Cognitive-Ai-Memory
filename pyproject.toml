@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "mnemocore"
 dynamic = ["version"]
-description = "MnemoCore – Local-first, zero-dependency, bitemporal SQLite memory engine for AI agents."
+description = "MnemoCore - Local-first, zero-dependency, bitemporal SQLite memory engine, CLI, and MCP server for AI agents."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -21,8 +21,15 @@ keywords = [
     "local-first",
     "sqlite",
     "fts5",
-    "hyperdimensional-computing",
     "mcp",
+    "cli",
+    "claude-code",
+    "codex",
+    "cursor",
+    "owasp",
+    "asi06",
+    "provenance",
+    "audit",
     "zero-dependency",
 ]
 classifiers = [
