@@ -1,0 +1,17 @@
+{
+  "name": "mnemocore",
+  "version": "8.4.0",
+  "description": "Local-first, zero-dependency bitemporal SQLite memory engine for AI agents. Read-only MCP server by default.",
+  "mcpServers": {
+    "mnemocore": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "mnemocore==8.4.0",
+        "mnemocore-mcp",
+        "--db",
+        "${workspacePath}/memory.db"
+      ]
+    }
+  }
+}
