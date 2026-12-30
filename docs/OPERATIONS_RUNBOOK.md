@@ -1,6 +1,6 @@
 # MnemoCore Operations Runbook (Backup, Restore, Upgrade & Platform Support)
 
-This runbook documents verified operational procedures for single-machine local/embedded MnemoCore deployments (`v7.1.0`, SQLite Schema v3).
+This runbook documents verified operational procedures for single-machine local/embedded MnemoCore deployments (`v8.x` / `v8.3.0`, SQLite Schema v3).
 
 ---
 
@@ -55,8 +55,9 @@ mnemocore-v3 --db ./memory.db export \
 1. Stop all writers/MCP servers targeting `memory.db`.
 2. Remove stale `-wal`, `-shm`, and `<db>.hybrid.db*` sidecar files next to the target path.
 3. Place the verified backup snapshot at the target `memory.db` path.
-4. Run integrity, chain, and commitment verification **before** resuming traffic:
+4. Run health, integrity, chain, and commitment verification **before** resuming traffic:
    ```bash
+   mnemocore-v3 --db ./memory.db doctor
    mnemocore-v3 --db ./memory.db verify
    mnemocore-v3 --db ./memory.db manifest --json
    ```

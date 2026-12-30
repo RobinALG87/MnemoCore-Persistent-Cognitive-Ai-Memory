@@ -4,9 +4,12 @@ This file moved. The roadmap is maintained in one place:
 
 **→ [docs/ROADMAP.md](docs/ROADMAP.md)**
 
-Quick status (v7.1.0): local-first, zero-dependency, bitemporal SQLite memory
-engine for AI agents — exact-scope isolation, hash-chained audit,
-submodular context packing, bitemporal PPR, stdio MCP, CLI and portable verified
-bundles. Conformal abstention and sleep-with-ground-truth are experimental.
-See [`docs/status/2026-12-15-v6.2.0-status.md`](docs/status/2026-12-15-v6.2.0-status.md)
-for the status snapshot and [`CHANGELOG.md`](CHANGELOG.md) for the release record.
+Quick status (`v8.3.0`): local-first, zero-dependency, bitemporal SQLite memory
+engine for AI agents (`dependencies = []`, SQLite schema v3, `3,130` offline
+tests) — exact-scope isolation, hash-chained audit, physical `erase()`,
+submodular context packing, compact plain-text MCP search, `session-brief`,
+`doctor`, `history` / `memory_history`, `--workspace auto`, CLI and portable
+verified bundles. Conformal abstention, contradiction detection, dreamer model
+execution, and sleep-with-ground-truth live in `mnemocore.experimental`.
+See [`docs/ROADMAP.md`](docs/ROADMAP.md) for current channel status and
+[`CHANGELOG.md`](CHANGELOG.md) for the full release record.
