@@ -22,7 +22,7 @@ from collections.abc import Set as AbstractSet
 
 from mnemocore.agent_memory.untrusted import normalize_text
 
-from .fts_index import is_nordic, language_stopwords, stem_nordic_token
+from .fts_index import _compounds, is_nordic, language_stopwords, stem_nordic_token
 from .sentences import is_abbreviation_dot
 
 ELLIPSIS = "\u2026"
@@ -42,7 +42,7 @@ _STRUCTURE = frozenset("{}[]()<>\"'`;,&|")
 _IN_NUMBERS = frozenset("+-\u2212.,:%\u00b0")
 #: Thai, Lao, Tibetan, Burmese, Khmer, Japanese and Chinese: no spaces between words.
 _UNSPACED_RE = re.compile(
-    "[\u0e00-\u109f\u1780-\u17ff\u3040-\u312f\u31f0-\u31ff"
+    "[\u0e00-\u109f\u1780-\u17ff\u3005-\u3007\u3040-\u312f\u31f0-\u31ff"
     "\u3400-\u9fff\uf900-\ufaff\uff66-\uff9f\U00020000-\U0003ffff]"
 )
 #: A run of such letters, or of any others.
@@ -121,13 +121,31 @@ def query_terms(
     """Return the distinct words to look for, of each query that has any.
 
     Those are its informative words or, as in the index, all of them if it has
-    only common ones: ``WHO``.
+    only common ones: ``WHO``. A name that is written together comes first, as its
+    words with a space between them.
     """
     asked = [
-        _informative(query, language) or _informative(query, language, frozenset())
+        [
+            *_names(query, language),
+            *(
+                _informative(query, language)
+                or _informative(query, language, frozenset())
+            ),
+        ]
         for query in queries
     ]
     return [terms[:_MAX_QUERY_TERMS] for terms in asked if terms]
+
+
+def _names(query: str, language: str) -> list[str]:
+    """Return the names in *query*: ``src billing py`` for ``src/billing.py``."""
+    return [
+        " ".join(
+            word.casefold() if is_nordic(language) else _fold(word, nordic=False)
+            for _, _, word in _iter_words(name)
+        )
+        for name in _compounds(query, language_stopwords(language)).values()
+    ]
 
 
 def _is_combining_mark(char: str) -> bool:
@@ -167,26 +185,17 @@ def _iter_words(text: str) -> Iterator[tuple[int, int, str]]:
         for match in _TOKEN_RE.finditer(text):
             yield match.start(), match.end(), match.group()
         return
-    length = len(text)
-    matches = _TOKEN_RE.finditer(text)
-    first = next(matches, None)
-    if first is None:
-        return
-    start, end = first.span()
-    while end < length and _is_combining_mark(text[end]):
-        end += 1
-    for match in matches:
-        m_start, m_end = match.span()
-        if m_start == end:
-            end = m_end
-            while end < length and _is_combining_mark(text[end]):
-                end += 1
-        else:
-            yield start, end, text[start:end]
-            start, end = m_start, m_end
-            while end < length and _is_combining_mark(text[end]):
-                end += 1
-    yield start, end, text[start:end]
+    start = end = 0
+    for match in _TOKEN_RE.finditer(text):
+        if match.start() != end:
+            if end:
+                yield start, end, text[start:end]
+            start = match.start()
+        end = match.end()
+        while end < len(text) and _is_combining_mark(text[end]):
+            end += 1
+    if end:
+        yield start, end, text[start:end]
 
 
 def _informative(
@@ -222,6 +231,8 @@ def _stands_alone(text: str, start: int, end: int) -> bool:
 
 def _places(text: str, term: str, *, whole: bool) -> list[Span]:
     """Return the first and last places of *term* in lowercased *text*."""
+    if " " in term:
+        return _ends(_all_places(text, term, whole=whole))
     size = len(term)
     found: set[Span] = set()
     for step in (text.find, text.rfind):
@@ -246,7 +257,11 @@ def _places(text: str, term: str, *, whole: bool) -> list[Span]:
 
 
 def _all_places(text: str, term: str, *, whole: bool) -> list[Span]:
-    """Return every place of *term* in lowercased *text*."""
+    """Return every place of *term*, a word or a name, in lowercased *text*."""
+    if " " in term:
+        words = r"[_./\\:@-]+".join(map(re.escape, term.split()))
+        spans = (match.span() for match in re.finditer(words, text))
+        return [span for span in spans if _stands_alone(text, *span)]
     found = []
     at = text.find(term)
     while at != -1:
@@ -304,7 +319,15 @@ def _locate(
     spans: dict[str, list[Span]] = {}
     counts: dict[str, int] = {}
     if len(plain) == len(text) and not nordic:
-        counts = {term: count for term in wanted if (count := plain.count(term))}
+        counts = {
+            term: count
+            for term in wanted
+            if (
+                count := len(_all_places(plain, term, whole=True))
+                if " " in term
+                else plain.count(term)
+            )
+        }
         for term in _rarest(counts, asked):
             places = find(plain, term, whole=not _UNSPACED_RE.match(term))
             if not places and len(term) >= 4:
@@ -347,15 +370,6 @@ def telling_words(query: str, *, language: str = "default") -> set[str]:
     return {word for word in _informative(query, language) if len(word) > 1}
 
 
-def shared_words(text: str, query: str, *, language: str = "default") -> int:
-    """Return how many :func:`telling_words` of *query* are whole words of *text*."""
-    nordic = is_nordic(language)
-    asked = {_fold(w, nordic=nordic) for w in telling_words(query, language=language)}
-    tokens = {token for _, _, token in _iter_marked_tokens(text)}
-    words = {_fold(token, nordic=nordic) for token in tokens}
-    return len(asked & words)
-
-
 def _is_blank(text: str, index: int) -> bool:
     return text[index - 1].isspace() or text[index].isspace()
 
@@ -385,9 +399,7 @@ def _is_break(text: str, index: int) -> bool:
 
 def _is_mark(char: str) -> bool:
     """Whether *char* belongs to the letter before it: an accent or a vowel sign."""
-    return char > "\u02ff" and (
-        char in "\u200c\u200d" or unicodedata.category(char)[0] == "M"
-    )
+    return char in "\u200c\u200d" or _is_combining_mark(char)
 
 
 def _in_word(char: str) -> bool:
@@ -404,12 +416,17 @@ def _is_word_end(text: str, index: int) -> bool:
     return not (left.isdigit() and right in _IN_NUMBERS)
 
 
+def _is_edge(text: str, index: int) -> bool:
+    left, right = text[index - 1], text[index]
+    return "_" in (left, right) or not (_in_word(left) and _in_word(right))
+
+
 def _is_separator(text: str, index: int) -> bool:
     """Whether *index* is next to a separator in ``1.5,2.5,...`` or ``one_two_...``."""
     left, right = text[index - 1], text[index]
     if "." in (left, right) or (left in "+-\u2212" and right.isdigit()):
         return False
-    return "_" in (left, right) or not (_in_word(left) and _in_word(right))
+    return _is_edge(text, index)
 
 
 def _short_run(text: str, index: int) -> Span | None:
@@ -425,11 +442,6 @@ def _short_run(text: str, index: int) -> Span | None:
         if end - start > _MAX_VALUE_CHARS:
             return None
     return start, end
-
-
-def _is_edge(text: str, index: int) -> bool:
-    left, right = text[index - 1], text[index]
-    return "_" in (left, right) or not (_in_word(left) and _in_word(right))
 
 
 def _whole_word(text: str, start: int, end: int) -> Span:
@@ -629,6 +641,12 @@ def _first_word(text: str) -> int:
     return len(text) - len(text.lstrip())
 
 
+def _beginning(text: str, size: int) -> str:
+    """Return the start of *text* where there is no room for a passage."""
+    piece = text.lstrip()[: max(0, size - len(ELLIPSIS))].rstrip()
+    return f"{piece}{ELLIPSIS}" if piece else ""
+
+
 def default_passages(max_chars: int) -> int:
     """How many passages fit in *max_chars* and still leave each one readable."""
     if max_chars < 240:
@@ -673,14 +691,8 @@ def excerpt_terms(
     """
     if len(text) <= max_chars:
         return text
-    if max_chars <= 0:
-        return ""
-    if max_chars < 2 * len(ELLIPSIS):
-        return ""
-    if max_chars == 2 * len(ELLIPSIS):
-        start = _first_word(text)
-        piece = text[start : start + max_chars - len(ELLIPSIS)].strip()
-        return f"{piece}{ELLIPSIS}" if piece else ""
+    if max_chars <= 2 * len(ELLIPSIS):
+        return _beginning(text, max_chars)
     count = default_passages(max_chars) if passages is None else max(1, passages)
     located, weights = _locate(text, asked, nordic=is_nordic(language))
     marks = [(*_whole_word(text, start, end), term) for start, end, term in located]
@@ -760,6 +772,27 @@ def _pieces(text: str, size: int, most: int, *, line: int) -> list[Span]:
         pieces.append((start, end))
         start = end
     return pieces or [(0, 0)]
+
+
+def _words_in(
+    spans: Sequence[Span], marks: Sequence[tuple[int, int, str]]
+) -> list[set[str]]:
+    """Return which of the words of *marks* start in each of the pieces of a text."""
+    found: list[set[str]] = []
+    at = 0
+    for _, end in spans:
+        words: set[str] = set()
+        while at < len(marks) and marks[at][0] < end:
+            words.add(marks[at][2])
+            at += 1
+        found.append(words)
+    return found
+
+
+def _says(found: Sequence[AbstractSet[str]]) -> dict[str, float]:
+    """Return how much each word says: most of all one that is in few passages."""
+    spread = Counter(word for words in found for word in words)
+    return {word: math.log(1 + len(found) / count) for word, count in spread.items()}
 
 
 def page_end(text: str, start: int, size: int) -> int:
@@ -960,23 +993,10 @@ def share_passages(
     guaranteed = (
         len(texts) if guarantee_top is None else max(0, min(len(texts), guarantee_top))
     )
-    if total <= 0 or (limit is not None and limit <= 0):
-        return ["" for _ in texts]
     cap = total if limit is None else min(total, limit)
     if cap <= len(_JOINT):
-        out: list[str] = []
-        for rank, text in enumerate(texts):
-            if rank >= guaranteed:
-                out.append("")
-            elif len(text) <= cap:
-                out.append(text)
-            elif cap > len(ELLIPSIS):
-                start = _first_word(text)
-                piece = text[start : start + cap - len(ELLIPSIS)].strip()
-                out.append(f"{piece}{ELLIPSIS}" if piece else "")
-            else:
-                out.append("")
-        return out
+        shown = (t if len(t) <= cap else _beginning(t, cap) for t in texts)
+        return [t if rank < guaranteed else "" for rank, t in enumerate(shown)]
 
     most = cap - len(_JOINT)
     room = max(_MIN_PASSAGE_CHARS, total // max(1, guaranteed)) - len(_JOINT)
@@ -989,18 +1009,12 @@ def share_passages(
     found: list[set[str]] = []
     for rank, text in enumerate(texts):
         marks, _ = _locate(text, asked, nordic=nordic, every=True)
-        at = 0
-        for span in _pieces(text, size, longest, line=_LINE_CHARS):
-            ranks.append(rank)
-            spans.append(span)
-            words: set[str] = set()
-            while at < len(marks) and marks[at][0] < span[1]:
-                words.add(marks[at][2])
-                at += 1
-            found.append(words)
+        pieces = _pieces(text, size, longest, line=_LINE_CHARS)
+        ranks += [rank] * len(pieces)
+        spans += pieces
+        found += _words_in(pieces, marks)
 
-    spread = Counter(word for words in found for word in words)
-    says = {word: math.log(1 + len(found) / count) for word, count in spread.items()}
+    says = _says(found)
     leads = _leads(texts, spans, ranks)
 
     def weighted(worth: Sequence[float]) -> list[float]:
@@ -1043,63 +1057,41 @@ def share_passages(
 
     chosen: list[list[Span]] = [[] for _ in texts]
     used = [0] * len(texts)
-    total_used = 0
-    ranked = sorted(range(len(spans)), key=order)
-    if guarantee_top is not None:
-        # Repeated logs can exhaust the allowance before a different value
-        # is shown. Prefer distinct passages, retaining each guaranteed hit
-        # and trying repeats last in their original rank order if room remains.
-        seen: set[str] = set()
-        repeats: list[int] = []
-        for index in ranked:
-            rank, span = ranks[index], spans[index]
-            cost = span[1] - span[0] + len(_JOINT)
-            fits = total_used + cost <= total and used[rank] + cost <= most + len(
-                _JOINT
-            )
-            if not (index in of_texts or (answers[index][0] > 0 and fits)):
-                continue
-            piece = texts[rank][span[0] : span[1]].strip()
-            if (
-                index not in of_texts
-                and index not in newest
-                and len(piece) > _LINE_CHARS
-                and piece in seen
-            ):
-                repeats.append(index)
-                continue
-            chosen[rank].append(span)
+
+    def take(index: int) -> bool:
+        """Show a passage if it is the best of its text, or an answer that fits."""
+        rank, (start, end) = ranks[index], spans[index]
+        cost = end - start + len(_JOINT)
+        fits = sum(used) + cost <= total and used[rank] + cost <= cap
+        if index in of_texts or (answers[index][0] > 0 and fits):
+            chosen[rank].append((start, end))
             used[rank] += cost
-            total_used += cost
+            return True
+        return False
+
+    seen: set[str] = set()
+    repeats: list[int] = []
+    for index in sorted(range(len(spans)), key=order):
+        start, end = spans[index]
+        piece = texts[ranks[index]][start:end].strip()
+        if (
+            guarantee_top is not None
+            and piece in seen
+            and len(piece) > _LINE_CHARS
+            and index not in of_texts
+            and index not in newest
+        ):
+            # Repeated lines of a log would fill the room before another value.
+            repeats.append(index)
+        elif take(index):
             seen.add(piece)
-        for index in repeats:
-            rank, span = ranks[index], spans[index]
-            cost = span[1] - span[0] + len(_JOINT)
-            if (
-                answers[index][0] > 0
-                and total_used + cost <= total
-                and used[rank] + cost <= most + len(_JOINT)
-            ):
-                chosen[rank].append(span)
-                used[rank] += cost
-                total_used += cost
-    else:
-        for index in ranked:
-            rank, span = ranks[index], spans[index]
-            cost = span[1] - span[0] + len(_JOINT)
-            fits = total_used + cost <= total and used[rank] + cost <= most + len(
-                _JOINT
-            )
-            if index in of_texts or (answers[index][0] > 0 and fits):
-                chosen[rank].append(span)
-                used[rank] += cost
-                total_used += cost
+    for index in repeats:
+        take(index)
     for rank, text in enumerate(texts):
         # Leaving out a few words saves nothing: the reader has to ask for them.
         whole = len(text) + len(_JOINT)
-        fits = total_used - used[rank] + whole <= total and len(text) <= most
+        fits = sum(used) - used[rank] + whole <= total and len(text) <= most
         if chosen[rank] and fits and whole - used[rank] <= size:
-            total_used += whole - used[rank]
             chosen[rank] = [(0, len(text))]
             used[rank] = whole
     return [_join(text, parts) for text, parts in zip(texts, chosen)]
@@ -1127,17 +1119,8 @@ def focus_passages(
     size = min(_FOCUS_CHARS, half)
     # There is room for the lines around a match, so none is a passage of its own.
     spans = _pieces(text, size, min(int(size * _STRETCH), half), line=size)
-    found: list[set[str]] = []
-    at = 0
-    for _, end in spans:
-        words: set[str] = set()
-        while at < len(marks) and marks[at][0] < end:
-            words.add(marks[at][2])
-            at += 1
-        found.append(words)
-
-    spread = Counter(word for words in found for word in words)
-    says = {word: math.log(1 + len(found) / count) for word, count in spread.items()}
+    found = _words_in(spans, marks)
+    says = _says(found)
     own = [math.fsum(says[word] for word in words) for words in found]
     ranks = [0] * len(spans)
     leads = _leads([text], spans, ranks)
@@ -1174,6 +1157,5 @@ __all__ = [
     "page_end",
     "query_terms",
     "share_passages",
-    "shared_words",
     "telling_words",
 ]

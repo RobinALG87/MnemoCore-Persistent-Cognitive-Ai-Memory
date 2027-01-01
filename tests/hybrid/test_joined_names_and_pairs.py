@@ -26,7 +26,13 @@ from mnemocore.agent_memory import (
     sqlite_recall,
 )
 from mnemocore.hybrid import ScopedFTSIndex, SyncHybridMemoryRuntime
-from mnemocore.hybrid.fts_index import _MAX_COMPOUNDS, _compounds
+from mnemocore.hybrid.fts_index import _MAX_COMPOUNDS, _compounds, _tokens
+from mnemocore.hybrid.snippets import (
+    _iter_marked_tokens,
+    excerpt,
+    focus_passages,
+    share_passages,
+)
 
 SCOPE = MemoryScope(user_id="u", agent_id="a")
 START = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -133,6 +139,47 @@ def test_a_name_works_in_the_nordic_profile(search: Search) -> None:
     assert search([right, wrong], "fakturor_utskick.py", "nordic")[0] == right
 
 
+@pytest.mark.parametrize(
+    "query", ["src/billing.pyの変更は?", "请问src/billing.py改了什么？"]
+)
+def test_a_name_is_found_in_a_question_without_spaces(
+    search: Search, query: str
+) -> None:
+    assert search([ABOUT_BILLING, *NEAR_MISSES], query)[0] == ABOUT_BILLING
+
+
+@pytest.mark.parametrize("language", ["default", "nordic"])
+@pytest.mark.parametrize(
+    ("name", "its_words"),
+    [
+        (
+            "src/billing.py",
+            "The src tree holds billing. Some py of billing is in src. ",
+        ),
+        ("max_retry_count", "The max count of a retry is a retry count with a max. "),
+        ("ops@example", "The example of ops is an ops example. "),
+        ("3.11.4", "Of 3 cars, 11 had 4 doors and 3 had 11 seats. 4 more came. "),
+        ("src/请求.py", "The src has 请求 in py. Most py of 请求 is src. "),
+    ],
+)
+def test_the_passage_shows_where_the_name_stands(
+    name: str, its_words: str, language: str
+) -> None:
+    filler = "The nightly job copies the files and writes one line to the log. "
+    around = its_words * 6 + filler * 6
+    for written in (f"In {name.upper()} we set", f"在{name}里 we set"):
+        text = f"{around}{written} KEY77 on friday. {around}"
+        query = f"what did we change in {name}?"
+        other = filler * 30
+        spans, _ = focus_passages(text, query, 600, language=language)
+        for shown in (
+            excerpt(text, [query], 300, language=language),
+            share_passages([text, other], [query], 900, language=language)[0],
+            " ".join(text[start:end] for start, end in spans),
+        ):
+            assert "KEY77" in shown
+
+
 def _names(text: str) -> list[str]:
     return [" ".join(words) for words in _compounds(text, frozenset({"the", "of"}))]
 
@@ -215,6 +262,11 @@ def test_the_same_characters_written_in_another_way_are_found(
     written: str, asked: str, language: str, use_fts5: bool
 ) -> None:
     assert _in_memory(use_fts5)([written, *OTHERS], asked, language) == [written]
+
+
+@pytest.mark.parametrize("text", ["佐々木さんの内線", "人々", "〇一二", "〆切は金曜"])
+def test_the_index_and_the_passages_have_the_same_pairs(text: str) -> None:
+    assert [token for _, _, token in _iter_marked_tokens(text)] == _tokens(text)
 
 
 MIXED = "サーバーtokyo01のバックアップ"

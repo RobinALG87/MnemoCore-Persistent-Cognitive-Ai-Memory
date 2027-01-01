@@ -62,6 +62,17 @@ def test_an_abbreviation_does_not_end_a_sentence() -> None:
     assert fact in excerpt(text, ["small model short texts"], 240)
 
 
+def test_japanese_and_chinese_sentences_end_without_a_space() -> None:
+    assert split_sentences(
+        "ポートは何番？「はい。」と言った。数据库在哪里？！备份呢"
+    ) == [
+        "ポートは何番？",
+        "「はい。」と言った。",
+        "数据库在哪里？！",
+        "备份呢",
+    ]
+
+
 @pytest.mark.parametrize("budget", [80, 160, 240, 300, 600])
 def test_a_longer_sentence_never_breaks_the_limit(budget: int) -> None:
     text = ("alpha " * 30 + "retry limit " + "omega " * 30).strip() + ". "

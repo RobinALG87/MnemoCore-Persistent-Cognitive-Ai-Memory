@@ -36,6 +36,12 @@ from .eligibility import dedupe_latest_revisions, is_retrievable
 
 _TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _MAX_QUERY_TERMS = 64
+_CJK = CJK_RE.pattern.removesuffix("+")
+# Between "src/a.py" and the Japanese or Chinese word written right next to it.
+_GLUED_RE = re.compile(
+    rf"(?<={_CJK})(?=[^\W_])(?!{_CJK})|(?<=[^\W_])(?<!{_CJK})(?={_CJK})"
+)
+_CJK_PARTS_RE = re.compile(f"{CJK_RE.pattern}|(?:(?!{CJK_RE.pattern}).)+")
 # A name written together: a path, file name, identifier, version or id. It starts
 # where a word does: trying each letter of a long word would take quadratic time.
 _JOINED_RE = re.compile(r"(?<![^\W_])[^\W_]+(?:[_./\\:@-]+[^\W_]+)+", re.UNICODE)
@@ -285,15 +291,29 @@ def _tokens(text: str) -> list[str]:
     return _TOKEN_RE.findall(text.casefold())
 
 
-def _compounds(text: str, stopwords: frozenset[str]) -> list[tuple[str, ...]]:
-    """Return the words of each name in *text* that is written together.
+def _token_starts(text: str) -> list[int]:
+    """Return where each word of :func:`_tokens` starts in the composed *text*."""
+    if text.isascii():
+        return [word.start() for word in _TOKEN_RE.finditer(text)]
+    starts: list[int] = []
+    for word in _TOKEN_RE.finditer(text):
+        at = word.start()
+        for part in _CJK_PARTS_RE.findall(word.group()):
+            step = 1 if CJK_RE.match(part) else 0  # Each pair starts one further.
+            starts.extend(at + step * i for i in range(len(_tokens(part))))
+            at += len(part)
+    return starts
+
+
+def _compounds(text: str, stopwords: frozenset[str]) -> dict[tuple[str, ...], str]:
+    """Return the words of each name in *text* that is written together, and the name.
 
     ``src/billing.py`` gives ``src billing py`` and ``billing py``. A memory about
     that file has these words side by side, one about billing does not.
     """
     if not text.isascii():
-        text = normalize_text("NFC", text)
-    runs: dict[tuple[str, ...], None] = {}
+        text = _GLUED_RE.sub(" ", normalize_text("NFC", text))
+    names: dict[tuple[str, ...], str] = {}
     for match in _JOINED_RE.finditer(text):
         name = match.group()
         for part in (name, *re.split(r"[/\\]+", name)):
@@ -303,10 +323,10 @@ def _compounds(text: str, stopwords: frozenset[str]) -> list[tuple[str, ...]]:
                 and not _ORDINARY_RE.fullmatch(part)
                 and not stopwords.issuperset(words)
             ):
-                runs[words] = None
-        if len(runs) >= _MAX_COMPOUNDS:
-            break
-    return list(runs)[:_MAX_COMPOUNDS]
+                names.setdefault(words, part)
+                if len(names) == _MAX_COMPOUNDS:
+                    return names
+    return names
 
 
 def _tokenize(
