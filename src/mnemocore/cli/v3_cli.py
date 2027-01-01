@@ -57,6 +57,7 @@ from mnemocore._surface import (
     validate_max_lineage_depth,
     validate_observation_ids,
 )
+from mnemocore._timezone import add_timezone_option, resolve_timezone
 from mnemocore._version import __version__
 from mnemocore.agent_memory import (
     AgentMemoryError,
@@ -547,6 +548,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_options(p_recall, suppress_defaults=True)
     p_recall.add_argument("query", help="Search query text.")
     _add_language_option(p_recall)
+    add_timezone_option(p_recall)
     add_semantic_options(p_recall)
     p_recall.add_argument(
         "--limit", type=int, default=10, help="Maximum hits to return (default: 10)."
@@ -576,6 +578,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common_options(p_hook, suppress_defaults=True)
     _add_language_option(p_hook)
+    add_timezone_option(p_hook)
     p_hook.add_argument(
         "--limit",
         type=int,
@@ -921,6 +924,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common_options(p_compile, suppress_defaults=True)
     _add_language_option(p_compile)
+    add_timezone_option(p_compile)
     p_compile.add_argument(
         "--query",
         default=None,
@@ -1680,6 +1684,7 @@ def main(
                     scope=scope,
                     decay=DecayConfig.kind_aware(),
                     language=args.language,
+                    time_zone=resolve_timezone(args.timezone),
                     embedder=embedder,
                     semantic_weight=weight,
                 ) as runtime,
@@ -1768,6 +1773,7 @@ def main(
                     max_chars=args.max_chars,
                     language=args.language,
                     model_id=args.model,
+                    time_zone=resolve_timezone(args.timezone),
                 )
             )
             out.write(hook_entry.as_reply(event, found))
@@ -2515,6 +2521,7 @@ def main(
                         model_id=model_id,
                         max_depth=max_depth,
                         language=args.language,
+                        time_zone=resolve_timezone(args.timezone),
                     ),
                 )
             _emit(

@@ -21,7 +21,7 @@ from collections.abc import (
 )
 from collections.abc import Set as AbstractSet
 from dataclasses import asdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -826,13 +826,15 @@ async def compile_context(
     runtime: HybridMemoryRuntime | None = None,
     max_depth: int = DEFAULT_MAX_LINEAGE_DEPTH,
     language: str = "default",
+    time_zone: tzinfo | None = None,
 ) -> CacheStableContextResult:
     """Compile the prompt-cache-stable context exactly as the MCP tool does.
 
     Records hidden for *model_id* are removed from both the stable prefix and
     the dynamic tail.  When *query* is set and no *runtime* is supplied, a
-    temporary exact-scope runtime searching in *language* is used for the tail
-    recall (it never closes the borrowed *memory*).  Source revision verdicts for every record shown
+    temporary exact-scope runtime searching in *language*, with days counted in
+    *time_zone* (UTC unless given), is used for the tail recall (it never closes
+    the borrowed *memory*).  Source revision verdicts for every record shown
     are read in one call, so stale derived records carry the staleness marker; a
     legacy facade or store without ``source_revisions`` yields a result with
     ``source_revisions_checked=False`` instead of failing.
@@ -870,6 +872,7 @@ async def compile_context(
                 scope=scope,
                 decay=DecayConfig.kind_aware(),
                 language=language,
+                time_zone=time_zone,
             )
             try:
                 dynamic_hits = await temp_runtime.recall(

@@ -63,7 +63,7 @@ from .sqlite_provenance import (
     _trace_downstream_sqlite,
 )
 from .sqlite_rebuild import _rebuild
-from .sqlite_recall import _lexical_candidates, _recall
+from .sqlite_recall import _lexical_candidates, _recall, _recall_keyword_ids
 from .sqlite_relations import (
     MemoryRelation,
     add_relation_sync,
@@ -142,10 +142,19 @@ def _with_conn(
 def _scope_watermark(
     conn: sqlite3.Connection, scope: MemoryScope
 ) -> tuple[int, int, str]:
+    # Mostly the newest events hold one of this scope; only if they do not is the
+    # whole scope read.
     row = conn.execute(
         """
         SELECT
-            COALESCE((SELECT MAX(rowid) FROM memory_events WHERE scope_key = ?), 0),
+            COALESCE(
+                (SELECT MAX(newest.number) FROM (
+                    SELECT rowid AS number, scope_key FROM memory_events
+                    ORDER BY rowid DESC LIMIT 32
+                ) AS newest WHERE newest.scope_key = ?),
+                (SELECT MAX(rowid) FROM memory_events WHERE scope_key = ?),
+                0
+            ),
             (SELECT COUNT(*) FROM memories WHERE scope_key = ? AND status = ?),
             COALESCE((
                 SELECT entry_hash FROM audit_journal
@@ -153,6 +162,7 @@ def _scope_watermark(
             ), '')
         """,
         (
+            scope.scope_key,
             scope.scope_key,
             scope.scope_key,
             MemoryStatus.ACTIVE.value,
@@ -579,13 +589,16 @@ class SQLiteMemoryStore:
         kind: Optional[MemoryKind] = None,
         limit: int = 200,
         prefixes: Sequence[str] = (),
+        keyword_ids: Optional[Sequence[str]] = None,
     ) -> builtins.list[MemoryRecord]:
         """Search the whole exact scope for records matching any of *terms*.
 
         Candidate generation for the hybrid runtime, not a ranking: up to
         *limit* content matches plus up to *limit* recall-keyword matches.
         Words that begin with one of *prefixes* match too; without any, longer
-        terms are used as beginnings themselves.
+        terms are used as beginnings themselves. A term of several words matches
+        only where they stand side by side. *keyword_ids*, from
+        :meth:`recall_keyword_ids`, saves reading every record for its keywords.
         """
         return await self._run(
             _lexical_candidates,
@@ -595,7 +608,14 @@ class SQLiteMemoryStore:
             kind=kind,
             limit=limit,
             prefixes=prefixes,
+            keyword_ids=keyword_ids,
         )
+
+    async def recall_keyword_ids(
+        self, scope: MemoryScope, status: MemoryStatus, *, limit: int
+    ) -> builtins.list[str]:
+        """Return up to *limit* ids of the records with write-time recall keywords."""
+        return await self._run(_recall_keyword_ids, scope, status, limit=limit)
 
     async def history(
         self,

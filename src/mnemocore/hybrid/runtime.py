@@ -8,11 +8,11 @@ import sqlite3
 import statistics
 import unicodedata
 from collections import OrderedDict, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +28,7 @@ from mnemocore.agent_memory import (
     SyncAgentMemory,
     utc_now,
 )
-from mnemocore.agent_memory.sqlite_store import store_read
+from mnemocore.agent_memory.sqlite_store import SQLiteMemoryStore, store_read
 from mnemocore.agent_memory.sqlite_writes import _connection_scope
 from mnemocore.agent_memory.tx import write_tx
 
@@ -100,7 +100,8 @@ class PlannedRetrievalResponse:
     """Full response returned by ``recall_with_plan`` including intent & PPR traces.
 
     With ``time_window_dropped`` nothing matched well enough in the period that
-    ``plan`` holds, and the results come from a search of all dates.
+    ``plan`` holds, and the results come from a search of all dates. ``periods``
+    has the period that limited each query behind the results, or None.
     """
 
     results: tuple[HybridRecallResult, ...]
@@ -113,6 +114,7 @@ class PlannedRetrievalResponse:
     time_window_dropped: bool = False
     _reference_time: datetime | None = field(default=None, repr=False, compare=False)
     weak_match: bool = False
+    periods: tuple[ParsedTemporalQuery | None, ...] = ()
 
 
 DEFAULT_CANDIDATE_BUDGET = 5_000
@@ -123,6 +125,10 @@ _MAX_READ_ATTEMPTS = 5
 # Records a scope-wide search may add per channel once the pool is truncated.
 _OVERFLOW_CANDIDATES = 200
 _OVERFLOW_CANDIDATES_TEMPORAL = 1_000
+# Searches of the store's own index that are kept until the scope changes.
+_MAX_STORED_MATCHES = 16
+# Up to this many memories with recall keywords are looked up by id.
+_MAX_KEYWORD_IDS = 500
 _PPR_INHIBITION_DECAY = 0.85
 _MAX_PERIOD_INDEXES = 4
 _MAX_TEMPORAL_POOL_CACHE = 8
@@ -416,6 +422,20 @@ def _blend_ppr_with_lateral_inhibition(
         ),
     )
     return tuple(ranked[:limit])
+
+
+@dataclass(slots=True)
+class _StoredMatches:
+    """What the store's own index has returned since the scope last changed."""
+
+    records: OrderedDict[tuple[Any, ...], Sequence[MemoryRecord]] = field(
+        default_factory=OrderedDict
+    )
+    keyword_ids: dict[MemoryStatus, Sequence[str]] = field(default_factory=dict)
+
+    def clear(self) -> None:
+        self.records.clear()
+        self.keyword_ids.clear()
 
 
 class _PeriodIndex:
@@ -916,6 +936,7 @@ def _execute_planned_retrieval(
         candidate_count=candidate_count,
         ppr_hits=ppr_hits,
         _reference_time=reference_time,
+        periods=(plan.temporal if temporal_active else None,),
     )
 
 
@@ -941,6 +962,7 @@ class HybridMemoryRuntime:
         projection_store: ScopedProjectionStore | None = None,
         persist_projections: bool = False,
         owns_projection_store: bool = False,
+        time_zone: tzinfo | None = None,
     ) -> None:
         if not isinstance(memory, AgentMemory):
             raise TypeError("memory must be an AgentMemory")
@@ -948,6 +970,8 @@ class HybridMemoryRuntime:
             raise TypeError("scope must be a MemoryScope")
         if not isinstance(owns_projection_store, bool):
             raise TypeError("owns_projection_store must be a bool")
+        if time_zone is not None and not isinstance(time_zone, tzinfo):
+            raise TypeError("time_zone must be a tzinfo or None")
         _require_client_scope(memory, scope)
         if projection_store is not None:
             if not isinstance(projection_store, ScopedProjectionStore):
@@ -969,6 +993,7 @@ class HybridMemoryRuntime:
         try:
             self._memory = memory
             self._scope = scope
+            self._time_zone = time_zone or timezone.utc
             self._candidate_budget = _validate_candidate_budget(candidate_budget)
             self._enable_planning = bool(enable_planning)
             self._enable_ppr = bool(enable_ppr)
@@ -989,6 +1014,7 @@ class HybridMemoryRuntime:
             self._temporal_pool_cache: OrderedDict[
                 tuple[Any, ...], tuple[MemoryRecord, ...]
             ] = OrderedDict()
+            self._stored_matches = _StoredMatches()
             self._graph_index = ScopedGraphIndex(
                 scope, projection_store=active_projection_store
             )
@@ -1049,6 +1075,7 @@ class HybridMemoryRuntime:
         projection_store: ScopedProjectionStore | None = None,
         persist_projections: bool = False,
         owns_projection_store: bool = False,
+        time_zone: tzinfo | None = None,
     ) -> "HybridMemoryRuntime":
         """Open a runtime around a single scope-bound AgentMemory client."""
         memory = await AgentMemory.open(path, scope=scope)
@@ -1070,6 +1097,7 @@ class HybridMemoryRuntime:
                 projection_store=projection_store,
                 persist_projections=persist_projections,
                 owns_projection_store=owns_projection_store,
+                time_zone=time_zone,
             )
         except BaseException:
             await memory.close()
@@ -1100,12 +1128,18 @@ class HybridMemoryRuntime:
         """Return this runtime's optional sidecar projection store."""
         return self._projection_store
 
+    @property
+    def time_zone(self) -> tzinfo:
+        """Return the zone in which the days of a question begin and end."""
+        return self._time_zone
+
     def _invalidate_projections(self) -> None:
         self._cached_watermark = None
         self._superseded_loaded = False
         self._replaced_later = None
         self._period_index.close()
         self._temporal_pool_cache.clear()
+        self._stored_matches.clear()
         self._cache_epoch += 1
 
     async def _corrections_to_come(
@@ -1230,6 +1264,7 @@ class HybridMemoryRuntime:
             self._replaced_later = None
             self._period_index.close()
             self._temporal_pool_cache.clear()
+            self._stored_matches.clear()
             self._vector_cache.sync_with(records)
             if self._embedding_cache is not None:
                 self._embedding_cache.sync_with(records)
@@ -1250,6 +1285,7 @@ class HybridMemoryRuntime:
             self._replaced_later = None
             self._period_index.close()
             self._temporal_pool_cache.clear()
+            self._stored_matches.clear()
             self._cache_epoch += 1
             raise
 
@@ -1309,6 +1345,7 @@ class HybridMemoryRuntime:
         terms, beginnings = self._fts_index.lookup_words(query)
         if search is None or not terms:
             return ()
+        terms += self._fts_index.lookup_phrases(query)
         per_channel = max(
             limit * 4,
             _OVERFLOW_CANDIDATES_TEMPORAL if temporal else _OVERFLOW_CANDIDATES,
@@ -1316,17 +1353,69 @@ class HybridMemoryRuntime:
         found: dict[str, MemoryRecord] = {}
         for status, pool in pools.items():
             known = {record.id for record in pool}
-            for record in await search(
-                self._scope,
-                terms,
-                status=status,
-                kind=kind,
-                limit=per_channel,
-                prefixes=beginnings,
+            for record in await self._search_store(
+                search, terms, beginnings, status, kind, per_channel
             ):
                 if record.id not in known:
                     found.setdefault(record.id, record)
         return tuple(found.values())
+
+    async def _search_store(
+        self,
+        search: Callable[..., Any],
+        terms: tuple[str, ...],
+        beginnings: tuple[str, ...],
+        status: MemoryStatus,
+        kind: MemoryKind | None,
+        limit: int,
+    ) -> Sequence[MemoryRecord]:
+        """Search the store's own index once for each question and stored state.
+
+        What was read is kept only while the watermark and epoch it was read
+        under still hold, so a forgotten or erased text is never reused.
+        """
+        kept = self._stored_matches
+        key = (terms, beginnings, status, kind, limit)
+        if key in kept.records:
+            return kept.records[key]
+        watermark, epoch = self._cached_watermark, self._cache_epoch
+
+        def unchanged() -> bool:
+            return (
+                watermark is not None
+                and self._cached_watermark == watermark
+                and self._cache_epoch == epoch
+            )
+
+        options: dict[str, Any] = {}
+        read_ids = store_read(self._memory._store, "recall_keyword_ids")
+        if (
+            read_ids is not None
+            and getattr(search, "__func__", None)
+            is SQLiteMemoryStore.lexical_candidates
+        ):
+            ids = kept.keyword_ids.get(status)
+            if ids is None:
+                ids = await read_ids(self._scope, status, limit=_MAX_KEYWORD_IDS + 1)
+                if unchanged():
+                    kept.keyword_ids[status] = ids
+            # With more of them, reading every record is the faster way.
+            if len(ids) <= _MAX_KEYWORD_IDS:
+                options["keyword_ids"] = ids
+        found = await search(
+            self._scope,
+            terms,
+            status=status,
+            kind=kind,
+            limit=limit,
+            prefixes=beginnings,
+            **options,
+        )
+        if unchanged():
+            kept.records[key] = found
+            while len(kept.records) > _MAX_STORED_MATCHES:
+                kept.records.popitem(last=False)
+        return found
 
     async def active_records_snapshot(self) -> tuple[MemoryRecord, ...]:
         """Return the cached exact-scope active records (refreshing if stale)."""
@@ -1450,6 +1539,7 @@ class HybridMemoryRuntime:
             enable_ppr=self._enable_ppr,
             enable_temporal=self._enable_planning and dropped_period is None,
             enable_decay=self._decay is not None and self._decay.enabled,
+            time_zone=self._time_zone,
         )
         if inherit_period is not None and not _has_temporal_filter(plan_preview):
             # Borrow the bounds, never the main question's words or matched spans.
@@ -1787,6 +1877,8 @@ class HybridMemoryRuntime:
         primary = responses[0]
         answering = [r for r in responses if not r.abstained]
         candidate_count = sum(r.candidate_count for r in responses)
+        found = [r for r in responses if r.results] or responses
+        periods = tuple(period for r in found for period in r.periods)
         if not answering:
             fused_response = PlannedRetrievalResponse(
                 results=primary.results[:limit],
@@ -1796,6 +1888,7 @@ class HybridMemoryRuntime:
                 fts_backend=primary.fts_backend,
                 candidate_count=candidate_count,
                 ppr_hits=primary.ppr_hits,
+                periods=periods,
             )
         else:
             lead = answering[0]
@@ -1810,6 +1903,7 @@ class HybridMemoryRuntime:
                 time_window_dropped=any(r.time_window_dropped for r in responses),
                 weak_match=all(r.weak_match for r in answering),
                 _reference_time=reference_time,
+                periods=periods,
             )
         self._last_retrieval_observability = RetrievalObservability(
             candidate_count=candidate_count,
@@ -1853,7 +1947,10 @@ class HybridMemoryRuntime:
             response.plan,
             *(
                 plan_retrieval(
-                    text, reference_time=now, enable_temporal=self._enable_planning
+                    text,
+                    reference_time=now,
+                    enable_temporal=self._enable_planning,
+                    time_zone=self._time_zone,
                 )
                 for text in extra
             ),
@@ -1881,9 +1978,9 @@ class HybridMemoryRuntime:
             await self._refresh_cache_if_needed()
             watermark, epoch = self._cached_watermark, self._cache_epoch
             candidate_records = self._cached_active_records
-            # A correction may also have aged out of the warm index. Re-read
-            # bounded matches so we never reuse text from a prior search after
-            # a forget/erase. Discard them on the same epoch check as the pool.
+            # A correction may also have aged out of the warm index. What the
+            # search itself read is reused only under the same watermark and
+            # epoch, so never after a forget or an erase.
             outside: dict[str, MemoryRecord] = {}
             if self._pool_truncated:
                 for text in dict.fromkeys(texts):
@@ -2019,6 +2116,7 @@ class HybridMemoryRuntime:
             self._embedding_cache.clear()
         self._period_index.close()
         self._temporal_pool_cache.clear()
+        self._stored_matches.clear()
         self._fts_index.close()
         if self._owns_projection_store and self._projection_store is not None:
             self._projection_store.close()
@@ -2060,6 +2158,7 @@ class SyncHybridMemoryRuntime:
         projection_store: ScopedProjectionStore | None = None,
         persist_projections: bool = False,
         owns_projection_store: bool = False,
+        time_zone: tzinfo | None = None,
     ) -> None:
         if not isinstance(memory, SyncAgentMemory):
             raise TypeError("memory must be a SyncAgentMemory")
@@ -2081,6 +2180,7 @@ class SyncHybridMemoryRuntime:
             projection_store=projection_store,
             persist_projections=persist_projections,
             owns_projection_store=owns_projection_store,
+            time_zone=time_zone,
         )
         self._scope = scope
 
@@ -2104,6 +2204,7 @@ class SyncHybridMemoryRuntime:
         projection_store: ScopedProjectionStore | None = None,
         persist_projections: bool = False,
         owns_projection_store: bool = False,
+        time_zone: tzinfo | None = None,
     ) -> "SyncHybridMemoryRuntime":
         memory = SyncAgentMemory.open(path, scope=scope)
         try:
@@ -2124,6 +2225,7 @@ class SyncHybridMemoryRuntime:
                 projection_store=projection_store,
                 persist_projections=persist_projections,
                 owns_projection_store=owns_projection_store,
+                time_zone=time_zone,
             )
         except BaseException:
             memory.close()

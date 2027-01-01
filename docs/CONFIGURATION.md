@@ -145,6 +145,7 @@ There is **no `.env` loader**: nothing under `src/mnemocore` reads a `.env` file
 
 | Variable | Read by | Default / behavior |
 | --- | --- | --- |
+| `MNEMOCORE_TIMEZONE` | `mnemocore recall`, `recall-hook`, `compile-context`, `mnemocore-mcp` | Time zone in which days are counted and shown when `--timezone` is not given: a name such as `Europe/Stockholm`, `local` or `UTC`. Unset or empty means the zone of this computer. The Python library and the HTTP API do not read it and use UTC. |
 | `MNEMOCORE_DREAM` | `DreamSettings.from_env()` (also `mnemocore dream`) | Master dream switch. Unset means disabled. `1`/`true`/`yes`/`on`/`enabled` enable it; `0`/`false`/`no`/`off`/`disabled`/empty disable it; any other value raises `DreamError`. |
 | `MNEMOCORE_DREAM_PROVIDER` | `DreamSettings.from_env()` | `none` (default), `ollama`, or `openai-compat`. |
 | `MNEMOCORE_DREAM_MODEL` | `DreamSettings.from_env()` | Model ID passed to the provider. Unset uses the provider default (`llama3.1:8b` for `ollama`, `gpt-4.1-nano` for `openai-compat`); the `dream` CLI cost estimate falls back to `gpt-4.1-nano`. |
@@ -203,6 +204,7 @@ Key subcommand flags:
 
 - `recall --limit <N> --kind <kind>` — Pre-truncation `MemoryKind` filter
 - `recall --language <name>` / `compile-context --language <name>` - Search profile; `nordic` links Swedish and Norwegian word forms
+- `recall --timezone <name>` / `recall-hook --timezone <name>` / `compile-context --timezone <name>` - Where days are counted and shown; see [CLI.md](CLI.md#time-zone)
 - `compile-context [--query <text>] [--limit <N>]` — Compile prompt-cache-stable context
 - `quarantine <memory_id> --reason <text>` / `restore <memory_id> [--reason <text>]` / `trace-downstream <memory_id>`
 - `export [--format {json,jsonl}] [--output <path>] [--no-blocks] [--no-utility] [--allow-secrets] [--signing-key-env <VAR>]`
@@ -223,6 +225,7 @@ Key subcommand flags:
 | `--review-max-notes`, `--review-max-input-tokens`, `--review-max-output-tokens`, `--review-max-per-session` | `30`, `6000`, `1200`, `2` | Hard resource budgets for assisted review. |
 | `--candidate-budget` | `5000` | Newest active records kept ready in memory for ranking. Older records are looked up in the database, so they are still found. |
 | `--language {default,en,nordic,no,sv}` | `default` | Search profile: `default`, `en`, `nordic`, `sv` or `no`. The last three are the same profile and link Swedish and Norwegian word forms. |
+| `--timezone NAME` | *(this computer's)* | Where `today` and dates without a time zone are counted and shown: a name such as `Europe/Stockholm`, `local` or `UTC`. Without the option `MNEMOCORE_TIMEZONE` counts, and then the zone of this computer. |
 | `--tools {core,all}` | `core` | Tools listed to the client. `core`: `memory_search`, `memory_get`, `memory_history`, and with `--allow-write` also `memory_remember`, `memory_supersede`, `memory_forget`, `memory_revalidate`, with `--allow-export` also `memory_export`. `all` adds the tools for operators and integrations, and the options that `core` leaves out of the list. The flag shortens the list and is no access control: an unlisted tool can still be called if the other flags permit it, and an unlisted option is still accepted. |
 | `--response-format {full,compact}` | `compact` | What the model gets; `memory_search` can choose for itself. `compact`: text with stored text escaped and marked as data, for searches, `memory_get`, `memory_history`, blocks, the compiled context and exports, and a short receipt for writes. Values at their default are left out. `full`: exact JSON with every field, for programs. |
 | `--max-total-chars` | `6000` | Characters of stored text in one `memory_search` response, shared by its results. Longer texts are cut to the passages that match best. `0`: no limit. |

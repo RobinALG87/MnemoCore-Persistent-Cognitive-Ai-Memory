@@ -15,7 +15,7 @@ import sys
 import tempfile
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import datetime, timezone, tzinfo
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -59,6 +59,13 @@ from mnemocore._surface import (
     validate_max_lineage_depth,
     validate_observation_ids,
     verify_integrity,
+)
+from mnemocore._timezone import (
+    add_timezone_option,
+    in_zone,
+    resolve_timezone,
+    zone_label,
+    zoned_text,
 )
 from mnemocore._version import __version__
 from mnemocore.agent_memory import (
@@ -113,6 +120,7 @@ from mnemocore.hybrid import (
     DecayConfig,
     HybridMemoryRuntime,
     LaterRelated,
+    PlannedRetrievalResponse,
     ScopedProjectionStore,
 )
 from mnemocore.hybrid.fts_index import SEARCH_LANGUAGES
@@ -127,6 +135,7 @@ from mnemocore.hybrid.multi_query import (
     RRF_SCORE_KIND,
     normalize_reformulations,
 )
+from mnemocore.hybrid.planner import period_text
 from mnemocore.hybrid.semantic import (
     SemanticEmbedder,
     add_semantic_options,
@@ -556,7 +565,24 @@ def _later_payload(
     return payload
 
 
-def _search_warnings(observability: Mapping[str, Any]) -> dict[str, Any]:
+def _applied_periods(response: PlannedRetrievalResponse) -> str | None:
+    """Return the periods that limited the results, or None when none did."""
+    if not any(response.periods):
+        return None
+    now = utc_now()
+    return ",".join(
+        dict.fromkeys(
+            period_text(period, now=now) if period is not None else "all"
+            for period in response.periods
+        )
+    )
+
+
+def _search_warnings(
+    observability: Mapping[str, Any],
+    time_window: str | None = None,
+    time_zone: tzinfo = timezone.utc,
+) -> dict[str, Any]:
     """What a compact response still says about how it was searched."""
     warnings: dict[str, Any] = {}
     if observability["abstained"]:
@@ -567,6 +593,10 @@ def _search_warnings(observability: Mapping[str, Any]) -> dict[str, Any]:
         warnings["overflow_count"] = observability["overflow_count"]
     if observability["time_window_dropped"]:
         warnings["time_window"] = TIME_WINDOW_DROPPED
+    elif time_window is not None:
+        warnings["time_window"] = time_window
+        if time_zone is not timezone.utc:
+            warnings["timezone"] = zone_label(time_zone)
     return warnings
 
 
@@ -613,6 +643,7 @@ _SUMMARY_KEY_ORDER = (
     "omitted_tail",
     "score_kind",
     "time_window",
+    "timezone",
     "abstained",
     "abstention_reason",
     "pool_truncated",
@@ -698,13 +729,16 @@ def _local_short_id_map(
 
 
 def _adaptive_time_map(
-    entries: Sequence[Mapping[str, Any]], key: str
+    entries: Sequence[Mapping[str, Any]],
+    key: str,
+    time_zone: tzinfo = timezone.utc,
 ) -> dict[str, str]:
     """Shorten UTC ISO timestamps for *key* to the coarsest collision-free unit.
 
     Tries ``YYYY-MM-DD`` -> ``YYYY-MM-DDTHH:MMZ`` -> ``seconds`` -> ``milliseconds``
     and stops at the first unit that keeps every distinct timestamp apart. The start
-    and end of validity are never cut by a second or more.
+    and end of validity are never cut by a second or more. In another *time_zone*
+    than UTC the ``Z`` is left out, and the answer has to name the zone once.
     """
     raw_vals = [e[key] for e in entries if isinstance(e.get(key), str)]
     if not raw_vals:
@@ -721,7 +755,8 @@ def _adaptive_time_map(
             return {}
         parsed[val] = dt.astimezone(timezone.utc)
     distinct_moments = len(set(parsed.values()))
-    clock = {(dt.hour, dt.minute, dt.second) for dt in parsed.values()}
+    there = {raw: in_zone(dt, time_zone) for raw, dt in parsed.items()}
+    clock = {(dt.hour, dt.minute, dt.second) for dt in there.values()}
     too_coarse: set[str] = set()
     if key in _BOUNDARY_KEYS:
         if any(any(time) for time in clock):
@@ -732,12 +767,9 @@ def _adaptive_time_map(
         if unit in too_coarse:
             continue
         if unit == "date":
-            short = {raw: dt.strftime("%Y-%m-%d") for raw, dt in parsed.items()}
+            short = {raw: dt.strftime("%Y-%m-%d") for raw, dt in there.items()}
         else:
-            short = {
-                raw: dt.isoformat(timespec=unit).replace("+00:00", "Z")
-                for raw, dt in parsed.items()
-            }
+            short = {raw: zoned_text(dt, time_zone, unit) for raw, dt in parsed.items()}
         if len(set(short.values())) == distinct_moments:
             return short
     return {}
@@ -950,13 +982,15 @@ def render_search_text(
     payload: Mapping[str, Any],
     *,
     id_map: Mapping[str, str] | None = None,
+    time_zone: tzinfo = timezone.utc,
 ) -> str:
     """Render a compact ``memory_search`` payload as framed plain text.
 
     Drops uninformative ranking noise (``score``, ``score_kind``, and redundant
     non-zero ``count``), shortens 32-hex UUIDs to collision-free handles, and
     adapts UTC timestamps to the coarsest unambiguous resolution while keeping
-    every safety warning, staleness/provenance field, and unknown key. Stored
+    every safety warning, staleness/provenance field, and unknown key. They are
+    shown in *time_zone*, which the summary names if it is not UTC. Stored
     text is made :func:`inert` and stands two spaces in, so that it cannot pass
     for a header or end the frame.
     """
@@ -968,8 +1002,11 @@ def render_search_text(
         id_map if id_map is not None else _local_short_id_map(shown_ids(all_entries))
     )
     time_maps = {
-        tkey: _adaptive_time_map(all_entries, tkey) for tkey in _TIMESTAMP_RENDER_KEYS
+        tkey: _adaptive_time_map(all_entries, tkey, time_zone)
+        for tkey in _TIMESTAMP_RENDER_KEYS
     }
+    if time_zone is not timezone.utc and any(time_maps.values()):
+        payload = {"timezone": zone_label(time_zone), **payload}
 
     lines = [_SEARCH_FRAME_OPEN]
     summary_parts: list[str] = []
@@ -2135,6 +2172,7 @@ async def _open_store(
     embedder: SemanticEmbedder | None,
     semantic_weight: float,
     language: str,
+    time_zone: tzinfo | None,
 ) -> _Store:
     memory = await AgentMemory.open(db_path, scope=scope)
     projection_store: ScopedProjectionStore | None = None
@@ -2150,6 +2188,7 @@ async def _open_store(
             semantic_weight=semantic_weight,
             decay=DecayConfig.kind_aware(),
             language=language,
+            time_zone=time_zone,
             projection_store=projection_store,
             owns_projection_store=True,
         )
@@ -2316,6 +2355,7 @@ class V3StdioMCPServer:
         max_total_chars: int = DEFAULT_MAX_TOTAL_CHARS,
         later_related: int = DEFAULT_LATER_RELATED,
         tools: str = DEFAULT_TOOL_SET,
+        time_zone: tzinfo | None = None,
     ) -> V3StdioMCPServer:
         if admission_mode not in ADMISSION_MODES:
             raise ValueError(
@@ -2356,6 +2396,7 @@ class V3StdioMCPServer:
             embedder=embedder,
             semantic_weight=semantic_weight,
             language=language,
+            time_zone=time_zone,
         )
         missing = (
             None
@@ -2437,7 +2478,9 @@ class V3StdioMCPServer:
             *(payload.get("later_related") or ()),
         ]
         id_map = await self._memory.unique_short_ids(shown_ids(entries))
-        return render_search_text(payload, id_map=id_map)
+        return render_search_text(
+            payload, id_map=id_map, time_zone=self._runtime.time_zone
+        )
 
     async def render_compact(self, tool_name: str, payload: Mapping[str, Any]) -> str:
         """Return the text that stdio sends for *payload* in the compact format.
@@ -2792,7 +2835,11 @@ class V3StdioMCPServer:
                     "results": kept_hits,
                     **({"weak_match": True} if response.weak_match else {}),
                     **({"later_related": pointers} if pointers else {}),
-                    **_search_warnings(observability),
+                    **_search_warnings(
+                        observability,
+                        _applied_periods(response),
+                        self._runtime.time_zone,
+                    ),
                     **clamp_fields,
                 }
             return {
@@ -3740,6 +3787,7 @@ def build_parser() -> argparse.ArgumentParser:
             "word forms (default: default)."
         ),
     )
+    add_timezone_option(parser)
     parser.add_argument(
         "--tools",
         choices=TOOL_SETS,
@@ -3908,6 +3956,7 @@ async def _run_server(
         candidate_budget=args.candidate_budget,
         max_payload_bytes=args.max_payload_bytes,
         language=args.language,
+        time_zone=resolve_timezone(args.timezone),
         response_format=args.response_format,
         max_total_chars=args.max_total_chars,
         later_related=args.later_related,

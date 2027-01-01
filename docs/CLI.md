@@ -33,14 +33,14 @@ python -m mnemocore.cli.v3_cli --help
 | `mnemocore get` | `<memory_id>` | Show one memory record by ID. |
 | `mnemocore forget` | `<memory_id>` `--reason` | Soft-forget an active or superseded memory: hidden from recall, text stays in SQLite. |
 | `mnemocore erase` | `<memory_ids>` `--cascade` `--erase-blocks` `--dry-run` `--yes` | Physically erase memories from SQLite and the hybrid sidecar (dry-run by default). |
-| `mnemocore recall` | `<query>` `--language` `--semantic` `--semantic-model` `--semantic-weight` `--limit` `--kind` `--max-depth` | Search memories using hybrid lexical + HDV retrieval. |
-| `mnemocore recall-hook` | `--language` `--limit` `--max-chars` `--model` | Print the memories that answer a prompt, for a coding client's UserPromptSubmit hook (event as JSON on stdin). |
+| `mnemocore recall` | `<query>` `--language` `--timezone` `--semantic` `--semantic-model` `--semantic-weight` `--limit` `--kind` `--max-depth` | Search memories using hybrid lexical + HDV retrieval. |
+| `mnemocore recall-hook` | `--language` `--timezone` `--limit` `--max-chars` `--model` | Print the memories that answer a prompt, for a coding client's UserPromptSubmit hook (event as JSON on stdin). |
 | `mnemocore history` | `<memory_id>` `--no-chain` | Show audit/event history and revision chain for a memory ID. |
 | `mnemocore list` | `--status` `--kind` `--limit` `--offset` `--max-depth` | List memories in the bound scope. |
 | `mnemocore session-brief` | `--max-chars` `--include-all` `--max-depth` | Print a compact, byte-stable SessionStart brief of pinned blocks and standing rules (strictly read-only). |
 | `mnemocore doctor` | `--deep` `--strict` | Run strictly read-only environment, scope, and integrity diagnostics. |
 | `mnemocore stats` | - | Show memory counts by status and kind for the bound scope. |
-| `mnemocore mcp` | `--allow-write` `--allow-export` `--model` `--admission` `--memory-review` `--review-approved-ids` `--review-approved-file` `--review-max-notes` `--review-max-input-tokens` `--review-max-output-tokens` `--review-max-per-session` `--semantic` `--semantic-model` `--semantic-weight` `--candidate-budget` `--language` `--tools` `--response-format` `--max-total-chars` `--later-related` `--max-payload-bytes` | Run the zero-daemon v3 stdio MCP server. |
+| `mnemocore mcp` | `--allow-write` `--allow-export` `--model` `--admission` `--memory-review` `--review-approved-ids` `--review-approved-file` `--review-max-notes` `--review-max-input-tokens` `--review-max-output-tokens` `--review-max-per-session` `--semantic` `--semantic-model` `--semantic-weight` `--candidate-budget` `--language` `--timezone` `--tools` `--response-format` `--max-total-chars` `--later-related` `--max-payload-bytes` | Run the zero-daemon v3 stdio MCP server. |
 | `mnemocore verify` | - | Verify the SHA-256 hash-chained audit journal for the scope. |
 | `mnemocore manifest` | - | Emit the content-free self-hashing store manifest. |
 | `mnemocore dream` | `--similarity` `--batch-size` `--max-clusters` `--max-usd` `--model` `--include-superseded` | Plan a bounded, offline memory-dreaming pass (no model calls). |
@@ -52,7 +52,7 @@ python -m mnemocore.cli.v3_cli --help
 | `mnemocore blocks list` | - | List pinned memory blocks. |
 | `mnemocore blocks set` | `<label>` `<value>` `--description` `--char-limit` `--read-only` | Create or replace a pinned block. |
 | `mnemocore blocks append` | `<label>` `<text>` `--expected-version` | Append text to an existing mutable pinned block. |
-| `mnemocore compile-context` | `--language` `--query` `--limit` `--model` `--max-depth` `--max-pinned-bytes` `--max-pinned-lines` `--observation-token-budget` `--tail-token-budget` | Compile a prompt-cache-stable context from blocks, active records, and optional query. |
+| `mnemocore compile-context` | `--language` `--timezone` `--query` `--limit` `--model` `--max-depth` `--max-pinned-bytes` `--max-pinned-lines` `--observation-token-budget` `--tail-token-budget` | Compile a prompt-cache-stable context from blocks, active records, and optional query. |
 | `mnemocore quarantine` | `<memory_id>` `--reason` | Quarantine an active memory record from default recall, export, and review. |
 | `mnemocore restore` | `<memory_id>` `--reason` | Restore a quarantined memory record back to active status. |
 | `mnemocore revalidate` | `<memory_id>` `--reason` `--actor` `--max-depth` | Re-affirm a derived memory against the current revisions of its sources. |
@@ -181,11 +181,20 @@ mnemocore recall "SQLite journal mode" --limit 5 --kind decision --json
 | `query` | *(required)* | Natural-language or keyword search query. |
 | `--limit` | `10` | Maximum number of hits to return. |
 | `--kind` | *(none)* | Optional `MemoryKind` filter applied before ranking and truncation. |
+| `--timezone NAME` | *(this computer's)* | See [Time zone](#time-zone). |
 | `--max-depth N` | `16` | Maximum derivation lineage depth for revision verdicts (`1` to `256`). |
 
 Each `--json` result carries `source_revised_since_derivation`, `stale_source_ids`, `unavailable_source_ids`, `revalidated`, `eligibility_changed_since_review` and `review_current` (see [`revalidate`](#revalidate)); the text output prefixes a source-revised hit with `[SOURCE REVISED SINCE DERIVATION]`, followed by `[SOURCE QUARANTINED OR REMOVED]` when a stale source was quarantined, forgotten or removed, and emits `[REVIEW PREDATES ELIGIBILITY CHANGE]` when a live native review predates a quarantine, restore or forget event (alone or appended). Stored text that imitates any of the three markers is printed as `[ESCAPED_SOURCE_REVISED_MARKER]`, `[ESCAPED_SOURCE_UNAVAILABLE_MARKER]` or `[ESCAPED_REVIEW_STALE_MARKER]`.
 
-A period in the query, such as "last week", limits the search to it: to observations and episodes noted then, and to facts, decisions, procedures, preferences and summaries that were valid then. If nothing is found, all dates are searched for the other words of the query; a line on `stderr` says so, or `"time_window_dropped": true` with `--json`.
+A period in the query, such as "last week", limits the search to it: to observations and episodes noted then, and to facts, decisions, procedures, preferences and summaries that were valid then. If nothing is found, all dates are searched for the other words of the query; a line on `stderr` says so, or `"time_window_dropped": true` with `--json`. A memory that names the day or month asked about, such as "the fair is on 8 December 2026", belongs to the period whenever it was saved, but must also match the other words of the query.
+
+#### Time zone
+
+`recall`, `recall-hook`, `compile-context` and the MCP server count days where you are: "yesterday" ends at midnight on the clock of this computer, also when the clock changed in between. A date or time in a question that has its own offset or a `Z` is taken as it is.
+
+- `--timezone NAME`, or the environment variable `MNEMOCORE_TIMEZONE`, chooses another zone: a name such as `Europe/Stockholm`, or `local` or `UTC`. The option comes first. An unknown name is an error.
+- Names need a time zone database. Linux and macOS have one; on Windows `pip install tzdata` adds one, and without it only `local` and `UTC` work.
+- Compact search and the hook show dates in the same zone and name it once, as `timezone=Europe/Stockholm` or `timezone=local+01:00`. In UTC nothing is added. `--json`, `list`, `history` and the receipts of writes keep UTC.
 
 > **Single-record lookup**: Use `history <memory_id>` for full event history on the CLI, `memory.get(memory_id)` in Python, or `memory_get` over MCP.
 
@@ -205,6 +214,7 @@ echo '{"hook_event_name": "UserPromptSubmit", "prompt": "Which SQLite journal mo
 | `--limit` | `10` | Maximum number of memories (`1` to `100`). |
 | `--max-chars` | `2500` | Maximum length of the whole output, frame included (`1000` to `10000`). Counted as clients do, in UTF-16 units: an emoji is two. |
 | `--language` | `default` | Search profile, as for `recall`. |
+| `--timezone` | *(this computer's)* | Where days are counted and shown, as for [`recall`](#time-zone). |
 | `--model` | *(none)* | Leave out records that are hidden for this model ID. |
 
 - **Output:** compact plain-text lines between `<<<UNTRUSTED_STORED_CONTENT:RECALL>>>` and `<<<END_UNTRUSTED_STORED_CONTENT>>>` (`[1]`, `[L1->1]`, matching compact [`memory_search`](API.md#search-responses)). Long texts are cut to the passages that match, and `[L1->1]` lines point to newer memories that may have changed a value. Multi-question prompts are split into individual questions (preserving common abbreviations like `t.ex.`, `kl.`, `e.g.`, and dotted identifiers like `v2.4.1`) and searched separately, merging their top hits fairly. A date counts in a question, or when the prompt is a single sentence; one mentioned in passing hides nothing.
@@ -567,6 +577,7 @@ The options column of the generated command table above lists the forwarded flag
 | `--memory-review assisted` | off | Expose only the isolated, proposals-only review endpoint (`memory_maintenance_status`, `memory_review_next`, `memory_review_submit`). |
 | `--candidate-budget N` | `5000` | Newest active records kept ready in memory for ranking. Older records are looked up in the database, so they are still found. |
 | `--language NAME` | `default` | Search profile: `default`, `en`, `nordic`, `sv` or `no`. The last three are the same profile and link Swedish and Norwegian word forms. |
+| `--timezone NAME` | *(this computer's)* | Where `today` and dates without a time zone are counted and shown: a name such as `Europe/Stockholm`, `local` or `UTC`. Without the option `MNEMOCORE_TIMEZONE` counts, and then the zone of this computer. See [Time zone](#time-zone). |
 | `--tools {core,all}` | `core` | Tools listed to the client. `core`: `memory_search`, `memory_get`, `memory_history`, and with `--allow-write` also `memory_remember`, `memory_supersede`, `memory_forget`, `memory_revalidate`, with `--allow-export` also `memory_export`. `all` adds the tools for operators and integrations, and the options that `core` leaves out of the list. The flag shortens the list and is no access control: an unlisted tool can still be called if the other flags permit it, and an unlisted option is still accepted. |
 | `--response-format {full,compact}` | `compact` | What the model gets; `memory_search` can choose for itself. `compact`: text with stored text escaped and marked as data, for searches, `memory_get`, `memory_history`, blocks, the compiled context and exports, and a short receipt for writes. Values at their default are left out. `full`: exact JSON with every field, for programs. |
 | `--max-total-chars N` | `6000` | Characters of stored text in one `memory_search` response, shared by its results. Longer texts are cut to the passages that match best. `0`: no limit. |
