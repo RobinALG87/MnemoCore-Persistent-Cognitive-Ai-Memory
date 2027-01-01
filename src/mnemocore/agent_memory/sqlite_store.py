@@ -796,6 +796,36 @@ class SQLiteMemoryStore:
             hmac_key=self._hmac_key,
         )
 
+    async def supersede_with(
+        self,
+        scope: MemoryScope,
+        memory_id: str,
+        replacement_id: str,
+        *,
+        effective_at: Optional[str] = None,
+        reason: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> MemoryRecord:
+        """Supersede *memory_id* with the text of another active memory.
+
+        One transaction replaces the old memory and forgets *replacement_id*, so
+        that one active copy is left. It starts to hold at *effective_at*, else when
+        *replacement_id* does, else now.
+        """
+        return await self._run(
+            _supersede,
+            scope,
+            memory_id,
+            "",
+            effective_at=effective_at,
+            reason=reason,
+            metadata=None,
+            confidence=1.0,
+            idempotency_key=idempotency_key,
+            hmac_key=self._hmac_key,
+            merge_id=replacement_id,
+        )
+
     async def rebuild(self, scope: MemoryScope) -> int:
         return await self._run(_rebuild, scope)
 

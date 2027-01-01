@@ -950,7 +950,7 @@ def _remember_many(
 # Unary plus keeps the planner off the (scope_key, status) lifecycle index, which
 # scans every active row in the scope per record; memory_id is the selective key.
 _SELECT_WITH_PRIOR_INTERVAL = """
-    SELECT m.*, prior.known_to AS superseded_at, prior.valid_to AS previous_valid_to
+    SELECT m.*, prior.known_to AS superseded_at, prior.valid_to AS inherited_valid_to
     FROM memories AS m
     LEFT JOIN memory_lifecycle AS prior
       ON m.status = 'superseded'
@@ -994,185 +994,209 @@ def _forget(
         with _connection_scope(path) as connection:
             connection.row_factory = sqlite3.Row
             with write_tx(connection, allow_nested=False):
-                existing = connection.execute(
-                    "SELECT * FROM memories WHERE scope_key = ? AND id = ?",
-                    (scope.scope_key, memory_id),
-                ).fetchone()
-                if existing is None:
-                    raise MemoryNotFoundError(
-                        f"Memory {memory_id!r} was not found in this scope"
-                    )
-
-                record = _row_to_record(path, existing)
-                if record.status is MemoryStatus.FORGOTTEN:
-                    return record
-                if record.status not in (MemoryStatus.ACTIVE, MemoryStatus.SUPERSEDED):
-                    raise MemoryConflictError(
-                        f"Memory {memory_id!r} cannot be forgotten because its status is "
-                        f"{record.status.value!r}"
-                    )
-                prior_status = record.status
-
-                now = _next_event_time(connection, scope, record, utc_now())
-                timestamp = _timestamp_to_storage(now)
-                event = MemoryEvent(
-                    id=uuid4().hex,
-                    memory_id=memory_id,
-                    scope=scope,
-                    event_type=MemoryEventType.FORGOTTEN,
-                    payload={"memory_id": memory_id, "reason": reason},
-                    occurred_at=now,
-                    created_at=now,
-                )
-
-                connection.execute(
-                    """
-                    INSERT INTO memory_events (
-                        id, memory_id, scope_key, tenant_id, user_id, agent_id,
-                        project_id, session_id, event_type, payload_json,
-                        idempotency_key, occurred_at, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        event.id,
-                        memory_id,
-                        scope.scope_key,
-                        scope.tenant_id,
-                        scope.user_id,
-                        scope.agent_id,
-                        scope.project_id,
-                        scope.session_id,
-                        event.event_type.value,
-                        _canonical_json(event.payload),
-                        None,
-                        timestamp,
-                        timestamp,
-                    ),
-                )
-                updated = connection.execute(
-                    """
-                    UPDATE memories
-                    SET status = ?, updated_at = ?
-                    WHERE scope_key = ? AND id = ? AND status = ?
-                    """,
-                    (
-                        MemoryStatus.FORGOTTEN.value,
-                        timestamp,
-                        scope.scope_key,
-                        memory_id,
-                        prior_status.value,
-                    ),
-                )
-                if updated.rowcount != 1:
-                    raise sqlite3.DatabaseError(
-                        "memory projection changed during forget"
-                    )
-                lifecycle_updated = connection.execute(
-                    """
-                    UPDATE memory_lifecycle
-                    SET known_to = ?
-                    WHERE memory_id = ? AND +scope_key = ? AND +status = ?
-                      AND known_to IS NULL
-                    """,
-                    (
-                        timestamp,
-                        memory_id,
-                        scope.scope_key,
-                        prior_status.value,
-                    ),
-                )
-                if lifecycle_updated.rowcount != 1:
-                    raise sqlite3.DatabaseError(
-                        "memory lifecycle changed during forget"
-                    )
-                connection.execute(
-                    """
-                    INSERT INTO memory_lifecycle (
-                        memory_id, scope_key, status, known_from, known_to,
-                        valid_from, valid_to, event_id, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        memory_id,
-                        scope.scope_key,
-                        MemoryStatus.FORGOTTEN.value,
-                        timestamp,
-                        None,
-                        (
-                            _timestamp_to_storage(record.valid_from)
-                            if record.valid_from is not None
-                            else None
-                        ),
-                        (
-                            _timestamp_to_storage(record.valid_to)
-                            if record.valid_to is not None
-                            else None
-                        ),
-                        event.id,
-                        timestamp,
-                    ),
-                )
-                connection.execute(
-                    """
-                    INSERT INTO memory_history (
-                        id, memory_id, event_id, action, status, details_json,
-                        created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        f"{event.id}:history",
-                        memory_id,
-                        event.id,
-                        event.event_type.value,
-                        MemoryStatus.FORGOTTEN.value,
-                        _canonical_json({"reason": reason}),
-                        timestamp,
-                    ),
-                )
-                # memory_fts has no scope_key column (SCHEMA_VERSION 3 is frozen),
-                # so gate the delete on this exact scope and on cross-scope id
-                # uniqueness (defense-in-depth).
-                delete_fts_rows(connection, memory_id, scope_key=scope.scope_key)
-                commitment_row = connection.execute(
-                    "SELECT content_hash FROM memory_commitments WHERE scope_key = ? AND memory_id = ?",
-                    (scope.scope_key, memory_id),
-                ).fetchone()
-                append_journal_entry(
+                return _forget_in_tx(
                     connection,
-                    scope_key=scope.scope_key,
-                    event_type=MemoryEventType.FORGOTTEN.value,
-                    memory_id=memory_id,
-                    commitment=(
-                        None
-                        if commitment_row is None
-                        else str(commitment_row["content_hash"])
-                    ),
-                    payload={
-                        "event_id": event.id,
-                        "status": MemoryStatus.FORGOTTEN.value,
-                    },
-                    created_at=timestamp,
+                    path,
+                    scope,
+                    memory_id,
+                    reason=reason,
                     hmac_key=hmac_key,
                 )
-                forgotten = connection.execute(
-                    "SELECT * FROM memories WHERE scope_key = ? AND id = ?",
-                    (scope.scope_key, memory_id),
-                ).fetchone()
-                if forgotten is None:
-                    raise sqlite3.DatabaseError(
-                        "forgotten memory projection disappeared during forget"
-                    )
-                result = _row_to_record(path, forgotten)
-                return result
     except sqlite3.Error as error:
         raise StorageError(f"Failed to forget memory in {path}: {error}") from error
+
+
+def _forget_in_tx(
+    connection: sqlite3.Connection,
+    path: Path,
+    scope: MemoryScope,
+    memory_id: str,
+    *,
+    reason: Optional[str],
+    hmac_key: bytes | str | None,
+    merged_into: Optional[str] = None,
+) -> MemoryRecord:
+    """Forget one memory inside the caller's write transaction.
+
+    *merged_into* names the memory that now holds the same text. It goes into the
+    event, so that physical erasure of one finds the other.
+    """
+    existing = connection.execute(
+        "SELECT * FROM memories WHERE scope_key = ? AND id = ?",
+        (scope.scope_key, memory_id),
+    ).fetchone()
+    if existing is None:
+        raise MemoryNotFoundError(f"Memory {memory_id!r} was not found in this scope")
+
+    record = _row_to_record(path, existing)
+    if record.status is MemoryStatus.FORGOTTEN:
+        return record
+    if record.status not in (MemoryStatus.ACTIVE, MemoryStatus.SUPERSEDED):
+        raise MemoryConflictError(
+            f"Memory {memory_id!r} cannot be forgotten because its status is "
+            f"{record.status.value!r}"
+        )
+    prior_status = record.status
+
+    now = _next_event_time(connection, scope, record, utc_now())
+    timestamp = _timestamp_to_storage(now)
+    payload = {"memory_id": memory_id, "reason": reason}
+    if merged_into is not None:
+        payload["merged_into"] = merged_into
+    event = MemoryEvent(
+        id=uuid4().hex,
+        memory_id=memory_id,
+        scope=scope,
+        event_type=MemoryEventType.FORGOTTEN,
+        payload=payload,
+        occurred_at=now,
+        created_at=now,
+    )
+
+    connection.execute(
+        """
+        INSERT INTO memory_events (
+            id, memory_id, scope_key, tenant_id, user_id, agent_id,
+            project_id, session_id, event_type, payload_json,
+            idempotency_key, occurred_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            event.id,
+            memory_id,
+            scope.scope_key,
+            scope.tenant_id,
+            scope.user_id,
+            scope.agent_id,
+            scope.project_id,
+            scope.session_id,
+            event.event_type.value,
+            _canonical_json(event.payload),
+            None,
+            timestamp,
+            timestamp,
+        ),
+    )
+    updated = connection.execute(
+        """
+        UPDATE memories
+        SET status = ?, updated_at = ?
+        WHERE scope_key = ? AND id = ? AND status = ?
+        """,
+        (
+            MemoryStatus.FORGOTTEN.value,
+            timestamp,
+            scope.scope_key,
+            memory_id,
+            prior_status.value,
+        ),
+    )
+    if updated.rowcount != 1:
+        raise sqlite3.DatabaseError("memory projection changed during forget")
+    lifecycle_updated = connection.execute(
+        """
+        UPDATE memory_lifecycle
+        SET known_to = ?
+        WHERE memory_id = ? AND +scope_key = ? AND +status = ?
+          AND known_to IS NULL
+        """,
+        (
+            timestamp,
+            memory_id,
+            scope.scope_key,
+            prior_status.value,
+        ),
+    )
+    if lifecycle_updated.rowcount != 1:
+        raise sqlite3.DatabaseError("memory lifecycle changed during forget")
+    connection.execute(
+        """
+        INSERT INTO memory_lifecycle (
+            memory_id, scope_key, status, known_from, known_to,
+            valid_from, valid_to, event_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            memory_id,
+            scope.scope_key,
+            MemoryStatus.FORGOTTEN.value,
+            timestamp,
+            None,
+            (
+                _timestamp_to_storage(record.valid_from)
+                if record.valid_from is not None
+                else None
+            ),
+            (
+                _timestamp_to_storage(record.valid_to)
+                if record.valid_to is not None
+                else None
+            ),
+            event.id,
+            timestamp,
+        ),
+    )
+    connection.execute(
+        """
+        INSERT INTO memory_history (
+            id, memory_id, event_id, action, status, details_json,
+            created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            f"{event.id}:history",
+            memory_id,
+            event.id,
+            event.event_type.value,
+            MemoryStatus.FORGOTTEN.value,
+            _canonical_json({"reason": reason}),
+            timestamp,
+        ),
+    )
+    # memory_fts has no scope_key column (SCHEMA_VERSION 3 is frozen),
+    # so gate the delete on this exact scope and on cross-scope id
+    # uniqueness (defense-in-depth).
+    delete_fts_rows(connection, memory_id, scope_key=scope.scope_key)
+    commitment_row = connection.execute(
+        "SELECT content_hash FROM memory_commitments WHERE scope_key = ? AND memory_id = ?",
+        (scope.scope_key, memory_id),
+    ).fetchone()
+    append_journal_entry(
+        connection,
+        scope_key=scope.scope_key,
+        event_type=MemoryEventType.FORGOTTEN.value,
+        memory_id=memory_id,
+        commitment=(
+            None if commitment_row is None else str(commitment_row["content_hash"])
+        ),
+        payload={
+            "event_id": event.id,
+            "status": MemoryStatus.FORGOTTEN.value,
+        },
+        created_at=timestamp,
+        hmac_key=hmac_key,
+    )
+    forgotten = connection.execute(
+        "SELECT * FROM memories WHERE scope_key = ? AND id = ?",
+        (scope.scope_key, memory_id),
+    ).fetchone()
+    if forgotten is None:
+        raise sqlite3.DatabaseError(
+            "forgotten memory projection disappeared during forget"
+        )
+    result = _row_to_record(path, forgotten)
+    return result
 
 
 def _validate_supersede_idempotency_key(value: Any) -> Optional[str]:
     return _validate_idempotency_key(value)
 
 
-def _derive_supersede_provenance(source: MemoryRecord) -> "Provenance":
+def _derive_supersede_provenance(
+    source: MemoryRecord,
+    merged: Optional[MemoryRecord] = None,
+    merged_sources: Sequence[str] = (),
+) -> "Provenance":
     """Mint replacement provenance for a superseding memory.
 
     A replacement is new, caller-supplied content, so it never inherits the
@@ -1181,14 +1205,62 @@ def _derive_supersede_provenance(source: MemoryRecord) -> "Provenance":
     ``derived_from=(source.id,)`` and carries the source caveats so the
     lineage stays traceable. Caller-asserted provenance never reaches this
     path: ``_reject_caller_provenance`` runs first in ``_supersede``.
+
+    The text of a *merged* memory comes with its caveats and with what it was
+    derived from. Its own id stays out: it is forgotten, and a replacement that
+    names a forgotten source would count as out of date from the start.
     """
     # Lazy import: the provenance module imports this module at load time.
     from .provenance import SourceTrust, derive_provenance
 
     provenance = derive_provenance(
-        [source], requested_trust=SourceTrust.EXTERNAL_UNTRUSTED
+        [source] if merged is None else [source, merged],
+        requested_trust=SourceTrust.EXTERNAL_UNTRUSTED,
     )
-    return replace(provenance, attested=False)
+    derived_from = tuple(dict.fromkeys((source.id, *merged_sources)))
+    return replace(provenance, attested=False, derived_from=derived_from)
+
+
+def _load_merged(
+    connection: sqlite3.Connection,
+    path: Path,
+    scope: MemoryScope,
+    source: MemoryRecord,
+    memory_id: str,
+) -> tuple[MemoryRecord, tuple[str, ...]]:
+    """Return the active memory to merge and the memories it was derived from."""
+    # Lazy import: the revision module imports this module at load time.
+    from .sqlite_revision import derivation_lineage
+
+    if memory_id == source.id:
+        raise ValidationError("A memory cannot replace itself")
+    row = connection.execute(
+        "SELECT * FROM memories WHERE scope_key = ? AND id = ?",
+        (scope.scope_key, memory_id),
+    ).fetchone()
+    if row is None:
+        raise MemoryNotFoundError(f"Memory {memory_id!r} was not found in this scope")
+    merged = _row_to_record(path, row)
+    if merged.kind is MemoryKind.EPISODE:
+        raise MemoryConflictError("Episode memories cannot be used as a replacement")
+    if merged.status is not MemoryStatus.ACTIVE:
+        raise MemoryConflictError(f"Memory {memory_id!r} is no longer active")
+    _predecessors, parents = derivation_lineage(
+        connection, scope.scope_key, [memory_id]
+    )[memory_id]
+    return merged, parents
+
+
+def _merge_boundary(
+    source: MemoryRecord, merged: MemoryRecord, now: datetime
+) -> datetime:
+    """Return when the merged value starts to hold: its own start, or else *now*."""
+    starts = source.valid_from
+    if merged.valid_from is not None and (starts is None or merged.valid_from > starts):
+        return merged.valid_from
+    if starts is not None and timedelta(0) <= starts - now < timedelta(seconds=1):
+        return starts + timedelta(microseconds=1)
+    return now
 
 
 def _supersede(
@@ -1197,14 +1269,19 @@ def _supersede(
     memory_id: str,
     content: str,
     *,
-    effective_at: str,
+    effective_at: Optional[str],
     reason: Optional[str],
     metadata: Optional[Mapping[str, Any]],
     confidence: float,
     idempotency_key: Optional[str],
     hmac_key: bytes | str | None = None,
+    merge_id: Optional[str] = None,
 ) -> MemoryRecord:
-    """Atomically supersede one active non-episode memory in one exact scope."""
+    """Atomically supersede one active non-episode memory in one exact scope.
+
+    With *merge_id* the replacement takes its text, metadata, confidence and end
+    from that active memory, which is forgotten in the same transaction.
+    """
     try:
         with _connection_scope(path) as connection:
             connection.row_factory = sqlite3.Row
@@ -1261,7 +1338,25 @@ def _supersede(
                         f"Memory {memory_id!r} is no longer active"
                     )
 
+                merged: Optional[MemoryRecord] = None
+                merged_sources: tuple[str, ...] = ()
+                inherited_valid_to = source_before.valid_to
+                if merge_id is not None:
+                    merged, merged_sources = _load_merged(
+                        connection, path, scope, source_before, merge_id
+                    )
+                    content, confidence = merged.content, merged.confidence
+                    metadata = {
+                        key: value
+                        for key, value in _thaw_json(merged.metadata).items()
+                        if key != "provenance"
+                    }
+                    inherited_valid_to = merged.valid_to
+
+                now = _next_event_time(connection, scope, source_before, utc_now())
                 boundary = _timestamp_from_input(effective_at, "effective_at")
+                if boundary is None and merged is not None:
+                    boundary = _merge_boundary(source_before, merged, now)
                 if boundary is None:
                     raise ValidationError("effective_at is required")
                 if (
@@ -1279,10 +1374,8 @@ def _supersede(
                         "effective_at must be before the source valid_to boundary"
                     )
 
-                now = _next_event_time(connection, scope, source_before, utc_now())
                 timestamp = _timestamp_to_storage(now)
                 effective_timestamp = _timestamp_to_storage(boundary)
-                previous_valid_to = source_before.valid_to
                 event_id = uuid4().hex
                 replacement_id = uuid4().hex
                 relation_id = f"{event_id}:relation:supersedes"
@@ -1303,7 +1396,7 @@ def _supersede(
                     dict(metadata) if metadata is not None else {}
                 )
                 replacement_metadata["provenance"] = _derive_supersede_provenance(
-                    source_before
+                    source_before, merged, merged_sources
                 ).to_dict()
                 metadata_json = _canonical_json(replacement_metadata)
                 replacement = MemoryRecord(
@@ -1316,7 +1409,7 @@ def _supersede(
                     confidence=confidence,
                     observed_at=now,
                     valid_from=boundary,
-                    valid_to=previous_valid_to,
+                    valid_to=inherited_valid_to,
                     created_at=now,
                     updated_at=now,
                 )
@@ -1586,6 +1679,16 @@ def _supersede(
                     created_at=timestamp,
                     hmac_key=hmac_key,
                 )
+                if merged is not None:
+                    _forget_in_tx(
+                        connection,
+                        path,
+                        scope,
+                        merged.id,
+                        reason=f"merged into {replacement.id}",
+                        hmac_key=hmac_key,
+                        merged_into=replacement.id,
+                    )
                 return replacement
     except sqlite3.Error as error:
         raise StorageError(f"Failed to supersede memory in {path}: {error}") from error
