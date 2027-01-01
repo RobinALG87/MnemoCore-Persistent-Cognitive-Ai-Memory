@@ -204,7 +204,7 @@ def _walk_cli() -> list[_Command]:
                         args.append(f"<{a.dest}>")
                 if "forwarded" in (sub.description or ""):
                     # The subcommand forwards unknown options to the stdio MCP
-                    # server's own parser (for example `mnemocore-v3 mcp`).
+                    # server's own parser (for example `mnemocore mcp`).
                     from mnemocore.mcp.v3_stdio import build_parser as mcp_parser
 
                     options += [
@@ -212,7 +212,7 @@ def _walk_cli() -> list[_Command]:
                         for a in mcp_parser()._actions
                         if a.option_strings
                         and a.dest not in common
-                        and not isinstance(a, ap._HelpAction)
+                        and not isinstance(a, (ap._HelpAction, ap._VersionAction))
                     ]
                 out.append(
                     _Command(prefix + (name,), helps.get(name, ""), args + options)
@@ -226,7 +226,7 @@ def _walk_cli() -> list[_Command]:
 def gen_cli_commands() -> str:
     rows = [
         [
-            f"`mnemocore-v3 {' '.join(c.path)}`",
+            f"`mnemocore {' '.join(c.path)}`",
             " ".join(f"`{a}`" for a in c.args) or "-",
             c.help,
         ]
@@ -361,9 +361,9 @@ def gen_constants() -> str:
             "`agent_memory.schema.SCHEMA_VERSION`",
         ],
         [
-            "Default database path (`mnemocore-v3`, `mnemocore-mcp`)",
+            "Default database path (`mnemocore`, `mnemocore-mcp`)",
             f"`{m.DEFAULT_DB_PATH}`",
-            "`mcp.v3_stdio.DEFAULT_DB_PATH`",
+            "`_paths.DEFAULT_DB_PATH`",
         ],
         [
             "Candidate budget (default / maximum)",

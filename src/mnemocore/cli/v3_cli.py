@@ -16,8 +16,9 @@ from collections.abc import Mapping, Sequence
 from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, BinaryIO, TextIO
+from typing import Any, BinaryIO, NoReturn, TextIO
 
+from mnemocore._paths import DB_PATH_ENV, DEFAULT_DB_PATH, resolve_db_path
 from mnemocore._surface import (
     DEFAULT_MAX_LINEAGE_DEPTH,
     DEFAULT_SESSION_BRIEF_MAX_CHARS,
@@ -82,7 +83,6 @@ from mnemocore.hybrid import (
 from mnemocore.hybrid.fts_index import SEARCH_LANGUAGES
 from mnemocore.hybrid.semantic import add_semantic_options, local_search_options
 from mnemocore.mcp import v3_stdio
-from mnemocore.mcp.v3_stdio import DEFAULT_DB_PATH
 
 _MAX_IMPORT_BUNDLE_BYTES = 100 * 1024 * 1024
 _MAX_ONBOARD_ANSWERS_BYTES = 256 * 1024
@@ -211,7 +211,10 @@ def _add_common_options(
     parser.add_argument(
         "--db",
         default=default_val,
-        help=f"Path to local SQLite memory database (default: {DEFAULT_DB_PATH}).",
+        help=(
+            "Path to local SQLite memory database "
+            f"(default: ${DB_PATH_ENV} or {DEFAULT_DB_PATH})."
+        ),
     )
     parser.add_argument(
         "--tenant", default=default_val, help="Exact tenant scope ID (default: local)."
@@ -250,10 +253,99 @@ def _add_language_option(parser: argparse.ArgumentParser) -> None:
     )
 
 
+# Every command stands in exactly one group of ``mnemocore --help``.
+_COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Start here", ("remember", "recall", "list", "get", "mcp", "doctor")),
+    (
+        "Correct and remove",
+        (
+            "supersede",
+            "suggest-update",
+            "forget",
+            "quarantine",
+            "restore",
+            "revalidate",
+            "erase",
+        ),
+    ),
+    ("Look back", ("history", "relation", "trace-downstream", "observe-inputs")),
+    (
+        "For coding clients",
+        ("recall-hook", "session-brief", "onboard", "blocks", "compile-context"),
+    ),
+    ("Operate", ("stats", "verify", "manifest", "export", "import", "dream")),
+)
+_ROOT_EXAMPLES = """\
+examples:
+  mnemocore remember "The API listens on port 8100."
+  mnemocore recall "which port does the API use?"
+  claude mcp add -s user mnemocore -- mnemocore mcp --allow-write
+
+Run 'mnemocore <command> --help' for the options of one command."""
+
+
+class _Parser(argparse.ArgumentParser):
+    """Options in full only: ``export --all`` must not mean ``--allow-secrets``."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
+
+
+class _RootParser(_Parser):
+    """The top level: commands in groups, and a hint for a misspelled one."""
+
+    def format_help(self) -> str:
+        (commands,) = (
+            action
+            for action in self._actions
+            if isinstance(action, argparse._SubParsersAction)
+        )
+        helps = {entry.dest: entry for entry in commands._choices_actions}
+        formatter = self._get_formatter()
+        formatter.add_usage(self.usage, self._actions, [])
+        formatter.add_text(self.description)
+        for title, names in _COMMAND_GROUPS:
+            formatter.start_section(title)
+            formatter.add_arguments([helps[name] for name in names])
+            formatter.end_section()
+        formatter.start_section("options")
+        formatter.add_arguments([a for a in self._actions if a is not commands])
+        formatter.end_section()
+        return formatter.format_help() + "\n" + _ROOT_EXAMPLES + "\n"
+
+    def error(self, message: str) -> NoReturn:
+        if "invalid choice: " in message and "<command>" in message:
+            typed = message.split("invalid choice: ", 1)[1].split("'")[1]
+            known = {name: name for _, names in _COMMAND_GROUPS for name in names}
+            known.update(_COMMAND_HINTS)
+            near = difflib.get_close_matches(typed.lower(), known, n=1)
+            hint = f" Did you mean '{known[near[0]]}'?" if near else ""
+            message = f"'{typed}' is not a command.{hint} See 'mnemocore --help'."
+        super().error(message)
+
+
+# What other memory tools and the MCP tools call the same thing.
+_COMMAND_HINTS = {
+    "add": "remember",
+    "delete": "forget",
+    "find": "recall",
+    "query": "recall",
+    "save": "remember",
+    "search": "recall",
+    "serve": "mcp",
+    "show": "get",
+    "update": "supersede",
+}
+
+
 def build_parser() -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser(
-        prog="mnemocore-v3",
-        description="Lightweight local-first CLI for MnemoCore v3 bitemporal AgentMemory.",
+    root = _RootParser(
+        prog="mnemocore",
+        description=(
+            "Long-term memory for AI agents in one local SQLite file. "
+            "No account, no daemon, no network."
+        ),
     )
     root.add_argument(
         "--version",
@@ -262,7 +354,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common_options(root)
 
-    subparsers = root.add_subparsers(dest="command", required=True)
+    subparsers = root.add_subparsers(
+        dest="command",
+        required=True,
+        metavar="<command>",
+        parser_class=_Parser,
+    )
 
     p_remember = subparsers.add_parser("remember", help="Persist a new memory.")
     _add_common_options(p_remember, suppress_defaults=True)
@@ -1008,8 +1105,12 @@ def _parse_metadata_option(raw: str | None) -> dict[str, Any] | None:
     return parsed
 
 
-def _resolve_common(args: argparse.Namespace) -> tuple[str, MemoryScope, bool]:
-    db_path = os.path.expanduser(args.db if args.db is not None else DEFAULT_DB_PATH)
+def _resolve_common(
+    args: argparse.Namespace, err: TextIO
+) -> tuple[str, MemoryScope, bool]:
+    db_path, note = resolve_db_path(args.db)
+    if note:
+        err.write(note + "\n")
     if db_path == ":memory:":
         raise ValueError(
             "--db ':memory:' is not supported; provide a persistent SQLite file path"
@@ -1186,7 +1287,7 @@ def main(
     args, forwarded_args = _parse_arguments(parser, words)
 
     try:
-        db_path, scope, as_json = _resolve_common(args)
+        db_path, scope, as_json = _resolve_common(args, err)
         if args.command in _EMPTY_DB_NOTICE_COMMANDS and not Path(db_path).exists():
             err.write(f"Note: no database at {db_path}; starting an empty one.\n")
             err.flush()
@@ -1297,7 +1398,7 @@ def main(
                     f"Warning: {notice['affected_downstream_total']} active derived "
                     f"memory record(s) depend on {args.memory_id} or an earlier value: "
                     + ", ".join(notice["affected_downstream_ids"])
-                    + " (inspect or run 'mnemocore-v3 revalidate <id>')."
+                    + " (inspect or run 'mnemocore revalidate <id>')."
                 )
             _emit(
                 out,
@@ -1331,14 +1432,14 @@ def main(
             notice = downstream_notice_fields(downstream)
             lines = [
                 f"Forgot {record.id} (status={record.status.value}): hidden from recall; "
-                f"text remains in SQLite. Run 'mnemocore-v3 erase {record.id}' to physically erase it."
+                f"text remains in SQLite. Run 'mnemocore erase {record.id}' to physically erase it."
             ]
             if notice:
                 lines.append(
                     f"Warning: {notice['affected_downstream_total']} active derived "
                     f"memory record(s) depend on {args.memory_id} or an earlier value: "
                     + ", ".join(notice["affected_downstream_ids"])
-                    + " (inspect or run 'mnemocore-v3 revalidate <id>')."
+                    + " (inspect or run 'mnemocore revalidate <id>')."
                 )
             _emit(
                 out,
@@ -1521,7 +1622,7 @@ def main(
             if not ready:
                 raise ValueError(
                     f"{db_path} is not a current MnemoCore database, and a hook leaves "
-                    "it as it is. `mnemocore-v3 stats` upgrades one of an older version."
+                    "it as it is. `mnemocore stats` upgrades one of an older version."
                 )
             if stdout is None:
                 _use_client_utf8(out)
@@ -1663,7 +1764,7 @@ def main(
             if not ready:
                 raise ValueError(
                     f"{db_path} is not a current MnemoCore database, and session-brief "
-                    "leaves it untouched. `mnemocore-v3 stats` upgrades an older database."
+                    "leaves it untouched. `mnemocore stats` upgrades an older database."
                 )
             brief = session_brief.generate_session_brief_readonly(
                 db_path,
@@ -2279,7 +2380,7 @@ def main(
                     f"Warning: {notice['affected_downstream_total']} active derived "
                     f"memory record(s) depend on {args.memory_id} or an earlier value: "
                     + ", ".join(notice["affected_downstream_ids"])
-                    + " (inspect or run 'mnemocore-v3 revalidate <id>')."
+                    + " (inspect or run 'mnemocore revalidate <id>')."
                 )
             _emit(
                 out,

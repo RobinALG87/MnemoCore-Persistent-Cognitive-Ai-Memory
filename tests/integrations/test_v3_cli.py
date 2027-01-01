@@ -1422,7 +1422,7 @@ def test_cli_forget_is_honest_and_erase_supports_dry_run_cascade_and_sidecar(
     ) as rt:
         rt.recall(scope, "SensitiveEraseToken")
 
-    # 1. forget output states text remains in SQLite and points to mnemocore-v3 erase.
+    # 1. forget output states text remains in SQLite and points to mnemocore erase.
     forget_out = io.StringIO()
     assert (
         main(
@@ -1433,7 +1433,7 @@ def test_cli_forget_is_honest_and_erase_supports_dry_run_cascade_and_sidecar(
         == 0
     )
     assert "remains in SQLite" in forget_out.getvalue()
-    assert f"mnemocore-v3 erase {soft.id}" in forget_out.getvalue()
+    assert f"mnemocore erase {soft.id}" in forget_out.getvalue()
 
     # 2. erase rejects --dry-run combined with --yes.
     err_both = io.StringIO()

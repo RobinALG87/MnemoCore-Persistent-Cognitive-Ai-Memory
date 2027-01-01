@@ -100,7 +100,9 @@ PyPI = "https://pypi.org/project/mnemocore/"
 HuggingFace = "https://huggingface.co/Granis87/MnemoCore"
 
 [project.scripts]
+mnemocore = "mnemocore.cli.v3_cli:main"
 mnemocore-mcp = "mnemocore.mcp.v3_stdio:main"
+# Aliases of `mnemocore`, kept for existing hooks and scripts.
 mnemocore-v3 = "mnemocore.cli.v3_cli:main"
 mnemocore-cli = "mnemocore.cli.v3_cli:main"
 

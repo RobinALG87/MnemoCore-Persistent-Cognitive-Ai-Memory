@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from mnemocore._paths import DB_PATH_ENV, DEFAULT_DB_PATH, resolve_db_path
 from mnemocore._surface import (
     DEFAULT_MAX_LINEAGE_DEPTH,
     MAX_LINEAGE_DEPTH,
@@ -177,7 +178,6 @@ from mnemocore.mcp._framing import (
 
 MAX_APPROVED_FILE_BYTES = 5 * 1024 * 1024
 
-DEFAULT_DB_PATH = "mnemocore_v3.db"
 SUPPORTED_PROTOCOL_VERSIONS = frozenset(
     {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 )
@@ -2784,7 +2784,7 @@ class V3StdioMCPServer:
                 {
                     "protocolVersion": proto,
                     "capabilities": {"tools": {"listChanged": False}},
-                    "serverInfo": {"name": "mnemocore-v3", "version": __version__},
+                    "serverInfo": {"name": "mnemocore", "version": __version__},
                     "instructions": _server_instructions(
                         allow_write=self._allow_write,
                         admission_mode=self._admission_mode,
@@ -3001,13 +3001,20 @@ class V3StdioMCPServer:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="mnemocore-mcp-v3",
-        description="Zero-daemon v3 stdio MCP server backed by local SQLite AgentMemory.",
+        allow_abbrev=False,
+        prog="mnemocore-mcp",
+        description="Zero-daemon stdio MCP server backed by local SQLite AgentMemory.",
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {__version__}"
     )
     parser.add_argument(
         "--db",
-        default=DEFAULT_DB_PATH,
-        help=f"Path to local SQLite memory database (default: {DEFAULT_DB_PATH}).",
+        default=None,
+        help=(
+            "Path to local SQLite memory database "
+            f"(default: ${DB_PATH_ENV} or {DEFAULT_DB_PATH})."
+        ),
     )
     parser.add_argument("--tenant", default="local", help="Exact tenant scope ID.")
     parser.add_argument("--user", default="default", help="Exact user scope ID.")
@@ -3252,8 +3259,11 @@ async def _run_server(
         )
 
     embedder, weight = local_search_options(args)
+    db_path, note = resolve_db_path(args.db)
+    if note:
+        print(note, file=sys.stderr)
     server = await V3StdioMCPServer.open(
-        args.db,
+        db_path,
         embedder=embedder,
         semantic_weight=weight,
         scope=scope,

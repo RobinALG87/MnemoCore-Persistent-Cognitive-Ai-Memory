@@ -166,7 +166,7 @@ def test_stdio_mcp_lifecycle_and_read_only_default_content_length(
     # Notification emits no response, so 9 responses for 10 messages
     assert [r["id"] for r in responses] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
 
-    assert responses[0]["result"]["serverInfo"]["name"] == "mnemocore-v3"
+    assert responses[0]["result"]["serverInfo"]["name"] == "mnemocore"
     assert responses[1]["result"] == {}
 
     listed_names = {t["name"] for t in responses[2]["result"]["tools"]}

@@ -173,7 +173,7 @@ User-visible defaults and limits, read from code by `scripts/docs/gen_reference.
 | --- | --- | --- |
 | `BinaryHDV` width | 256 bits | `BinaryHDV.bits` |
 | SQLite schema version | 3 | `agent_memory.schema.SCHEMA_VERSION` |
-| Default database path (`mnemocore-v3`, `mnemocore-mcp`) | `mnemocore_v3.db` | `mcp.v3_stdio.DEFAULT_DB_PATH` |
+| Default database path (`mnemocore`, `mnemocore-mcp`) | `~/.mnemocore/memory.db` | `_paths.DEFAULT_DB_PATH` |
 | Candidate budget (default / maximum) | 5000 / 10000 | `hybrid.runtime.DEFAULT_CANDIDATE_BUDGET`, `MAX_CANDIDATE_BUDGET` |
 | Maximum JSON-RPC payload (default) | 1048576 bytes | `mcp.v3_stdio.MAX_PAYLOAD_BYTES` |
 | `compile_context` token budget (default) | 1200 | `AgentMemory.compile_context(token_budget=...)` |
