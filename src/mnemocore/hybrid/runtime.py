@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any
 
@@ -100,7 +100,8 @@ class PlannedRetrievalResponse:
     """Full response returned by ``recall_with_plan`` including intent & PPR traces.
 
     With ``time_window_dropped`` nothing matched well enough in the period that
-    ``plan`` holds, and the results come from a search of all dates.
+    ``plan`` holds, and the results come from a search of all dates. ``periods``
+    has the period that limited each query behind the results, or None.
     """
 
     results: tuple[HybridRecallResult, ...]
@@ -113,6 +114,7 @@ class PlannedRetrievalResponse:
     time_window_dropped: bool = False
     _reference_time: datetime | None = field(default=None, repr=False, compare=False)
     weak_match: bool = False
+    periods: tuple[ParsedTemporalQuery | None, ...] = ()
 
 
 DEFAULT_CANDIDATE_BUDGET = 5_000
@@ -934,6 +936,7 @@ def _execute_planned_retrieval(
         candidate_count=candidate_count,
         ppr_hits=ppr_hits,
         _reference_time=reference_time,
+        periods=(plan.temporal if temporal_active else None,),
     )
 
 
@@ -959,6 +962,7 @@ class HybridMemoryRuntime:
         projection_store: ScopedProjectionStore | None = None,
         persist_projections: bool = False,
         owns_projection_store: bool = False,
+        time_zone: tzinfo | None = None,
     ) -> None:
         if not isinstance(memory, AgentMemory):
             raise TypeError("memory must be an AgentMemory")
@@ -966,6 +970,8 @@ class HybridMemoryRuntime:
             raise TypeError("scope must be a MemoryScope")
         if not isinstance(owns_projection_store, bool):
             raise TypeError("owns_projection_store must be a bool")
+        if time_zone is not None and not isinstance(time_zone, tzinfo):
+            raise TypeError("time_zone must be a tzinfo or None")
         _require_client_scope(memory, scope)
         if projection_store is not None:
             if not isinstance(projection_store, ScopedProjectionStore):
@@ -987,6 +993,7 @@ class HybridMemoryRuntime:
         try:
             self._memory = memory
             self._scope = scope
+            self._time_zone = time_zone or timezone.utc
             self._candidate_budget = _validate_candidate_budget(candidate_budget)
             self._enable_planning = bool(enable_planning)
             self._enable_ppr = bool(enable_ppr)
@@ -1068,6 +1075,7 @@ class HybridMemoryRuntime:
         projection_store: ScopedProjectionStore | None = None,
         persist_projections: bool = False,
         owns_projection_store: bool = False,
+        time_zone: tzinfo | None = None,
     ) -> "HybridMemoryRuntime":
         """Open a runtime around a single scope-bound AgentMemory client."""
         memory = await AgentMemory.open(path, scope=scope)
@@ -1089,6 +1097,7 @@ class HybridMemoryRuntime:
                 projection_store=projection_store,
                 persist_projections=persist_projections,
                 owns_projection_store=owns_projection_store,
+                time_zone=time_zone,
             )
         except BaseException:
             await memory.close()
@@ -1118,6 +1127,11 @@ class HybridMemoryRuntime:
     def projection_store(self) -> ScopedProjectionStore | None:
         """Return this runtime's optional sidecar projection store."""
         return self._projection_store
+
+    @property
+    def time_zone(self) -> tzinfo:
+        """Return the zone in which the days of a question begin and end."""
+        return self._time_zone
 
     def _invalidate_projections(self) -> None:
         self._cached_watermark = None
@@ -1525,6 +1539,7 @@ class HybridMemoryRuntime:
             enable_ppr=self._enable_ppr,
             enable_temporal=self._enable_planning and dropped_period is None,
             enable_decay=self._decay is not None and self._decay.enabled,
+            time_zone=self._time_zone,
         )
         if inherit_period is not None and not _has_temporal_filter(plan_preview):
             # Borrow the bounds, never the main question's words or matched spans.
@@ -1862,6 +1877,8 @@ class HybridMemoryRuntime:
         primary = responses[0]
         answering = [r for r in responses if not r.abstained]
         candidate_count = sum(r.candidate_count for r in responses)
+        found = [r for r in responses if r.results] or responses
+        periods = tuple(period for r in found for period in r.periods)
         if not answering:
             fused_response = PlannedRetrievalResponse(
                 results=primary.results[:limit],
@@ -1871,6 +1888,7 @@ class HybridMemoryRuntime:
                 fts_backend=primary.fts_backend,
                 candidate_count=candidate_count,
                 ppr_hits=primary.ppr_hits,
+                periods=periods,
             )
         else:
             lead = answering[0]
@@ -1885,6 +1903,7 @@ class HybridMemoryRuntime:
                 time_window_dropped=any(r.time_window_dropped for r in responses),
                 weak_match=all(r.weak_match for r in answering),
                 _reference_time=reference_time,
+                periods=periods,
             )
         self._last_retrieval_observability = RetrievalObservability(
             candidate_count=candidate_count,
@@ -1928,7 +1947,10 @@ class HybridMemoryRuntime:
             response.plan,
             *(
                 plan_retrieval(
-                    text, reference_time=now, enable_temporal=self._enable_planning
+                    text,
+                    reference_time=now,
+                    enable_temporal=self._enable_planning,
+                    time_zone=self._time_zone,
                 )
                 for text in extra
             ),
@@ -2136,6 +2158,7 @@ class SyncHybridMemoryRuntime:
         projection_store: ScopedProjectionStore | None = None,
         persist_projections: bool = False,
         owns_projection_store: bool = False,
+        time_zone: tzinfo | None = None,
     ) -> None:
         if not isinstance(memory, SyncAgentMemory):
             raise TypeError("memory must be a SyncAgentMemory")
@@ -2157,6 +2180,7 @@ class SyncHybridMemoryRuntime:
             projection_store=projection_store,
             persist_projections=persist_projections,
             owns_projection_store=owns_projection_store,
+            time_zone=time_zone,
         )
         self._scope = scope
 
@@ -2180,6 +2204,7 @@ class SyncHybridMemoryRuntime:
         projection_store: ScopedProjectionStore | None = None,
         persist_projections: bool = False,
         owns_projection_store: bool = False,
+        time_zone: tzinfo | None = None,
     ) -> "SyncHybridMemoryRuntime":
         memory = SyncAgentMemory.open(path, scope=scope)
         try:
@@ -2200,6 +2225,7 @@ class SyncHybridMemoryRuntime:
                 projection_store=projection_store,
                 persist_projections=persist_projections,
                 owns_projection_store=owns_projection_store,
+                time_zone=time_zone,
             )
         except BaseException:
             memory.close()

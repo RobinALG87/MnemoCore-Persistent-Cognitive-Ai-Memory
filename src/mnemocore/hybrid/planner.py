@@ -17,9 +17,9 @@ HippoRAG 2 (ICML 2025), and SYNAPSE (ACL 2026):
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from types import MappingProxyType
 from typing import Literal
 
@@ -28,7 +28,12 @@ from mnemocore.agent_memory import MemoryKind, MemoryRecord, MemoryStatus
 from .contracts import MAX_QUERY_LENGTH
 from .eligibility import dedupe_latest_revisions
 from .graph_builder import extract_entities
-from .query_parser import ParsedTemporalQuery, parse_temporal_query
+from .query_parser import (
+    _MONTHS,
+    ParsedTemporalQuery,
+    _midnight,
+    parse_temporal_query,
+)
 
 RetrievalIntent = Literal["exact_lookup", "temporal", "associative_multihop"]
 
@@ -47,6 +52,13 @@ _TECH_IDENT_RE = re.compile(
     r"(?<![A-Za-z0-9_.:/-])(?:\.{1,2}/)?(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,10}\b)",
     re.UNICODE,
 )
+
+_SWEDISH_MONTHS = (
+    "januari februari mars april maj juni juli augusti september oktober november "
+    "december"
+).split()
+# "18th", "18:e" and "18." in front of or after the name of a month.
+_DAY_ENDING = r"(?:st|nd|rd|th|:?e|:a|\.)?"
 
 _STATEFUL_KINDS = frozenset(
     {
@@ -98,15 +110,21 @@ def plan_retrieval(
     enable_ppr: bool = True,
     enable_temporal: bool = True,
     enable_decay: bool = True,
+    time_zone: tzinfo | None = None,
 ) -> RetrievalPlan:
-    """Analyze *query* and choose an optimal, deterministic retrieval plan."""
+    """Analyze *query* and choose an optimal, deterministic retrieval plan.
+
+    Days in *query* begin at midnight in *time_zone*, which is UTC unless given.
+    """
     if not isinstance(query, str) or not query.strip():
         raise ValueError("query must not be blank")
     if len(query) > MAX_QUERY_LENGTH:
         raise ValueError(f"query must be at most {MAX_QUERY_LENGTH} characters")
 
     if enable_temporal:
-        temporal = parse_temporal_query(query, reference_time=reference_time)
+        temporal = parse_temporal_query(
+            query, reference_time=reference_time, time_zone=time_zone
+        )
     else:
         temporal = ParsedTemporalQuery(
             original_query=query,
@@ -161,16 +179,106 @@ def plan_retrieval(
     )
 
 
+def names_of_period(temporal: ParsedTemporalQuery) -> Callable[[str], bool] | None:
+    """Return a test for texts that name the day or month that *temporal* covers.
+
+    "The conference is on 2026-11-18" was noted weeks before that day, and is still
+    what a question about it asks for. Only a date with its year counts, in digits
+    or with an English or Swedish name of the month. None for any other period.
+    """
+    if temporal.window_start is None or temporal.window_end is None:
+        return None
+    try:
+        first = temporal.window_start.astimezone(temporal.time_zone)
+        after = temporal.window_end.astimezone(temporal.time_zone)
+    except OverflowError:
+        return None
+    if first != _midnight(first) or after != _midnight(after):
+        return None
+    year, month = str(first.year), first.month
+    names = {list(_MONTHS)[month - 1], _SWEDISH_MONTHS[month - 1]}
+    names |= {name[:3] for name in names} | ({"sept"} if month == 9 else set())
+    name = rf"(?:{'|'.join(sorted(names, key=len, reverse=True))})\.?"
+    if first.date() + timedelta(days=1) == after.date():
+        day = rf"0?{first.day}"
+        forms: tuple[str, ...] = (
+            rf"(?<!\d){year}(?P<sep>[-/.])0?{month}(?P=sep){day}(?!\d)",
+            rf"(?<!\d){day}{_DAY_ENDING}\s+(?:of\s+)?{name},?\s+{year}(?!\d)",
+            rf"\b{name}\s+{day}{_DAY_ENDING},?\s+{year}(?!\d)",
+        )
+    elif first.day == after.day == 1 and (after - first).days < 32:
+        forms = (
+            rf"(?<!\d){year}[-/]0?{month}(?!\d)",
+            rf"\b{name},?\s+(?:\d{{1,2}}{_DAY_ENDING},?\s+)?{year}(?!\d)",
+        )
+    else:
+        return None
+    search = re.compile("|".join(forms), re.IGNORECASE).search
+    return lambda text: year in text and search(text) is not None
+
+
+def period_text(temporal: ParsedTemporalQuery, *, now: datetime) -> str:
+    """Write the period as ``from..to``, its last day included, in its own zone.
+
+    An end is a plain date where it is a midnight or *now*, and otherwise a time with
+    its offset. A period without a beginning or an end leaves that side empty.
+    """
+
+    def side(moment: datetime | None, *, last: bool) -> str:
+        if moment is None:
+            return ""
+        try:
+            there = moment.astimezone(temporal.time_zone)
+            if there == _midnight(there):
+                return str(there.date() - timedelta(days=last))
+        except OverflowError:
+            return ""
+        if last and timedelta(0) <= now - moment < timedelta(minutes=1):
+            return str(there.date())
+        return there.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+    opens, closes = temporal.window_start, temporal.window_end
+    return f"{side(opens, last=False)}..{side(closes, last=True)}"
+
+
+def _names_period(
+    record: MemoryRecord,
+    named: Callable[[str], bool] | None,
+    temporal: ParsedTemporalQuery,
+) -> bool:
+    """Return whether *record* names the period and its own dates do not rule it out."""
+    if (
+        named is None
+        or record.status is not MemoryStatus.ACTIVE
+        or not named(record.content)
+    ):
+        return False
+    begins = _normalize_optional_utc(record.valid_from)
+    ends = _normalize_optional_utc(record.valid_to)
+    opens = _normalize_optional_utc(temporal.window_start)
+    closes = _normalize_optional_utc(temporal.window_end)
+    return not (
+        (ends is not None and opens is not None and ends <= opens)
+        or (begins is not None and closes is not None and begins >= closes)
+    )
+
+
 def record_matches_temporal_plan(
     record: MemoryRecord,
     temporal: ParsedTemporalQuery,
 ) -> bool:
-    """Return True when *record* satisfies the bitemporal window in *temporal*."""
+    """Return True when *record* satisfies the bitemporal window in *temporal*.
+
+    A record that names the day or month asked about satisfies it too, whenever it
+    was noted; see :func:`names_of_period`.
+    """
     if not _has_temporal_constraint(temporal):
         return record.status is MemoryStatus.ACTIVE
 
     if record.status not in (MemoryStatus.ACTIVE, MemoryStatus.SUPERSEDED):
         return False
+    if _names_period(record, names_of_period(temporal), temporal):
+        return True
 
     rec_start = _normalize_optional_utc(record.valid_from or record.observed_at)
     rec_end = _normalize_optional_utc(record.valid_to)
@@ -248,7 +356,7 @@ def filter_records_by_temporal_plan(
     *,
     deduplicated: bool = False,
 ) -> tuple[MemoryRecord, ...]:
-    """Filter *records* to those matching *temporal* constraints."""
+    """Filter *records* as :func:`record_matches_temporal_plan` does."""
     deduped = (
         records if deduplicated else tuple(dedupe_latest_revisions(records).values())
     )
@@ -262,11 +370,15 @@ def filter_records_by_temporal_plan(
     active_status = MemoryStatus.ACTIVE
     superseded_status = MemoryStatus.SUPERSEDED
     stateful_kinds = _STATEFUL_KINDS
+    named = names_of_period(temporal)
 
     matched: list[MemoryRecord] = []
     for record in deduped:
         status = record.status
         if status is not active_status and status is not superseded_status:
+            continue
+        if _names_period(record, named, temporal):
+            matched.append(record)
             continue
         raw_start = (
             record.valid_from if record.valid_from is not None else record.observed_at
@@ -328,6 +440,8 @@ __all__ = [
     "RetrievalPlan",
     "dates_rule_out_period",
     "filter_records_by_temporal_plan",
+    "names_of_period",
+    "period_text",
     "plan_retrieval",
     "record_matches_temporal_plan",
 ]

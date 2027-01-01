@@ -25,7 +25,7 @@ import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any, Literal
 
 from mnemocore.agent_memory import utc_now
@@ -176,6 +176,7 @@ class ParsedTemporalQuery:
     window_end: datetime | None
     matched_phrases: tuple[str, ...]
     confidence: float
+    time_zone: tzinfo = timezone.utc
 
 
 def _normalize_utc(value: datetime | None) -> datetime:
@@ -192,28 +193,39 @@ def _normalize_utc(value: datetime | None) -> datetime:
     return value.astimezone(timezone.utc)
 
 
-def _parse_iso_timestamp(raw: str) -> tuple[datetime, bool] | None:
-    """Parse ``YYYY-MM-DD`` or ISO-8601 datetime with optional time/tz into UTC."""
+def _parse_iso_timestamp(raw: str, zone: tzinfo) -> tuple[datetime, bool] | None:
+    """Parse ``YYYY-MM-DD`` or an ISO-8601 datetime, which may have its own offset.
+
+    A date becomes midnight in *zone*, so that adding a day gives the next midnight
+    there. A time becomes UTC; one without an offset is read as a time in *zone*.
+    """
     try:
         if len(raw) == 10:
             year_s, month_s, day_s = raw.split("-")
             return (
-                datetime(int(year_s), int(month_s), int(day_s), tzinfo=timezone.utc),
+                datetime(int(year_s), int(month_s), int(day_s), tzinfo=zone),
                 False,
             )
         normalized = raw[:-1] + "+00:00" if raw[-1] in ("Z", "z") else raw
         parsed = datetime.fromisoformat(normalized)
         if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        else:
-            parsed = parsed.astimezone(timezone.utc)
-        return (parsed, True)
+            parsed = parsed.replace(tzinfo=zone)
+        return (parsed.astimezone(timezone.utc), True)
     except (ValueError, OverflowError):
         return None
 
 
 def _midnight(moment: datetime) -> datetime:
-    return moment.replace(hour=0, minute=0, second=0, microsecond=0)
+    return moment.replace(hour=0, minute=0, second=0, microsecond=0, fold=0)
+
+
+def _in_utc(moment: datetime | None) -> datetime | None:
+    if moment is None:
+        return None
+    try:
+        return moment.astimezone(timezone.utc)
+    except OverflowError:  # The first or last day there is, seen from another zone.
+        return _MIN_UTC if moment.year == 1 else _MAX_UTC
 
 
 def _subtract_months(ref: datetime, months: int) -> datetime:
@@ -289,6 +301,12 @@ _Candidate = tuple[
     "datetime | None",
     "datetime | None",
 ]
+
+
+def _bounds_in_utc(candidate: _Candidate) -> _Candidate:
+    priority, confidence, span, phrase, valid_at, first, last = candidate
+    moments = (_in_utc(valid_at), _in_utc(first), _in_utc(last))
+    return (priority, confidence, span, phrase, *moments)
 
 
 def _bound_by_preposition(
@@ -374,6 +392,7 @@ def parse_temporal_query(
     query: str,
     *,
     reference_time: datetime | None = None,
+    time_zone: tzinfo | None = None,
 ) -> ParsedTemporalQuery:
     """Parse temporal constraints from a natural-language *query*.
 
@@ -392,10 +411,14 @@ def parse_temporal_query(
     explicitly clamped to ``[X, X + 1 microsecond)`` so ``window_start <
     window_end`` always holds; strictly disjoint phrases leave the primary
     window untouched instead of producing an empty or inverted range.
+
+    Days, weeks and months begin at midnight in *time_zone* (UTC unless given), and
+    a time without an offset is a time there. The returned bounds are in UTC.
     """
     if not isinstance(query, str):
         raise TypeError("query must be a string")
     ref = _normalize_utc(reference_time)
+    zone = time_zone or timezone.utc
     original = query
     if not query.isascii():
         # Some systems write "å" as "a" and a separate mark.
@@ -410,9 +433,13 @@ def parse_temporal_query(
             window_end=None,
             matched_phrases=(),
             confidence=0.0,
+            time_zone=zone,
         )
 
-    day_start = _midnight(ref)
+    # Sums of days and months are made on the clock of the zone, where a day can
+    # last 23 or 25 hours. The bounds become UTC before they are compared.
+    here = ref.astimezone(zone)
+    day_start = _midnight(here)
 
     # Candidate match: (signal_priority, confidence, span, phrase, valid_at, start, end)
     candidates: list[_Candidate] = []
@@ -421,14 +448,18 @@ def parse_temporal_query(
     for idx_m, m in enumerate(_BETWEEN_RE.finditer(query)):
         if idx_m >= _MAX_TEMPORAL_CANDIDATES:
             break
-        parsed_start = _parse_iso_timestamp(m.group("start"))
-        parsed_end = _parse_iso_timestamp(m.group("end"))
+        parsed_start = _parse_iso_timestamp(m.group("start"), zone)
+        parsed_end = _parse_iso_timestamp(m.group("end"), zone)
         if parsed_start is not None and parsed_end is not None:
             start_dt, start_has_time = parsed_start
             end_dt, end_has_time = parsed_end
             # A start with a time on the end day itself is in order: the end day
             # counts as a whole.
-            if start_dt > end_dt if end_has_time else start_dt.date() > end_dt.date():
+            if (
+                start_dt > end_dt
+                if end_has_time
+                else start_dt.astimezone(zone).date() > end_dt.date()
+            ):
                 start_dt, end_dt = end_dt, start_dt
                 start_has_time, end_has_time = end_has_time, start_has_time
             if end_has_time:
@@ -449,7 +480,7 @@ def parse_temporal_query(
     for idx_m, m in enumerate(_SINCE_RE.finditer(query)):
         if idx_m >= _MAX_TEMPORAL_CANDIDATES:
             break
-        parsed = _parse_iso_timestamp(m.group("date"))
+        parsed = _parse_iso_timestamp(m.group("date"), zone)
         if parsed is not None:
             dt, has_time = parsed
             prep = m.group("prep").casefold()
@@ -464,7 +495,7 @@ def parse_temporal_query(
     for idx_m, m in enumerate(_BEFORE_RE.finditer(query)):
         if idx_m >= _MAX_TEMPORAL_CANDIDATES:
             break
-        parsed = _parse_iso_timestamp(m.group("date"))
+        parsed = _parse_iso_timestamp(m.group("date"), zone)
         if parsed is not None:
             dt, has_time = parsed
             prep = m.group("prep").casefold()
@@ -490,11 +521,11 @@ def parse_temporal_query(
         month = _MONTHS[m.group("month").casefold()]
         year = int(m.group("year"))
         if 1900 <= year <= 2200:
-            start_dt = datetime(year, month, 1, tzinfo=timezone.utc)
+            start_dt = datetime(year, month, 1, tzinfo=zone)
             end_dt = (
-                datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+                datetime(year + 1, 1, 1, tzinfo=zone)
                 if month == 12
-                else datetime(year, month + 1, 1, tzinfo=timezone.utc)
+                else datetime(year, month + 1, 1, tzinfo=zone)
             )
             candidates.append(
                 (
@@ -516,11 +547,11 @@ def parse_temporal_query(
         year = int(m.group("year"))
         if 1900 <= year <= 2200:
             start_month = (quarter - 1) * 3 + 1
-            start_dt = datetime(year, start_month, 1, tzinfo=timezone.utc)
+            start_dt = datetime(year, start_month, 1, tzinfo=zone)
             end_dt = (
-                datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+                datetime(year + 1, 1, 1, tzinfo=zone)
                 if start_month == 10
-                else datetime(year, start_month + 3, 1, tzinfo=timezone.utc)
+                else datetime(year, start_month + 3, 1, tzinfo=zone)
             )
             candidates.append(
                 (
@@ -540,7 +571,7 @@ def parse_temporal_query(
     for idx_m, m in enumerate(_ON_DATE_RE.finditer(query)):
         if idx_m >= _MAX_TEMPORAL_CANDIDATES:
             break
-        parsed = _parse_iso_timestamp(m.group("date"))
+        parsed = _parse_iso_timestamp(m.group("date"), zone)
         if parsed is not None:
             dt, has_time = parsed
             if has_time:
@@ -558,13 +589,13 @@ def parse_temporal_query(
         count = int(m.group("count"))
         unit = m.group("unit").casefold().rstrip("s")
         if unit == "day":
-            start_dt = _safe_subtract_timedelta(ref, timedelta(days=count))
+            start_dt = _safe_subtract_timedelta(here, timedelta(days=count))
         elif unit == "week":
-            start_dt = _safe_subtract_timedelta(ref, timedelta(weeks=count))
+            start_dt = _safe_subtract_timedelta(here, timedelta(weeks=count))
         elif unit == "month":
-            start_dt = _subtract_months(ref, count)
+            start_dt = _subtract_months(here, count)
         else:
-            start_dt = _subtract_months(ref, count * 12)
+            start_dt = _subtract_months(here, count * 12)
         # The first day counts from its start, or a question asked in the evening
         # would miss that day's afternoon. "last 0 days" is then today so far.
         start_dt = _midnight(start_dt)
@@ -581,13 +612,13 @@ def parse_temporal_query(
         # `count == 0` ("0 days ago") means the reference day itself; the
         # span is still stripped from the lexical query.
         if unit == "day":
-            anchor = _safe_subtract_timedelta(ref, timedelta(days=count))
+            anchor = _safe_subtract_timedelta(here, timedelta(days=count))
         elif unit == "week":
-            anchor = _safe_subtract_timedelta(ref, timedelta(weeks=count))
+            anchor = _safe_subtract_timedelta(here, timedelta(weeks=count))
         elif unit == "month":
-            anchor = _subtract_months(ref, count)
+            anchor = _subtract_months(here, count)
         else:
-            anchor = _subtract_months(ref, count * 12)
+            anchor = _subtract_months(here, count * 12)
         anchor_day = _midnight(anchor)
         candidates.append(
             (
@@ -607,11 +638,11 @@ def parse_temporal_query(
             break
         unit = m.group("unit").casefold()
         if unit == "week":
-            start_dt = _safe_subtract_timedelta(ref, timedelta(days=7))
+            start_dt = _safe_subtract_timedelta(here, timedelta(days=7))
         elif unit == "month":
-            start_dt = _subtract_months(ref, 1)
+            start_dt = _subtract_months(here, 1)
         else:
-            start_dt = _subtract_months(ref, 12)
+            start_dt = _subtract_months(here, 12)
         candidates.append(
             (70, 0.85, m.span(), m.group(0), ref, _midnight(start_dt), ref)
         )
@@ -688,7 +719,7 @@ def parse_temporal_query(
         for idx_m, m in enumerate(regex.finditer(query)):
             if idx_m >= _MAX_TEMPORAL_CANDIDATES:
                 break
-            parsed = _parse_iso_timestamp(m.group("date"))
+            parsed = _parse_iso_timestamp(m.group("date"), zone)
             if parsed is not None:
                 dt, has_time = parsed
                 if has_time:
@@ -700,6 +731,8 @@ def parse_temporal_query(
                 bucket.append(
                     (85, 0.95, m.span("date"), m.group("date"), valid_at, dt, end_dt)
                 )
+    for bucket in (candidates, tentative_open, tentative_close):
+        bucket[:] = map(_bounds_in_utc, bucket)
 
     if not candidates:
         return ParsedTemporalQuery(
@@ -710,6 +743,7 @@ def parse_temporal_query(
             window_end=None,
             matched_phrases=(),
             confidence=0.0,
+            time_zone=zone,
         )
 
     # Greedily select non-overlapping matches by priority, confidence, span length
@@ -879,6 +913,7 @@ def parse_temporal_query(
         window_end=win_end,
         matched_phrases=phrases,
         confidence=conf,
+        time_zone=zone,
     )
 
 

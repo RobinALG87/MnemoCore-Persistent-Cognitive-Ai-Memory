@@ -10,16 +10,19 @@ What a client sends and expects back is in :mod:`mnemocore.cli.hook_entry`.
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import re
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
+from datetime import timezone, tzinfo
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from mnemocore._timezone import zone_label
 from mnemocore.agent_memory import MemoryRecord, MemoryScope
 from mnemocore.agent_memory.recall_keywords import recall_keywords_of
 from mnemocore.agent_memory.schema import SCHEMA_VERSION, _is_up_to_date
@@ -312,12 +315,16 @@ def _frame_entries(
     *,
     id_map: Mapping[str, str],
     extra_notice: str | None = None,
+    time_zone: tzinfo = timezone.utc,
 ) -> str:
     all_entries = [*hits, *later]
     time_maps = {
-        tkey: _adaptive_time_map(all_entries, tkey) for tkey in _TIMESTAMP_RENDER_KEYS
+        tkey: _adaptive_time_map(all_entries, tkey, time_zone)
+        for tkey in _TIMESTAMP_RENDER_KEYS
     }
     lines: list[str] = [_HEADING]
+    if time_zone is not timezone.utc and any(time_maps.values()):
+        lines = [f"{_HEADING} timezone={zone_label(time_zone)}"]
     if extra_notice:
         lines.append(extra_notice)
     lines.append(_START)
@@ -459,6 +466,7 @@ def render(
     id_map: Mapping[str, str] | None = None,
     prompt: str | None = None,
     df_map: Mapping[str, int] | None = None,
+    time_zone: tzinfo = timezone.utc,
 ) -> str:
     """Return *response* as framed text of at most *max_chars* characters.
 
@@ -482,12 +490,14 @@ def render(
         )
     )
     found: list[Mapping[str, Any]] = list(results)
-    if _size(_frame_entries(results, later, id_map=resolved_id_map)) > max_chars:
+    frame = functools.partial(
+        _frame_entries, id_map=resolved_id_map, time_zone=time_zone
+    )
+    if _size(frame(results, later)) > max_chars:
         overhead = _size(
-            _frame_entries(
+            frame(
                 [{**hit, "content": ""} for hit in results],
                 [{**item, "content": ""} for item in later],
-                id_map=resolved_id_map,
             )
         )
         if overhead + _MIN_HIT_CHARS * len(results) > max_chars:
@@ -496,11 +506,11 @@ def render(
             later = [_without_long_lists(item, most) for item in later]
 
     init_time_maps = {
-        tkey: _adaptive_time_map([*found, *later], tkey)
+        tkey: _adaptive_time_map([*found, *later], tkey, time_zone)
         for tkey in _TIMESTAMP_RENDER_KEYS
     }
     hits: list[Mapping[str, Any]] = []
-    needed = _size(_frame_entries((), (), id_map=resolved_id_map))
+    needed = _size(frame((), ()))
     for idx, hit in enumerate(found, start=1):
         header_only = _line(
             {**hit, "content": ""},
@@ -537,19 +547,16 @@ def render(
                 prompt, [*shortened, *kept_later], df_map, language=language
             )
         )
-        output = _frame_entries(
-            shortened, kept_later, id_map=resolved_id_map, extra_notice=notice
-        )
+        output = frame(shortened, kept_later, extra_notice=notice)
         size = _size(output)
         if size <= max_chars:
             return output
         # Quotes, line breaks and emoji take more room than the characters counted
         # in the texts, so take away the same share of both.
         bare = _size(
-            _frame_entries(
+            frame(
                 [{**hit, "content": ""} for hit in shortened],
                 kept_later,
-                id_map=resolved_id_map,
                 extra_notice=notice,
             )
         )
@@ -998,6 +1005,7 @@ def _render_asks(
     id_map: Mapping[str, str],
     prompt: str,
     df_map: Mapping[str, int],
+    time_zone: tzinfo = timezone.utc,
 ) -> str:
     """Give every ask a memory in turn until *max_chars* are used."""
     found = [*first_of_all, *rest]
@@ -1011,6 +1019,7 @@ def _render_asks(
             [row for row in entries if "later_than" not in row],
             [row for row in entries if "later_than" in row],
             id_map=id_map,
+            time_zone=time_zone,
         )
 
     # *rest* starts when the others have had their first memories and the hints.
@@ -1085,6 +1094,7 @@ async def _recall_asks(
     max_chars: int,
     language: str,
     model_id: str | None,
+    time_zone: tzinfo | None,
 ) -> str | None:
     """Answer each of *asks* by itself, or return ``None`` if fewer than two ask.
 
@@ -1098,6 +1108,7 @@ async def _recall_asks(
         model_id=model_id,
         language=language,
         later_related=_ASK_LATER,
+        time_zone=time_zone,
     )
     nordic = is_nordic(language)
     first_of_all: list[tuple[str, list[Mapping[str, Any]]]] = []
@@ -1170,6 +1181,7 @@ async def _recall_asks(
         id_map=id_map,
         prompt=prompt,
         df_map=df_map,
+        time_zone=time_zone or timezone.utc,
     )
 
 
@@ -1182,8 +1194,12 @@ async def recall_for_prompt(
     max_chars: int = DEFAULT_OUTPUT_CHARS,
     language: str = "default",
     model_id: str | None = None,
+    time_zone: tzinfo | None = None,
 ) -> str:
-    """Return framed memories for *prompt*, or "" when none has to do with it."""
+    """Return framed memories for *prompt*, or "" when none has to do with it.
+
+    Days begin at midnight in *time_zone*, and dates are shown in it; UTC unless given.
+    """
     if len(prompt) <= _MAX_ASK_PROMPT_CHARS:
         asks = _asks(_PROMPT_TAG.sub(" ", prompt).strip(), language=language)
         # *limit* is per ask here. One too small to give each ask a memory counts for
@@ -1198,6 +1214,7 @@ async def recall_for_prompt(
                 max_chars=max_chars,
                 language=language,
                 model_id=model_id,
+                time_zone=time_zone,
             )
             if output is not None:
                 return output
@@ -1215,6 +1232,7 @@ async def recall_for_prompt(
         model_id=model_id,
         language=language,
         later_related=later_budget,
+        time_zone=time_zone,
     )
     try:
         response = await server.call_tool(
@@ -1275,4 +1293,5 @@ async def recall_for_prompt(
         id_map=id_map,
         prompt=prompt,
         df_map=df_map,
+        time_zone=time_zone or timezone.utc,
     )

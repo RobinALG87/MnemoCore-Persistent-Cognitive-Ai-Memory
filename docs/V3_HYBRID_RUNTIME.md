@@ -31,6 +31,8 @@ Key runtime guarantees:
 
 - **Pre-truncation visibility & kind filtering**: `hidden_memory_ids` (for per-model utility hiding) and `kind` filters are applied across the full `candidate_budget` **before** ranking and slicing to `limit` — never via a fixed overfetch multiplier.
 - **No memory is out of reach**: the newest `candidate_budget` active records are kept ready in memory. When a scope holds more, each recall also searches the whole scope in the database for records that share words with the query, and ranks both groups together. A memory outside the budget that shares no word with the query is not found.
+- **Names are searched as they are written**: a file name, path, identifier, version or id that is joined by `_`, `.`, `/`, `\`, `:`, `@` or `-` counts as one phrase as well as by its words, so `src/billing.py` finds the memory about that file before those about billing. At most eight such names per query; ordinary hyphenated words are not among them.
+- **Japanese and Chinese**: text without spaces is searched by overlapping pairs of characters. A single character is found only where it stands alone. Outside the budget the database is read for at most 32 pairs per query, and a Latin word or number written directly against such text is found only together with a pair.
 - **Per-scope `ScopedHDVCache`**: Records are encoded once per `(id, updated_at, content_sha256, encoder_version)` and cached in a bounded LRU, so repeated recalls skip re-encoding. Latency figures are in [PERFORMANCE.md](PERFORMANCE.md).
 - **Exact-scope isolation**: Requesting any scope other than the bound scope raises `ExactScopeError`.
 
@@ -132,8 +134,8 @@ Discover multi-hop supporting facts with zero LLM calls. The runtimes use it wit
 
 ## 4. Temporal Query Parsing, Tags, and Safe Metadata Filters (`query_parser`)
 
-- **`parse_temporal_query(query, *, reference_time=None) -> ParsedTemporalQuery`**:
-  - Parses natural-language time expressions (`today`, `yesterday`, `last week`, `last N days/weeks/months/years`, `in March 2026`, `since 2026-01-01`, `before 2026-06-01`, `on 2026-03-15`, `between A and B`) and ISO datetimes with time components (`YYYY-MM-DDTHH:MM:SSZ`, `YYYY-MM-DD HH:MM:SS`). `last week` and `last N ...` run from midnight UTC on their first day until now. `since`, `after`, `before` and `until` also bound periods (`since yesterday`, `before March 2026`). A date without such a word, or inside a name or path, stays a search term.
+- **`parse_temporal_query(query, *, reference_time=None, time_zone=None) -> ParsedTemporalQuery`**:
+  - Parses natural-language time expressions (`today`, `yesterday`, `last week`, `last N days/weeks/months/years`, `in March 2026`, `since 2026-01-01`, `before 2026-06-01`, `on 2026-03-15`, `between A and B`) and ISO datetimes with time components (`YYYY-MM-DDTHH:MM:SSZ`, `YYYY-MM-DD HH:MM:SS`). `last week` and `last N ...` run from midnight on their first day until now. Days begin in `time_zone`, UTC unless given; a day on which the clock changes has 23 or 25 hours. A time with its own offset is taken as it is, and the returned bounds are in UTC. `since`, `after`, `before` and `until` also bound periods (`since yesterday`, `before March 2026`). A date without such a word, or inside a name or path, stays a search term.
   - Clamps huge relative periods safely to UTC year 1 (`0001-01-01T00:00:00Z`) without raising `ValueError`, swaps reversed `between B and A` bounds automatically, and strips matched temporal clauses cleanly into `cleaned_query`.
 - **`matches_tags(record_tags, required_tags, mode="any")`**: Supports all 5 tag visibility modes (`"any"`, `"all"`, `"any_strict"`, `"all_strict"`, `"exact"`).
 - **`compile_metadata_filter(filter_spec)` & `matches_metadata(metadata, filter_spec)`**: Compiles `$eq`, `$ne`, `$in`, `$gt`, `$gte`, `$lt`, `$lte`, `$exists`, `$and`, `$or` into parameterized SQLite `json_extract(metadata_json, '$.path')` with strict identifier regex validation (`^[A-Za-z_][A-Za-z0-9_.]*$`) and matching pure-Python evaluation.
@@ -161,11 +163,11 @@ Experimental: no shipped surface calls this. Import it from `mnemocore.experimen
 ## 7. v6.2 Additions
 
 ### Intent-Aware Retrieval Planner (`plan_retrieval`)
-`HybridMemoryRuntime.recall_with_plan()` (and the sync equivalent) runs a deterministic, zero-LLM planner before scoring. `plan_retrieval(query, *, reference_time=None, enable_ppr=True, enable_temporal=True, enable_decay=True) -> RetrievalPlan` (`mnemocore.hybrid.planner`):
+`HybridMemoryRuntime.recall_with_plan()` (and the sync equivalent) runs a deterministic, zero-LLM planner before scoring. `plan_retrieval(query, *, reference_time=None, enable_ppr=True, enable_temporal=True, enable_decay=True, time_zone=None) -> RetrievalPlan` (`mnemocore.hybrid.planner`):
 
 - Strips temporal phrases into `effective_query` so FTS5/HDV scoring is not diluted by calendar words, and keeps the parsed window in `plan.temporal`.
 - Classifies `plan.intent` as `"exact_lookup"`, `"temporal"`, or `"associative_multihop"` (with `enable_ppr=True`, two or more entities or a relational cue such as `why` / `caused` / `depends` activates PPR via `plan.use_ppr`).
-- A period in the query limits the search to it: to observations and episodes noted then, and to facts, decisions, procedures, preferences and summaries that were valid then. With `drop_empty_time_window=True`, as MCP, the CLI and REST pass it, a search that finds nothing is repeated for all dates with the other words of the query, and the response says `time_window_dropped`.
+- A period in the query limits the search to it: to observations and episodes noted then, and to facts, decisions, procedures, preferences and summaries that were valid then. An active memory that names the day or month asked about, with its year, is included whenever it was noted, unless its own validity rules the period out. `PlannedRetrievalResponse.periods` has the periods that were applied. With `drop_empty_time_window=True`, as MCP, the CLI and REST pass it, a search that finds nothing is repeated for all dates with the other words of the query, and the response says `time_window_dropped`.
 - Turns recency decay off for explicit historical queries (`plan.use_decay`) and requests a lexical boost for technical identifiers (`plan.strategy_boosts`, effective in `"rrf"` mode).
 - The chosen intent is surfaced as `RetrievalObservability.intent` (alongside `ppr_used` and `fts_backend`) on `runtime.last_retrieval_observability`, and the full plan is on `PlannedRetrievalResponse.plan`. Disable planning with `HybridMemoryRuntime(..., enable_planning=False)`.
 
@@ -180,7 +182,7 @@ reformulation always selects its own period, so results can cover both periods.
 Use separate calls when you need to distinguish their answers.
 
 The parser recognizes Swedish `idag`, `i dag`, `igår`, `i går` and `förra veckan`.
-All use UTC. The last expression denotes the previous calendar week from
+Their days begin in the zone of the runtime, too. The last expression denotes the previous calendar week from
 Monday inclusive to the following Monday exclusive. English `last week`
 retains its existing rolling window. `sedan`, `sen`, `efter`, `före`, `innan`,
 `till`, `fram till` and `till och med` before a period bound it like `since`,
