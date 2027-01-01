@@ -24,10 +24,11 @@ _PLUGINS = (
     "https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory/"
     "blob/main/docs/AGENT_MEMORY_INTEGRATIONS.md#2-plugins"
 )
-#: Clients that take a command, and clients that take a JSON file.
+#: Clients that take a command, and clients that take a JSON file. In PowerShell, a
+#: client that npm installed is a script, which does not get a ``--`` without quotes.
 _COMMANDS = {
-    "claude-code": ("Claude Code", "claude mcp add -s user mnemocore --"),
-    "codex": ("Codex", "codex mcp add mnemocore --"),
+    "claude-code": ("Claude Code", 'claude mcp add -s user mnemocore "--"'),
+    "codex": ("Codex", 'codex mcp add mnemocore "--"'),
 }
 _FILES = {
     "cursor": ("Cursor", "~/.cursor/mcp.json"),
@@ -36,25 +37,24 @@ _FILES = {
 CLIENTS = (*_COMMANDS, *_FILES)
 
 
-def _scripts_folder() -> Path:
-    """Return where the installer that put this file here also put its commands."""
+def _own_command() -> list[str]:
+    """Return the words that start this installation from any folder.
+
+    They start Python, not the ``mnemocore`` program: an installer makes that on this
+    computer, without a signature, and Windows can refuse to run it.
+    """
+    # -I, because the client starts this in a project, whose files must not be imported.
+    module = ["-I", "-m", "mnemocore"]
+    if "archive-v0" in Path(sys.prefix).parts:
+        # Started by uvx, which can clear this folder at any time.
+        return ["uvx", "--from", f"mnemocore=={__version__}", "python", *module]
     user = sysconfig.get_preferred_scheme("user")
     packages = Path(sysconfig.get_path("purelib", user)).resolve()
     if Path(__file__).resolve().is_relative_to(packages):
-        return Path(sysconfig.get_path("scripts", user))
-    return Path(sysconfig.get_path("scripts"))
-
-
-def _own_command() -> list[str]:
-    """Return the words that start this installation from any folder."""
-    if "archive-v0" in Path(sys.prefix).parts:
-        # Started by uvx, which can clear this folder at any time.
-        return ["uvx", "--from", f"mnemocore=={__version__}", "mnemocore"]
-    script = _scripts_folder() / ("mnemocore.exe" if os.name == "nt" else "mnemocore")
-    if script.is_file():
-        return [script.as_posix()]
-    # -I, because the client starts this in a project, whose files must not be imported.
-    return [Path(sys.executable).as_posix(), "-I", "-m", "mnemocore"]
+        # -I does not see what is installed for one user only.
+        name = "mnemocore.exe" if os.name == "nt" else "mnemocore"
+        return [(Path(sysconfig.get_path("scripts", user)) / name).as_posix()]
+    return [Path(sys.executable).as_posix(), *module]
 
 
 def _server_words(

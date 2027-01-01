@@ -69,7 +69,7 @@ This guide configures an **opt-in, explicit, proposal-only** memory review subag
 
 [`recall-hook.example.json`](recall-hook.example.json) makes Claude Code search the memory for each prompt and give the matches to the model before it starts. It is separate from the review above, **experimental**, and off until you add it. The [plugin](../../docs/AGENT_MEMORY_INTEGRATIONS.md#2-plugins) has it already; use the example if you installed MnemoCore with `pip`, and not both.
 
-1. Install MnemoCore 9.0.0 or later so that `mnemocore` is on `PATH`.
+1. Install MnemoCore 9.0.0 or later so that `mnemocore` is on `PATH`. Windows can refuse to start that program, because it is not signed. Then write `python -I -m mnemocore` in its place, if `python` on `PATH` is the one that you installed it in.
 2. Merge the example into `.claude/settings.json` in your project, or `.claude/settings.local.json` to keep it to yourself.
 3. Keep the command as it is: one line that ends with `; exit 0`, and no `args`. With `args`, Claude Code starts the program without a shell, and then nothing runs the `exit 0`. **A hook that ends with exit code 2 makes Claude Code reject the prompt**, and MnemoCore before 8.0.0, which does not know the command, ends that way.
 

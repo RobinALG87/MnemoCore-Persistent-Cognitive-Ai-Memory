@@ -124,8 +124,8 @@ def test_setup_writes_nothing_and_names_every_client(home: Path) -> None:
     code, output, errors = _run("setup")
     assert (code, errors) == (0, "")
     assert output.startswith("Nothing was changed.")
-    assert "claude mcp add -s user mnemocore -- " in output
-    assert "codex mcp add mnemocore -- " in output
+    assert 'claude mcp add -s user mnemocore "--" ' in output
+    assert 'codex mcp add mnemocore "--" ' in output
     assert "~/.cursor/mcp.json" in output and "~/.gemini/settings.json" in output
     assert "Without --allow-write the agent can only read" in output
     assert not list(home.iterdir()) and not list(Path().iterdir())
@@ -175,46 +175,49 @@ def test_the_printed_command_survives_both_shells_of_windows(home: Path) -> None
     entry = _entry(*named)
     output = _run(*named, "setup", "codex")[1]
     (line,) = (x for x in output.splitlines() if "codex mcp add" in x)
-    printed = line.split(" -- ", 1)[1]
+    printed = line.strip().removeprefix("codex ")
     echo = Path("echo.py")
     echo.write_text("import sys; print(sys.argv[1:])", encoding="utf-8")
-    command = f'"{Path(sys.executable).as_posix()}" echo.py {printed}'
+    client = f'"{Path(sys.executable).as_posix()}" echo.py'
+    # npm installs a client as a script like this one.
+    Path("client.ps1").write_text(f"& {client} $args", encoding="utf-8")
+    powershell = "powershell -NoProfile -ExecutionPolicy Bypass -Command".split()
+    expected = ["mcp", "add", "mnemocore", "--", entry["command"], *entry["args"]]
     for shell in (
-        f'cmd /d /s /c "{command}"',
-        ["powershell", "-NoProfile", "-Command", f"& {command}"],
+        f'cmd /d /s /c "{client} {printed}"',
+        [*powershell, f"& {client} {printed}"],
+        [*powershell, f"./client.ps1 {printed}"],
     ):
         done = subprocess.run(shell, capture_output=True, text=True, timeout=120)
-        assert done.stdout.strip() == str([entry["command"], *entry["args"]]), done
+        assert done.stdout.strip() == str(expected), done
 
 
 def test_setup_names_this_installation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(setup_client, "_scripts_folder", lambda: tmp_path)
     python = Path(sys.executable).as_posix()
     assert setup_client._own_command() == [python, "-I", "-m", "mnemocore"]
-    script = tmp_path / ("mnemocore.exe" if os.name == "nt" else "mnemocore")
-    script.write_bytes(b"")
-    assert setup_client._own_command() == [script.as_posix()]
     monkeypatch.setattr(sys, "prefix", str(tmp_path / "archive-v0" / "x"))
-    assert setup_client._own_command()[:2] == ["uvx", "--from"]
+    version = mnemocore.__version__
+    # The same words as in the plugins and the README.
+    assert " ".join(setup_client._own_command()) == (
+        f"uvx --from mnemocore=={version} python -I -m mnemocore"
+    )
 
 
-def test_scripts_folder_follows_the_installation(
+def test_an_installation_for_one_user_is_started_by_its_program(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     user = sysconfig.get_preferred_scheme("user")
-    assert setup_client._scripts_folder() == Path(sysconfig.get_path("scripts"))
     there = Path(sysconfig.get_path("purelib", user)) / "mnemocore" / "cli" / "x.py"
     monkeypatch.setattr(setup_client, "__file__", str(there))
-    assert setup_client._scripts_folder() == Path(sysconfig.get_path("scripts", user))
+    (script,) = setup_client._own_command()
+    assert Path(script).parent == Path(sysconfig.get_path("scripts", user))
+    assert Path(script).stem == "mnemocore"
 
 
-def test_the_printed_command_starts_a_server(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_printed_command_starts_a_server(tmp_path: Path) -> None:
     """Without -I here, because the source under test is found by PYTHONPATH."""
-    monkeypatch.setattr(setup_client, "_scripts_folder", lambda: tmp_path)
     entry = _entry("--db", str(tmp_path / "with space" / "m.db"))
     words = [str(entry["command"]), *(w for w in entry["args"] if w != "-I")]
     hello = {

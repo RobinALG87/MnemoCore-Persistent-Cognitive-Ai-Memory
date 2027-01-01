@@ -1,4 +1,4 @@
-"""``python -m mnemocore``: the same command as ``mnemocore``, with quicker hooks."""
+"""The command ``mnemocore``, also as ``python -m mnemocore``, with quick hooks."""
 
 import io
 import sys

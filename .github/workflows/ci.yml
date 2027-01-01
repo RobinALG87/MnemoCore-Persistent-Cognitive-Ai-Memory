@@ -59,7 +59,7 @@ jobs:
     name: v3 Suite (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     needs: lint
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -85,24 +85,7 @@ jobs:
 
       - name: Run v3 test suite
         run: |
-          pytest tests/agent_memory \
-            tests/hybrid \
-            tests/integrations \
-            tests/api \
-            tests/deployment \
-            tests/test_version_contract.py \
-            tests/test_binary_hdv_properties.py \
-            tests/test_security_and_core_properties.py \
-            benchmarks/test_agent_memory_baseline.py \
-            benchmarks/test_public_eval_harness.py \
-            benchmarks/test_longmemeval_retrieval.py \
-            benchmarks/test_source_revision_eval.py \
-            benchmarks/test_asi06_security_eval.py \
-            benchmarks/test_wave2_evals.py \
-            benchmarks/test_aba_comparison_bench.py \
-            benchmarks/test_changed_values_eval.py \
-            benchmarks/test_earlier_value_eval.py \
-            benchmarks/test_recall_hook_eval.py \
+          pytest tests benchmarks \
             --cov=src/mnemocore \
             --cov-report=xml:coverage-v3.xml \
             --tb=short \
@@ -314,6 +297,11 @@ jobs:
           tests/integrations/test_v3_cli.py
           tests/integrations/test_doctor_deep.py
           -k "restrict_bundle_file_permissions or cli_export or erase_proposals_physically or doctor_survives_wal_cleanup"
+      - name: Exercise the commands that clients run, in cmd and PowerShell
+        run: >-
+          python -m pytest -q
+          tests/integrations/test_first_minutes.py
+          tests/integrations/test_entry_points.py
 
   # Aggregate all required jobs.
   build-status:
