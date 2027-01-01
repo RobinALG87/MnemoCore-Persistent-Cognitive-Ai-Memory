@@ -259,12 +259,18 @@ def test_a_history_in_utc_reads_as_before(db: Path) -> None:
 
 def test_a_block_was_changed_at_a_time_on_the_same_clock(db: Path) -> None:
     with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        memory.upsert_block("owner", "Anna")
         memory.upsert_block("stack", "Python")
     changed = datetime.now(EAST)
-    (text,) = _answers(
-        db, EAST, ("memory_block_append", {"label": "stack", "text": "SQLite"})
+    text, listed = _answers(
+        db,
+        EAST,
+        ("memory_block_append", {"label": "stack", "text": "SQLite"}),
+        ("memory_blocks_list", {}),
     )
-    assert "timezone=Far/East" in text
+    assert text.splitlines()[1] == "timezone=Far/East"
+    assert listed.splitlines()[1] == "count=2 timezone=Far/East"
+    assert listed.count("timezone=") == 1
     shown = text.partition("updated_at=")[2].split()[0]
     assert abs(datetime.fromisoformat(shown) - changed.replace(tzinfo=None)) < (
         timedelta(minutes=10)

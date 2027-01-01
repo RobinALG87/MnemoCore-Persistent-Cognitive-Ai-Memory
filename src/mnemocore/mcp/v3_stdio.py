@@ -797,14 +797,19 @@ def _adaptive_time_map(
     return shortest
 
 
-def _on_clock(entry: Mapping[str, Any], time_zone: tzinfo) -> dict[str, Any]:
-    """Return *entry* with its times in *time_zone*, which it names if it is not UTC.
+def _zone_field(time_zone: tzinfo) -> dict[str, str]:
+    """Name *time_zone* for an answer with times in it. In UTC they say so themselves."""
+    return {} if time_zone is timezone.utc else {"timezone": zone_label(time_zone)}
 
-    A search shows days in that zone. The UTC day here could be the one before.
+
+def _on_clock(entry: Mapping[str, Any], time_zone: tzinfo) -> dict[str, Any]:
+    """Return *entry* with its times in *time_zone*, as a search shows them.
+
+    The day in UTC could be the one before.
     """
     if time_zone is timezone.utc:
         return dict(entry)
-    return {"timezone": zone_label(time_zone), **entry} | {
+    return dict(entry) | {
         key: zoned_text(_read_time(entry[key]), time_zone, "auto")
         for key in (*_TIMESTAMP_RENDER_KEYS, "updated_at")
         if entry.get(key)
@@ -1123,7 +1128,7 @@ def render_get_text(
     the place where it starts, ``@5120``. Stored text is made :func:`inert` and
     stands two spaces in, as in :func:`render_search_text`.
     """
-    entry = _on_clock(payload, time_zone)
+    entry = _zone_field(time_zone) | _on_clock(payload, time_zone)
     entry.pop("passages", None)
     if entry.get("trust") == UNTRUSTED_CONTENT_TRUST_TAG:
         del entry["trust"]  # The frame says it.
@@ -1186,9 +1191,10 @@ def render_history_text(
         for entry in payload["history"]
     ]
     summary = {"memory_id": memory_id, "count": payload["count"]}
-    if time_zone is not timezone.utc:
-        summary["timezone"] = zone_label(time_zone)
-    lines = [_HISTORY_FRAME_OPEN, _format_fields(summary)]
+    lines = [
+        _HISTORY_FRAME_OPEN,
+        _format_fields(summary | _zone_field(time_zone)),
+    ]
     for title, marks, entries in (
         ("revision_chain", [f"[{at}]" for at in range(1, len(versions) + 1)], versions),
         ("history", ["-"] * len(events), events),
@@ -1225,8 +1231,9 @@ def render_blocks_text(
 ) -> str:
     """Render one memory block, or a list of them, as framed plain text."""
     lines = [_BLOCKS_FRAME_OPEN]
-    if "blocks" in payload:
-        lines.append(_format_fields({"count": payload["count"]}))
+    summary = {"count": payload["count"]} if "blocks" in payload else {}
+    if summary := summary | _zone_field(time_zone):
+        lines.append(_format_fields(summary))
     for block in payload.get("blocks", (payload,)):
         entry = _without_silent(_on_clock(block, time_zone), "scope_key", "value")
         entry["content"] = block["value"]
@@ -2605,7 +2612,12 @@ class V3StdioMCPServer:
         elif self._admission_mode == "strict" and metadata is not None:
             reason = _scan_metadata_for_secrets(metadata)
         if reason is not None:
-            raise ValueError(f"Admission rejected memory write: {reason}")
+            raise self._refused(reason)
+
+    def _refused(self, reason: str) -> ValueError:
+        if reason == "exceeds_max_length" and self._admission_filter is not None:
+            reason += f" of {self._admission_filter.config.max_length} characters"
+        return ValueError(f"Admission rejected memory write: {reason}")
 
     def _receipt(self, record: MemoryRecord) -> dict[str, Any]:
         """Describe what a write did; the caller has the text already."""
@@ -3161,9 +3173,7 @@ class V3StdioMCPServer:
                     decision = admission_result.decision
                     if decision.duplicate_of:
                         return _already_stored(decision.duplicate_of)
-                    raise ValueError(
-                        f"Admission rejected memory write: {decision.reason}"
-                    )
+                    raise self._refused(decision.reason)
                 return await self._remembered(admission_result.record)
             self._screen_write(content)
             record = await self._memory.remember(

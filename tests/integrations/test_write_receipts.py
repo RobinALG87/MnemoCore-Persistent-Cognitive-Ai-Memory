@@ -173,6 +173,15 @@ def test_only_an_active_memory_of_this_scope_that_holds_is_named(db: Path) -> No
     assert "possible_earlier" not in new
 
 
+def test_a_memory_that_is_replaced_later_is_not_named(db: Path) -> None:
+    """It still holds, but the hint could not be followed: it has a successor."""
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        old = memory.remember(OLD, kind=MemoryKind.FACT)
+        memory.supersede(old.id, NEW, effective_at="2090-01-01T00:00:00Z")
+    (new,) = _calls(db, _remember("The api port of Zephyr is 7000."))
+    assert "possible_earlier" not in new
+
+
 def test_a_memory_that_is_about_the_past_gets_no_hint(db: Path) -> None:
     _old, past = _calls(
         db,
@@ -520,6 +529,15 @@ def test_secrets_and_dumps_are_still_errors(db: Path, derived: bool) -> None:
 
     _session(db, steps, admission_mode="strict")
     assert _active(db) == [OLD]
+
+
+@pytest.mark.parametrize("mode", ["content", "strict"])
+def test_a_text_that_is_too_long_is_refused_with_the_limit(db: Path, mode: str) -> None:
+    async def steps(server: V3StdioMCPServer) -> None:
+        with pytest.raises(ValueError, match="exceeds_max_length of 8000 characters"):
+            await server.call_tool(*_remember("The pump runs. " * 600))
+
+    _session(db, steps, admission_mode=mode)
 
 
 def test_a_repeated_request_gets_its_own_memory_back(db: Path) -> None:

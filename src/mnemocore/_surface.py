@@ -746,6 +746,8 @@ async def find_possible_earlier(
         hit.memory
         for hit in hits
         if hit.memory.id != record.id
+        # Recall also returns what is replaced from a later day on.
+        and hit.memory.status is MemoryStatus.ACTIVE
         and hit.memory.kind is not MemoryKind.EPISODE
         and hit.memory.id not in hidden_ids
         and _is_older(hit.memory, record)
