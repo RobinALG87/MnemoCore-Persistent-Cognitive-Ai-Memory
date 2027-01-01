@@ -415,6 +415,22 @@ def test_a_time_that_says_too_little_is_answered_with_an_example(
     assert ("or a date" in text) is (name == "valid_from")
 
 
+def test_the_tools_say_that_a_time_needs_its_offset(db: Path) -> None:
+    """A model that copies a time as it was shown, without one, is refused."""
+
+    async def steps(server: V3StdioMCPServer) -> list[str]:
+        return [
+            schema["description"]
+            for tool in server.list_tools()
+            if tool["name"] in ("memory_remember", "memory_supersede")
+            for name, schema in tool["inputSchema"]["properties"].items()
+            if name in ("valid_from", "valid_to", "effective_at")
+        ]
+
+    said = _session(db, steps)
+    assert len(said) == 3 and all("time with offset" in text for text in said)
+
+
 # ---------------------------------------------------------------- storage errors
 
 CHANGES = [

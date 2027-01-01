@@ -1369,7 +1369,8 @@ def _tool_definitions(
             "name": "memory_search",
             "description": (
                 "Search exact-scope memory. Start with one search and 2-4 'queries' rewordings. "
-                "Compare observed_at and later_related for updates (absence proves nothing). "
+                "Compare dates for updates: [L1->2] (later_related) is newer and may change [2] "
+                "(absence proves nothing). "
                 "weak_match means low support. content_length marks excerpts, omitted_tail "
                 "counts omitted hits. Use memory_get for missing detail or derived_from, memory_history for old values. "
                 "source_revised_since_derivation, stale_source_ids, unavailable_source_ids and "
@@ -1735,11 +1736,11 @@ def _tool_definitions(
                             },
                             "valid_from": {
                                 "type": "string",
-                                "description": "ISO-8601 start time.",
+                                "description": "A date, or an ISO-8601 time with offset.",
                             },
                             "valid_to": {
                                 "type": "string",
-                                "description": "ISO-8601 end time (exclusive).",
+                                "description": "End, exclusive: an ISO-8601 time with offset.",
                             },
                             "source_ids": {
                                 "type": "array",
@@ -1784,7 +1785,7 @@ def _tool_definitions(
                             },
                             "effective_at": {
                                 "type": "string",
-                                "description": "ISO-8601 time (default: now).",
+                                "description": "ISO-8601 time with offset (default: now).",
                             },
                             "reason": {"type": "string"},
                             "metadata": {"type": "object"},
@@ -1985,14 +1986,8 @@ def _tool_definitions(
                                 "type": "string",
                                 "description": "Derived memory ID (or unique prefix).",
                             },
-                            "reason": {
-                                "type": "string",
-                                "description": "Optional reason.",
-                            },
-                            "actor": {
-                                "type": "string",
-                                "description": "Optional actor.",
-                            },
+                            "reason": {"type": "string"},
+                            "actor": {"type": "string"},
                             "max_depth": {
                                 "type": "integer",
                                 "minimum": 1,
