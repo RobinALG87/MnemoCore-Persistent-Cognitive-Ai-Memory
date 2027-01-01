@@ -6,6 +6,7 @@ Security fixes land on `main` and ship in the next patch release.
 
 | Version | Supported |
 | --- | --- |
+| 9.x | Yes |
 | 8.x | Yes |
 | 7.x | Yes |
 | 6.2.x | Security fixes only, until the next minor release |

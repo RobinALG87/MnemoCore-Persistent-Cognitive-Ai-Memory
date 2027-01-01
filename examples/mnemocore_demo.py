@@ -1,6 +1,6 @@
 """Python 3.10+ with SQLite FTS5, preferably in a fresh virtual environment.
 
-    python -m pip install mnemocore==8.4.0
+    python -m pip install mnemocore==9.0.0
     python mnemocore_demo.py
 
 A staging endpoint changes, then rolls back. Can we tell which checklist

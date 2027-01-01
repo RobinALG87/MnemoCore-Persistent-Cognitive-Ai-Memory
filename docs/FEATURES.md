@@ -13,7 +13,7 @@ The experimental contract is written in the module docstring of [`src/mnemocore/
 
 The top-level package no longer resolves experimental names (9.0); use `from mnemocore.experimental import run_sleep_cycle`. `dir(mnemocore)` equals `mnemocore.__all__`. Both behaviors are asserted in `tests/agent_memory/test_top_level_exports.py`.
 
-MnemoCore `8.x` is classified as `Development Status :: 5 - Production/Stable` on PyPI for the stable surface above (single-machine local/embedded use with explicit scopes and backups). Experimental modules under `mnemocore.experimental` remain outside semantic versioning and follow the historical no-stability caveats in [BETA_POLICY.md](BETA_POLICY.md).
+MnemoCore `9.x` is classified as `Development Status :: 5 - Production/Stable` on PyPI for the stable surface above (single-machine local/embedded use with explicit scopes and backups). Experimental modules under `mnemocore.experimental` remain outside semantic versioning and follow the historical no-stability caveats in [BETA_POLICY.md](BETA_POLICY.md).
 
 ---
 

@@ -262,7 +262,7 @@ Clients that read only the original keys keep working. Pinned by `tests/api/test
 
 ## 4. Experimental API (`mnemocore.experimental`)
 
-Everything below is **experimental**: implemented and tested, but not called by any shipped surface (the `mnemocore` CLI, the `mnemocore-mcp` server, the `create_v3_app` REST layer, `mnemocore.integrations`, `mnemocore.onboarding`). It may change or be removed in any minor release and is not covered by semantic versioning. The real implementations stay in `mnemocore.hybrid` and `mnemocore.agent_memory`; `mnemocore.experimental` is the supported import path (`len(mnemocore.experimental.__all__) == 36`).
+Everything below is **experimental**: implemented and tested, but not called by any shipped surface (the `mnemocore` CLI, the `mnemocore-mcp` server, the `create_v3_app` REST layer, `mnemocore.integrations`, `mnemocore.onboarding`). It may change or be removed in any minor release and is not covered by semantic versioning. The real implementations stay in `mnemocore.hybrid` and `mnemocore.agent_memory`; `mnemocore.experimental` is the supported import path (`len(mnemocore.experimental.__all__) == 30`).
 
 ```python
 from mnemocore.experimental import run_sleep_cycle, calibrate_conformal_threshold
