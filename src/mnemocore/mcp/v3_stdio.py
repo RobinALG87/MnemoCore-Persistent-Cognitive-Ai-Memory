@@ -1391,11 +1391,11 @@ def _tool_definitions(
         {
             "name": "memory_search",
             "description": (
-                "One focused search. Compare dates and scope. Preserve each property verbatim. "
-                "Check what still runs. A name alone cannot establish behavior. "
+                "Batch distinct aspects once. Stop when supported. Compare dates and scope. "
+                "Keep each property verbatim. Report removed behavior as absent only where explicitly confirmed. "
                 "[L1->2] (later_related) may update [2]. Absence proves nothing. "
                 "weak_match means low support. omitted_tail counts hidden hits. "
-                "memory_get only for gaps (content_length, derived_from). memory_history for old values. "
+                "memory_get for missing conditions (content_length) or derived_from. memory_history for old values. "
                 "source_revised_since_derivation, stale_source_ids, unavailable_source_ids and "
                 "eligibility_changed_since_review warn of changed sources. "
                 f"{_UNTRUSTED_NOTE}"
@@ -1411,7 +1411,7 @@ def _tool_definitions(
                             "maxLength": MAX_REFORMULATION_CHARS,
                         },
                         "maxItems": MAX_REFORMULATIONS,
-                        "description": "Short keywords per topic, no repeats.",
+                        "description": "Cover different details together.",
                     },
                     "limit": {
                         "type": "integer",
@@ -1459,7 +1459,7 @@ def _tool_definitions(
         {
             "name": "memory_get",
             "description": (
-                "Read by id or unique 8+ hex prefix. Query only missing details "
+                "Read by id or unique 8+ hex prefix. Prefer query for missing details "
                 "at @offset (more_matches: how many strong ones were left out). "
                 "Omit query for full pages via next_offset to offset. "
                 f"{_UNTRUSTED_NOTE}"

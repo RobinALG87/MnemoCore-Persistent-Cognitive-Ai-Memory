@@ -50,7 +50,9 @@ def test_replacement_at_end_is_not_confused_with_a_later_revert() -> None:
     assert any(restored in part for part in evidence)
 
 
-@pytest.mark.parametrize("lines", ["- a\n- b\n+ c", "- a\n+ b\n+ c", "- a\n+ " + _FILLER])
+@pytest.mark.parametrize(
+    "lines", ["- a\n- b\n+ c", "- a\n+ b\n+ c", "- a\n+ " + _FILLER]
+)
 def test_no_single_replacement_for_partial_or_oversized_hunks(lines: str) -> None:
     from mnemocore.hybrid.snippets import _replacements
 
