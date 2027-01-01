@@ -10,7 +10,7 @@ import re
 import sqlite3
 import stat
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -560,6 +560,7 @@ _POSITIONAL_HIT_KEYS = ("id", "observed_at", "kind")
 _EXCLUDED_HIT_KEYS = frozenset({"id", "observed_at", "kind", "content", "score"})
 _HEX32_ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")
 _SHORT_ID_MIN_LEN = 8
+_MAX_SHORT_SOURCES = 16
 _TIMESTAMP_RENDER_KEYS = ("observed_at", "valid_from", "valid_to", "created_at")
 #: Boundaries, where the date alone can name the wrong day.
 _BOUNDARY_KEYS = frozenset({"valid_from", "valid_to"})
@@ -755,6 +756,44 @@ def _format_content_lines(content: str) -> list[str]:
     return [f"  {line}" for line in inert(content).split("\n")]
 
 
+def _sources_of(entry: Mapping[str, Any]) -> list[str]:
+    """Return ``metadata.provenance.derived_from`` if it is a list of ids."""
+    found: Any = entry
+    for key in ("metadata", "provenance", "derived_from"):
+        found = found.get(key) if isinstance(found, Mapping) else None
+    if isinstance(found, (list, tuple)) and all(isinstance(v, str) for v in found):
+        return list(found)
+    return []
+
+
+def shown_ids(entries: Iterable[Mapping[str, Any]]) -> list[str]:
+    """Return the ids that the text of *entries* shows and that can be shortened."""
+    ids: list[Any] = []
+    for entry in entries:
+        # A bundle can name thousands of sources; the rest are shown in full.
+        ids += entry.get("id"), *_sources_of(entry)[:_MAX_SHORT_SOURCES]
+    return list(dict.fromkeys(value for value in ids if isinstance(value, str)))
+
+
+def _with_sources_first(
+    entry: Mapping[str, Any], id_map: Mapping[str, str] | None
+) -> Mapping[str, Any]:
+    """Return *entry* with ``derived_from`` as a field of its own, in short ids."""
+    sources = _sources_of(entry)
+    if not sources or "derived_from" in entry:
+        return entry
+    metadata = dict(entry["metadata"])
+    provenance = dict(metadata.pop("provenance"))
+    del provenance["derived_from"]
+    if provenance:
+        metadata["provenance"] = provenance
+    shown = {key: value for key, value in entry.items() if key != "metadata"}
+    shown["derived_from"] = [(id_map or {}).get(source, source) for source in sources]
+    if metadata:
+        shown["metadata"] = metadata
+    return shown
+
+
 def _render_entry_lines(
     prefix: str,
     entry: Mapping[str, Any],
@@ -763,6 +802,7 @@ def _render_entry_lines(
     id_map: Mapping[str, str] | None = None,
     time_maps: Mapping[str, Mapping[str, str]] | None = None,
 ) -> list[str]:
+    entry = _with_sources_first(entry, id_map)
     parts = [prefix]
     for key in _POSITIONAL_HIT_KEYS:
         value = entry.get(key)
@@ -817,11 +857,7 @@ def render_search_text(
     all_entries = [*results, *later_related]
 
     resolved_id_map: Mapping[str, str] = (
-        id_map
-        if id_map is not None
-        else _local_short_id_map(
-            [e["id"] for e in all_entries if isinstance(e.get("id"), str)]
-        )
+        id_map if id_map is not None else _local_short_id_map(shown_ids(all_entries))
     )
     time_maps = {
         tkey: _adaptive_time_map(all_entries, tkey) for tkey in _TIMESTAMP_RENDER_KEYS
@@ -1950,13 +1986,11 @@ class V3StdioMCPServer:
         For in-process hosts that send text to a model. Resolve handles
         against the whole scope, not just against the current result page.
         """
-        entry_ids = [
-            entry["id"]
-            for group in ("results", "later_related")
-            for entry in (payload.get(group) or ())
-            if isinstance(entry.get("id"), str)
+        entries = [
+            *(payload.get("results") or ()),
+            *(payload.get("later_related") or ()),
         ]
-        id_map = await self._memory.unique_short_ids(entry_ids)
+        id_map = await self._memory.unique_short_ids(shown_ids(entries))
         return render_search_text(payload, id_map=id_map)
 
     async def _stats_payload(self) -> dict[str, Any]:

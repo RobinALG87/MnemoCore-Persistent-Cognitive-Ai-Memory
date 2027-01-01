@@ -51,6 +51,7 @@ from mnemocore.agent_memory.models import (
     MAX_IDENTIFIER_LENGTH,
     SourceRevision,
 )
+from mnemocore.agent_memory.provenance import SourceTrust
 from mnemocore.agent_memory.sqlite_observation import MAX_OBSERVATION_IDS
 from mnemocore.agent_memory.sqlite_revision import (
     DEFAULT_MAX_LINEAGE_DEPTH,
@@ -224,6 +225,15 @@ _SILENT_HIT_VALUES: Mapping[str, Any] = {
     "eligibility_changed_since_review": False,
 }
 
+#: The same for the provenance of a hit: these are what untrusted text has anyway.
+_SILENT_PROVENANCE: Mapping[str, Any] = {
+    "source_trust": SourceTrust.EXTERNAL_UNTRUSTED.value,
+    "origin": None,
+    "caveats": [],
+    "derived_from": [],
+    "attested": False,
+}
+
 
 def _short_times(payloads: Sequence[dict[str, Any]], key: str) -> None:
     """Write UTC times in whole seconds, or as finely as keeps them apart."""
@@ -250,17 +260,44 @@ def _drop_silent_values(payload: dict[str, Any]) -> None:
         # Never reviewed: there is no review that could be out of date.
         payload.pop("review_current", None)
     for key, silent in _SILENT_HIT_VALUES.items():
-        # ``True == 1.0`` and ``0 == False``, but a reader would not assume them.
-        if (
-            key in payload
-            and payload[key] == silent
-            and type(payload[key]) is type(silent)
-        ):
+        if key in payload and _is_silent(payload[key], silent):
             del payload[key]
+
+
+def _is_silent(value: Any, silent: Any) -> bool:
+    # ``True == 1.0`` and ``0 == False``, but a reader would not assume them.
+    return bool(value == silent) and type(value) is type(silent)
 
 
 def _provenance_only(metadata: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in metadata.items() if key == "provenance"}
+
+
+def _deviating_provenance(metadata: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the provenance without the keys that are at their default."""
+    shown = _provenance_only(metadata)
+    if isinstance(shown.get("provenance"), dict):
+        kept = {
+            key: value
+            for key, value in shown["provenance"].items()
+            if key not in _SILENT_PROVENANCE
+            or not _is_silent(value, _SILENT_PROVENANCE[key])
+        }
+        shown = {"provenance": kept} if kept else {}
+    return shown
+
+
+def _starts_when_seen(payload: Mapping[str, Any]) -> bool:
+    """Whether ``valid_from`` only repeats ``observed_at``.
+
+    A replacement takes effect at a moment read just before it is stored.
+    """
+    if not payload.get("valid_from"):
+        return False
+    gap = datetime.fromisoformat(payload["valid_from"]) - datetime.fromisoformat(
+        payload["observed_at"]
+    )
+    return abs(gap) <= timedelta(seconds=1)
 
 
 def compact_recall_hits(
@@ -273,11 +310,12 @@ def compact_recall_hits(
     scores, metadata other than provenance, and every value that is at its
     default. An absent revision key thus means "checked, nothing to report"; a
     hit that was not checked says so with ``source_revision_checked: false``.
-    ``valid_from`` is given where it differs from ``observed_at``, and
-    ``created_at`` where several hits have the same ``observed_at``.
+    ``valid_from`` is given where it is more than a second from ``observed_at``,
+    and ``created_at`` where several hits have the same ``observed_at``.
 
     The times of *pointers*, entries that point to later memories, are shortened
-    in place together with those of the hits, so that they can be compared.
+    in place together with those of the hits, so that they can be compared. Their
+    provenance is shortened in the same way.
     """
     hits = [dict(payload) for payload in payloads]
     seen = Counter(hit["observed_at"] for hit in hits)
@@ -286,12 +324,18 @@ def compact_recall_hits(
             hit.pop(key, None)
         # Significant digits, not decimals: fused scores differ from 0.01 down.
         hit["score"] = float(f"{hit['score']:.3g}")
-        hit["metadata"] = _provenance_only(hit["metadata"])
-        if hit.get("valid_from") == hit["observed_at"]:
-            del hit["valid_from"]
+        hit["metadata"] = _deviating_provenance(hit["metadata"])
         if seen[hit["observed_at"]] == 1:
             hit.pop("created_at", None)
         _drop_silent_values(hit)
+    for pointer in pointers:
+        if "metadata" in pointer:
+            pointer["metadata"] = _deviating_provenance(pointer["metadata"])
+            if not pointer["metadata"]:
+                del pointer["metadata"]
+    for entry in (*hits, *pointers):
+        if _starts_when_seen(entry):
+            del entry["valid_from"]
     for key in ("observed_at", "valid_from", "valid_to", "created_at"):
         _short_times([*hits, *pointers], key)
     return hits

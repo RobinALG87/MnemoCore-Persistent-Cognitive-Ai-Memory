@@ -625,7 +625,26 @@ def test_a_few_sources_are_shown(tmp_path: Path) -> None:
     _, output, _ = _run(db, _event())
 
     (entry,) = _entries(output)
-    assert set(entry["metadata"]["provenance"]["derived_from"]) == set(sources)
+    assert len(entry["derived_from"]) == len(sources)
+    for shown, source in zip(entry["derived_from"], sources):
+        assert shown != source and source.startswith(shown)
+
+
+def test_a_caveat_is_shown(tmp_path: Path) -> None:
+    db = tmp_path / "memory.db"
+    sources = _store(db, "Glaze card 1.")
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        memory.remember_derived(
+            FACT,
+            kind=MemoryKind.FACT,
+            source_memory_ids=sources,
+            caveats=["Not yet checked"],
+        )
+
+    _, output, _ = _run(db, _event())
+
+    (entry,) = _entries(output)
+    assert entry["metadata"]["provenance"]["caveats"] == ["Not yet checked"]
 
 
 @pytest.mark.parametrize("after", ["", " Thanks a lot, it has been a messy day." * 9])
@@ -1031,7 +1050,7 @@ def test_scores_are_left_out_and_warnings_are_not(tmp_path: Path) -> None:
     assert derived_entry["observed_at"]
     assert derived_entry["source_revised_since_derivation"] is True
     assert src_id in derived_entry["stale_source_ids"]
-    assert "source_trust" in derived_entry["metadata"]["provenance"]
+    assert derived_entry["metadata"]["provenance"] == {"attested": True}
 
 
 def test_mixed_ascii_and_fullwidth_tag_prefix_is_escaped() -> None:
