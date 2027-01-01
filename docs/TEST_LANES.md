@@ -63,6 +63,7 @@ PYTHONPATH=src python -m pytest \
   benchmarks/test_wave2_evals.py \
   benchmarks/test_aba_comparison_bench.py \
   benchmarks/test_changed_values_eval.py \
+  benchmarks/test_earlier_value_eval.py \
   -q
 
 # Lint, format, types, links, generated docs (the CI lint job)
@@ -86,7 +87,7 @@ PYTHONPATH=src python -m pytest tests/deployment -q
 $env:PYTHONPATH = "src"
 
 # Full local suite
-python -m pytest tests/agent_memory tests/hybrid tests/integrations tests/api tests/deployment tests/test_version_contract.py tests/test_binary_hdv_properties.py tests/test_security_and_core_properties.py benchmarks/test_agent_memory_baseline.py benchmarks/test_public_eval_harness.py benchmarks/test_longmemeval_retrieval.py benchmarks/test_source_revision_eval.py benchmarks/test_asi06_security_eval.py benchmarks/test_wave2_evals.py benchmarks/test_aba_comparison_bench.py benchmarks/test_changed_values_eval.py -q -p no:cacheprovider --basetemp="$env:TEMP\mnemocore-pytest"
+python -m pytest tests/agent_memory tests/hybrid tests/integrations tests/api tests/deployment tests/test_version_contract.py tests/test_binary_hdv_properties.py tests/test_security_and_core_properties.py benchmarks/test_agent_memory_baseline.py benchmarks/test_public_eval_harness.py benchmarks/test_longmemeval_retrieval.py benchmarks/test_source_revision_eval.py benchmarks/test_asi06_security_eval.py benchmarks/test_wave2_evals.py benchmarks/test_aba_comparison_bench.py benchmarks/test_changed_values_eval.py benchmarks/test_earlier_value_eval.py -q -p no:cacheprovider --basetemp="$env:TEMP\mnemocore-pytest"
 ```
 
 > **Windows App Control / Hypothesis note**: On Windows environments where Windows App Control blocks `hypothesis`'s native `_native` extension DLL during plugin discovery, pass `-p no:hypothesispytest` and exclude the Hypothesis-only property file locally (Linux CI always runs `tests/test_binary_hdv_properties.py` in full across Python 3.10 to 3.13):
