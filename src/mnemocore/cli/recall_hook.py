@@ -13,12 +13,15 @@ from __future__ import annotations
 import functools
 import json
 import math
+import os
 import re
 import sqlite3
+import textwrap
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field, replace
 from datetime import timezone, tzinfo
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -180,8 +183,10 @@ def is_ready(db_path: str | Path) -> bool:
     if not header.startswith(b"SQLite format 3\0"):
         return False
     version = int.from_bytes(header[60:64], "big")
-    log = Path(f"{db_path}-wal")
-    has_wal = log.is_file() and log.stat().st_size > 0
+    try:
+        has_wal = os.stat(f"{db_path}-wal").st_size > 0
+    except OSError:  # Whoever closes the database last takes the file away.
+        has_wal = False
     if not has_wal and version != SCHEMA_VERSION:
         return False
     # SQLite wants a network share as part of the path, not as the host of the URI.
@@ -430,12 +435,17 @@ def _once_per_session(
     seen: Sequence[Shown],
     time_zone: tzinfo,
 ) -> str:
-    """Return *output* with the ids only of what the session already has in full."""
-    old = [
-        entry["id"]
-        for entry in ((*hits, *later) if seen else ())
-        if _said_before(entry, seen, id_map)
-    ]
+    """Return *output* with the ids only of what the session already has in full.
+
+    What is newer than a memory that is printed now may correct it, so that stays.
+    """
+    entries = {entry["id"]: entry for entry in ((*hits, *later) if seen else ())}
+    old = [i for i, entry in entries.items() if _said_before(entry, seen, id_map)]
+    # UTC from datetime.isoformat(), so the order of the texts is that of time.
+    times = {i: entry.get("observed_at", "") for i, entry in entries.items()}
+    if printed := entries.keys() - set(old):
+        first = min(times[i] for i in printed)
+        old = [i for i in old if times[i] <= first]
     if not old:
         return output
     shorter = _frame_entries(
@@ -443,7 +453,7 @@ def _once_per_session(
         [item for item in later if item["id"] not in old],
         id_map=id_map,
         extra_notice=notice,
-        repeated=list(dict.fromkeys(old)),
+        repeated=old,
         time_zone=time_zone,
     )
     return min(output, shorter, key=_size)
@@ -928,31 +938,62 @@ _ASK_ROW_CHARS = 300
 #: The share of what a sentence names that one memory must name too.
 _ASK_COVERED = 0.8
 _ASK_LATER_CHARS = 160
-_FENCE = re.compile(r"\s*(?:`{3,}|~{3,})")
+_FENCE = re.compile(r"\s*(`{3,}|~{3,})([^`]*)$")
 #: The time at the start of a log line, and the calls of a traceback.
 _STAMPED = re.compile(
     r"\s*(?:\[?\d{4}-\d\d-\d\d[T ]\d\d:|\[?\d\d:\d\d:\d\d|File \"|at [\w$.<>]+\()"
 )
 _LISTED = re.compile(r"\s*(?:[-*•]|\d{1,2}[.)])\s+\S")
-#: A line with more digits and punctuation than this is code or output.
+#: A line with more digits and punctuation than this is code or output. Code is
+#: mostly indented, but so are the items of a list without bullets.
 _MAX_SIGNS = 0.3
+_MAX_INDENTED_SIGNS = 0.05
 _LINE_CHARS = 200
 _NORDIC_ONLY = frozenset(
     _fold(word, nordic=False) for word in NORDIC_STOPWORDS
 ) - frozenset(_fold(word, nordic=False) for word in DEFAULT_STOPWORDS)
 
 
-def _is_pasted(line: str) -> bool:
-    """Whether *line* looks like code or output rather than like a sentence."""
+def _pasted(line: str) -> int:
+    """Return 2 if *line* looks like code or output, 1 if it may belong to some, or 0."""
     if _STAMPED.match(line):
-        return True
+        return 2
     if _LISTED.match(line) or line.rstrip().endswith("?"):
-        return False
-    if line.startswith(("    ", "\t")):
-        return True
+        return 0
+    indented = line.startswith(("    ", "\t"))
+    most = _MAX_INDENTED_SIGNS if indented else _MAX_SIGNS
     solid = "".join(line[:_LINE_CHARS].split())
     signs = sum(char.isascii() and not char.isalpha() for char in solid)
-    return signs > _MAX_SIGNS * len(solid)
+    return 2 if signs > most * len(solid) else int(indented)
+
+
+def _in_code_blocks(lines: Sequence[str]) -> set[int]:
+    """Return which *lines* belong to a code block that is closed again."""
+    inside: set[int] = set()
+    start, fence = 0, ""
+    for at, line in enumerate(lines):
+        mark = _FENCE.match(line)
+        if mark and not fence:
+            start, fence = at, mark[1]
+        elif mark and mark[1].startswith(fence) and not mark[2].strip():
+            inside.update(range(start, at + 1))
+            fence = ""
+    return inside
+
+
+def _unwrapped(lines: Sequence[str]) -> str:
+    """Return *lines* as text in which a sentence broken to fit a width is whole.
+
+    In such a paragraph no line has room for the first word of the next one.
+    """
+    width = max(map(len, lines))
+    words = [line.split(maxsplit=1)[0] for line in lines]
+    if any(len(line) + len(word) < width for line, word in zip(lines, words[1:])):
+        return "\n".join(lines)
+    return "".join(
+        f" {line.lstrip()}" if word[0].islower() else f"\n{line}"
+        for word, line in zip(words, lines)
+    )[1:]
 
 
 def _prose(prompt: str) -> str:
@@ -962,17 +1003,27 @@ def _prose(prompt: str) -> str:
     is left out only beside another one. The message at the end of a traceback reads
     as a sentence and stays.
     """
-    lines = [line for line in _PROMPT_TAG.sub(" ", prompt).split("\n") if line.strip()]
-    marks = [at for at, line in enumerate(lines) if _FENCE.match(line)]
-    fenced: set[int] = set(marks)
-    for start, end in zip(marks[::2], marks[1::2]):
-        fenced.update(range(start, end))
-    pasted = {at for at, line in enumerate(lines) if at in fenced or _is_pasted(line)}
-    prose = "\n".join(
-        line
-        for at, line in enumerate(lines)
-        if at not in fenced and not (at in pasted and pasted & {at - 1, at + 1})
-    )
+    lines: list[str] = []
+    for line in _PROMPT_TAG.sub(" ", prompt).replace("\r\n", "\n").split("\n"):
+        if line.strip():
+            lines.append(line)
+        elif lines and lines[-1][-1] != "\n":
+            lines[-1] += "\n"  # Here ends a paragraph.
+    fenced = _in_code_blocks(lines)
+    marks = [2 if at in fenced else _pasted(line) for at, line in enumerate(lines)]
+    paragraphs: list[list[str]] = [[]]
+    for _, group in groupby(zip(marks, lines), key=lambda marked: marked[0] > 0):
+        run = list(group)
+        if len(run) > 1 and max(run)[0] == 2:
+            paragraphs.append([])
+            continue
+        for _, line in run:
+            if _LISTED.match(line):
+                paragraphs.append([])
+            paragraphs[-1].append(line)
+            if line[-1] == "\n":
+                paragraphs.append([])
+    prose = "\n".join(_unwrapped(part) for part in paragraphs if part)
     if len(prose) > _MAX_PROSE_CHARS:
         half = _MAX_PROSE_CHARS // 2
         prose = f"{prose[:half]}\n{prose[-half:]}"
@@ -1006,20 +1057,23 @@ def _asks(prose: str, *, language: str) -> list[str]:
     """
     found: list[str] = []
     items = [
-        split_sentences(_BULLET.sub("", item))
+        [
+            part
+            for sentence in split_sentences(_BULLET.sub("", item))
+            for part in textwrap.wrap(sentence, _PART_CHARS, break_on_hyphens=False)
+        ]
         for line in prose.split("\n")
         for item in _ITEM.split(line)
     ]
     alone = sum(map(len, items)) == 1
-    for sentences in items:
+    for parts in items:
         before = ""
-        for sentence in sentences:
-            part = sentence[-_PART_CHARS:].strip()
+        for part in parts:
             if not (alone or part.endswith("?")):
                 part = _undated(part)
             part = _without_nordic_common(part, language=language)
             if (
-                before
+                0 < len(before) < _PART_CHARS
                 and part.endswith("?")
                 and not _is_specific(part, language=language)
             ):
@@ -1319,8 +1373,13 @@ def _render_asks(
     Those after the *first* wait until these have had their best memories and the
     pointers to newer ones.
     """
+    most = max_chars * _MAX_DETAILS_SHARE
     lists = [
-        [*one.hits[:_ASK_HITS], *one.later, *one.hits[_ASK_HITS:]] for one in found
+        [
+            _without_long_lists(entry, most)
+            for entry in (*one.hits[:_ASK_HITS], *one.later, *one.hits[_ASK_HITS:])
+        ]
+        for one in found
     ]
     turns = sorted(
         (
@@ -1399,6 +1458,8 @@ async def recall_for_prompt(
     The database is neither created nor upgraded: ``FileNotFoundError`` if there is
     none, ``ValueError`` if it is not a current one.
     """
+    if not 1 <= limit <= 100:
+        raise ValueError("'limit' must be an integer between 1 and 100")
     if not is_ready(db_path):
         raise ValueError(f"{db_path} is not a current MnemoCore database")
     prose = _prose(prompt)

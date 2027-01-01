@@ -159,6 +159,23 @@ def test_a_newer_value_is_shown_beside_what_is_known(db: Path, tmp_path: Path) -
     assert SHOWN_EARLIER in output and FACT not in output
 
 
+def test_an_old_value_is_not_printed_without_the_newer_one(tmp_path: Path) -> None:
+    db = tmp_path / "memory.db"
+    newer = "Done after the glaze cracked: the kiln went from 1010 C to 1040 C."
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        memory.remember(FACT, observed_at="2026-05-04T08:00:00+00:00")
+        memory.remember(newer, observed_at="2026-07-03T08:00:00+00:00")
+        for number in range(20):
+            memory.remember(f"The garden pump number {number} was greased.")
+    first = _run(db, None, "What was done after the glaze cracked?", "--limit", "1")
+    assert newer in first and FACT not in first
+
+    second = _run(db, _session(tmp_path, first), QUESTION)
+    assert FACT in second and newer in second
+
+    assert SHOWN_EARLIER in _run(db, _session(tmp_path, first, second), QUESTION)
+
+
 def test_another_passage_of_a_memory_is_shown(tmp_path: Path) -> None:
     db = tmp_path / "memory.db"
     filler = "The workshop was swept and the shelves were tidied. " * 60
@@ -328,6 +345,12 @@ def test_the_function_for_hosts_keeps_its_signature() -> None:
         "time_zone": None,
         "already_shown": (),
     }
+
+
+@pytest.mark.parametrize("limit", [-1, 0, 101])
+def test_a_host_is_told_about_a_wrong_limit(db: Path, limit: int) -> None:
+    with pytest.raises(ValueError, match="'limit' must be an integer between 1 and"):
+        asyncio.run(recall_for_prompt(db, SCOPE, QUESTION, limit=limit))
 
 
 def test_a_host_cannot_create_or_change_a_database(tmp_path: Path) -> None:
