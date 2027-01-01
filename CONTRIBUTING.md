@@ -85,7 +85,7 @@ src/mnemocore/
   agent_memory/   # Zero-dep bitemporal SQLite store, admission filter, erasure, timeline
   hybrid/         # FTS5/BM25 index, BinaryHDV cache & retrieval, submodular packing, conformal, PPR
   api/            # Optional v3 FastAPI app (create_v3_app) and scope authorization
-  cli/            # Pure-stdlib v3 CLI (mnemocore-v3 / mnemocore-cli)
+  cli/            # Pure-stdlib v3 CLI (mnemocore / mnemocore-cli)
   mcp/            # Pure-stdlib stdio MCP server (mnemocore-mcp)
   integrations/   # Framework-neutral tool & adapter bindings
   _surface.py     # Private helpers shared by the CLI, MCP server, REST API and runtime

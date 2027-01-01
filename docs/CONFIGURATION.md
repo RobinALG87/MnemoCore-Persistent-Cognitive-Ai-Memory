@@ -145,7 +145,7 @@ There is **no `.env` loader**: nothing under `src/mnemocore` reads a `.env` file
 
 | Variable | Read by | Default / behavior |
 | --- | --- | --- |
-| `MNEMOCORE_DREAM` | `DreamSettings.from_env()` (also `mnemocore-v3 dream`) | Master dream switch. Unset means disabled. `1`/`true`/`yes`/`on`/`enabled` enable it; `0`/`false`/`no`/`off`/`disabled`/empty disable it; any other value raises `DreamError`. |
+| `MNEMOCORE_DREAM` | `DreamSettings.from_env()` (also `mnemocore dream`) | Master dream switch. Unset means disabled. `1`/`true`/`yes`/`on`/`enabled` enable it; `0`/`false`/`no`/`off`/`disabled`/empty disable it; any other value raises `DreamError`. |
 | `MNEMOCORE_DREAM_PROVIDER` | `DreamSettings.from_env()` | `none` (default), `ollama`, or `openai-compat`. |
 | `MNEMOCORE_DREAM_MODEL` | `DreamSettings.from_env()` | Model ID passed to the provider. Unset uses the provider default (`llama3.1:8b` for `ollama`, `gpt-4.1-nano` for `openai-compat`); the `dream` CLI cost estimate falls back to `gpt-4.1-nano`. |
 | `MNEMOCORE_DREAM_MAX_USD` | `DreamSettings.from_env()` | Hard USD ceiling per run (default `0.05`). |
@@ -158,7 +158,7 @@ There is **no `.env` loader**: nothing under `src/mnemocore` reads a `.env` file
 | `MNEMOCORE_DREAM_INCLUDE_SUPERSEDED` | `DreamSettings.from_env()` | Also consider `SUPERSEDED` records as candidates (default off). |
 | `MNEMOCORE_DREAM_ALLOW_WRITE` | `DreamSettings.from_env()` | Parsed into `DreamSettings.allow_write` (default off). Reserved: nothing in 8.x writes consolidated memories. |
 | `OPENAI_API_KEY` | `OpenAICompatibleDreamer` | API key for the `openai-compat` dream provider, read when a request is made and no `api_key` was passed to `build_dreamer()` / `OpenAICompatibleDreamer`. Never read unless that provider is actually used. |
-| *(name you choose)* | `mnemocore-v3 export` / `import --signing-key-env VAR` | Holds the HMAC-SHA256 bundle signing key. The docs use `MNEMOCORE_BUNDLE_KEY` by convention; the CLI fails if the named variable is unset or empty. |
+| *(name you choose)* | `mnemocore export` / `import --signing-key-env VAR` | Holds the HMAC-SHA256 bundle signing key. The docs use `MNEMOCORE_BUNDLE_KEY` by convention; the CLI fails if the named variable is unset or empty. |
 
 On Windows, `SystemRoot` is also read to locate system tools when restricting file permissions. It is an OS variable, not a MnemoCore setting. See [DREAM.md](DREAM.md) for the dream switch matrix and [CLI.md](CLI.md) for bundle signing.
 
@@ -187,11 +187,11 @@ User-visible defaults and limits, read from code by `scripts/docs/gen_reference.
 
 ---
 
-## CLI (`mnemocore-v3`) & MCP (`mnemocore-mcp`) Flags
+## CLI (`mnemocore`) & MCP (`mnemocore-mcp`) Flags
 
-### Global Scope & Output Flags (`mnemocore-v3`)
+### Global Scope & Output Flags (`mnemocore`)
 
-- `--db DB` — Path to SQLite database (default: `mnemocore_v3.db`)
+- `--db DB` — Path to SQLite database (default: `$MNEMOCORE_DB` or `~/.mnemocore/memory.db`)
 - `--tenant TENANT` — Exact tenant scope ID (default: `local`)
 - `--user USER` — Exact user scope ID (default: `default`)
 - `--agent AGENT` — Exact agent scope ID (default: `default`)
@@ -212,7 +212,7 @@ Key subcommand flags:
 
 | Flag | Default | Purpose |
 | --- | --- | --- |
-| `--db`, `--tenant`, `--user`, `--agent`, `--workspace` | `mnemocore_v3.db` / exact scope | Bind single exact `MemoryScope` for the stdio session. |
+| `--db`, `--tenant`, `--user`, `--agent`, `--workspace` | `~/.mnemocore/memory.db` / exact scope | Bind single exact `MemoryScope` for the stdio session. |
 | `--allow-write` | `False` | Unlock write tools (`memory_remember`, `memory_supersede`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`, `memory_relation_add`, `memory_relation_invalidate`, `memory_relation_supersede`). |
 | `--allow-export` | `False` | Unlock `memory_export` (bundle export). |
 | `--model` | `None` | Optional caller model ID for per-model utility hiding and outcomes. |

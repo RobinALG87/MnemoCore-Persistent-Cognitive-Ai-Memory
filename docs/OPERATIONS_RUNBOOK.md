@@ -40,7 +40,7 @@ python -c "import sqlite3; c=sqlite3.connect('memory.db'); c.execute('VACUUM INT
 ### Option B: Signed Portable Bundle (per-scope, cross-machine, secret-scanned)
 ```bash
 export MNEMOCORE_BUNDLE_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
-mnemocore-v3 --db ./memory.db export \
+mnemocore --db ./memory.db export \
   --output ./backups/scope-bundle.json \
   --signing-key-env MNEMOCORE_BUNDLE_KEY
 ```
@@ -57,18 +57,18 @@ mnemocore-v3 --db ./memory.db export \
 3. Place the verified backup snapshot at the target `memory.db` path.
 4. Run health, integrity, chain, and commitment verification **before** resuming traffic:
    ```bash
-   mnemocore-v3 --db ./memory.db doctor
-   mnemocore-v3 --db ./memory.db verify
-   mnemocore-v3 --db ./memory.db manifest --json
+   mnemocore --db ./memory.db doctor
+   mnemocore --db ./memory.db verify
+   mnemocore --db ./memory.db manifest --json
    ```
    Both commands must exit `0` with `chain.valid = true` and `commitments.valid = true`. If you use a keyed audit chain (`hmac_key`), verify with the same key and compare `head_seq`/`head_hash` against your external anchor to detect tail truncation.
 
 ### Restoring a Signed Portable Bundle
 ```bash
-mnemocore-v3 --db ./restored.db import ./backups/scope-bundle.json \
+mnemocore --db ./restored.db import ./backups/scope-bundle.json \
   --signing-key-env MNEMOCORE_BUNDLE_KEY \
   --trust-ledger
-mnemocore-v3 --db ./restored.db verify
+mnemocore --db ./restored.db verify
 ```
 
 ---
@@ -88,10 +88,10 @@ mnemocore-v3 --db ./restored.db verify
 
 ## 5. Upgrade & Rollback
 
-1. **Pre-upgrade:** Take a verified online backup (Section 2) and record `mnemocore-v3 --db ./memory.db manifest --json`.
+1. **Pre-upgrade:** Take a verified online backup (Section 2) and record `mnemocore --db ./memory.db manifest --json`.
 2. **Schema v3 compatibility:** All `v7.x` and `v8.x` releases keep `SCHEMA_VERSION == 3` frozen. Opening an existing Schema v3 database requires no destructive migration.
 3. **Fail-closed version guard:** If an older binary encounters a newer `PRAGMA user_version`, opening fails closed with `StorageError` rather than silently corrupting rows.
-4. **Rollback:** Stop writers, restore the pre-upgrade snapshot (Section 3), remove `<db>.hybrid.db*`, downgrade the wheel (`pip install mnemocore==<prev>`), and run `mnemocore-v3 --db ./memory.db verify`.
+4. **Rollback:** Stop writers, restore the pre-upgrade snapshot (Section 3), remove `<db>.hybrid.db*`, downgrade the wheel (`pip install mnemocore==<prev>`), and run `mnemocore --db ./memory.db verify`.
 
 ---
 
@@ -99,5 +99,5 @@ mnemocore-v3 --db ./restored.db verify
 
 - **Cooperative sidecar lock (`<db>.lock`):** Physical `erase()` and store operations coordinate via `database_operation_lock` (`fcntl.flock` on POSIX, `msvcrt.locking` with bounded exponential backoff + jitter on Windows). Never access `memory.db` with an uncoordinated raw SQLite writer during `erase()`.
 - **Filesystems:** Keep `memory.db` on a local filesystem supporting advisory locking (avoid NFS/SMB for concurrent writers).
-- **Interrupted writes:** All write paths execute inside `write_tx()` (`BEGIN IMMEDIATE` / `SAVEPOINT`), rolling back atomically on failure; re-run `mnemocore-v3 --db ./memory.db verify` after any unexpected process crash.
+- **Interrupted writes:** All write paths execute inside `write_tx()` (`BEGIN IMMEDIATE` / `SAVEPOINT`), rolling back atomically on failure; re-run `mnemocore --db ./memory.db verify` after any unexpected process crash.
 - **HTTP service boundary:** Optional `mnemocore[server]` (`create_v3_app`) runs single-worker per SQLite file behind a TLS reverse proxy and is **not** a pre-audited multi-tenant SaaS server (see [DEPLOYMENT.md](DEPLOYMENT.md) and [SECURITY.md](../SECURITY.md)).

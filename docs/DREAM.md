@@ -5,7 +5,7 @@
 **Default state:** **OFF.** Nothing in MnemoCore schedules, triggers, or pays for a
 dream on its own.
 **Modules:** `mnemocore.hybrid.dream`, `mnemocore.hybrid.dream_providers`
-**CLI:** `mnemocore-v3 dream` is **plan-only**: it makes no model calls and writes nothing. No CLI or MCP command executes a dream.
+**CLI:** `mnemocore dream` is **plan-only**: it makes no model calls and writes nothing. No CLI or MCP command executes a dream.
 **Spec (rationale):** [`docs/specs/2026-12-14-bounded-dreamer.md`](specs/2026-12-14-bounded-dreamer.md)
 
 ---
@@ -52,7 +52,7 @@ dream command" is not an instruction.
 | Action | Dreaming OFF (default) | Dreaming ON |
 |---|---|---|
 | `plan_dream(...)` (read-only, offline) | allowed | allowed |
-| `mnemocore-v3 dream` (plan + estimate) | allowed | allowed |
+| `mnemocore dream` (plan + estimate) | allowed | allowed |
 | `build_dreamer(settings)` | **`DreamDisabledError`** | returns the configured provider |
 | `run_dream(...)` with a real provider | caller's responsibility → use `build_dreamer` | allowed, budget-capped |
 | Writing/promoting memories | impossible (no code path) | impossible until P3 |
@@ -189,8 +189,8 @@ attempted injection, not as content.
 ## 7. CLI
 
 ```bash
-mnemocore-v3 dream --db ./memory.db --json
-mnemocore-v3 dream --db ./memory.db --similarity 0.8 --max-clusters 50 \
+mnemocore dream --db ./memory.db --json
+mnemocore dream --db ./memory.db --similarity 0.8 --max-clusters 50 \
   --max-usd 0.02 --model mistral-small-latest --include-superseded
 ```
 
@@ -223,7 +223,7 @@ Always offline and read-only. JSON output:
 ## 8. Python API
 
 ```python
-# Stable: planning, settings, budgets, errors (used by `mnemocore-v3 dream`)
+# Stable: planning, settings, budgets, errors (used by `mnemocore dream`)
 from mnemocore.hybrid import (
     DreamSettings, DreamBudget, DreamError, DreamDisabledError,
     plan_dream, ModelProfile, resolve_model,
@@ -276,7 +276,7 @@ Follow this order; stop at the first refusal.
 
 1. **Ask** whether consolidation is wanted, and with which provider
    (local `ollama` = free, `openai-compat` = billable, `none` = plan only).
-2. **Plan first** with dreaming OFF: `mnemocore-v3 dream --json`. Report
+2. **Plan first** with dreaming OFF: `mnemocore dream --json`. Report
    `clusters`, `conflicts`, `estimated_*`, `estimated_usd`, `within_budget`.
 3. **Show the cost** and the conflict list. Do not enable anything yet.
 4. **Get explicit approval** for a specific ceiling (`max_usd`, `max_calls`).
@@ -336,9 +336,9 @@ own `estimated_usd`.
 # 1. No writes: the audit chain length must not move
 #    (the manifest hash covers generated_at metadata and changes on reopen, so it is
 #    not a write detector)
-mnemocore-v3 verify --db ./memory.db --json | jq .chain.entry_count    # before
-mnemocore-v3 dream  --db ./memory.db --json > /dev/null
-mnemocore-v3 verify --db ./memory.db --json | jq .chain.entry_count    # after (identical)
+mnemocore verify --db ./memory.db --json | jq .chain.entry_count    # before
+mnemocore dream  --db ./memory.db --json > /dev/null
+mnemocore verify --db ./memory.db --json | jq .chain.entry_count    # after (identical)
 
 # 2. No network in planning: unplug/deny network, planning still succeeds.
 

@@ -36,7 +36,7 @@ python examples/mnemocore_demo.py
 
 The example reopens the database and checks the source of each checklist. The earlier checklist returns `True` for `source_revised_since_derivation`, the newer one returns `False`. This tells you which note to review. It requires explicit source links and cannot tell whether a note is factually wrong.
 
-When using the editor plugin manifests (Claude Code, Codex, Gemini CLI), the MCP server starts in read-only mode by default; write your first memories via the CLI (`mnemocore-v3`) or opt in to MCP writes with `--allow-write`.
+When using the editor plugin manifests (Claude Code, Codex, Gemini CLI), the MCP server starts in read-only mode by default; write your first memories via the CLI (`mnemocore`) or opt in to MCP writes with `--allow-write`.
 
 ## What it is
 
@@ -49,7 +49,7 @@ MnemoCore gives an AI agent durable memory in a single SQLite file. There is no 
 - **Session briefs, health checks & value history (v8.3.0).** Built-in `session-brief`, `doctor`, `list`, `history` / MCP `memory_history`, and `--workspace auto`. `supersede`, `forget`, and `quarantine` flag derived memories affected by the change, exact short hex IDs resolve cleanly among longer IDs, and dated searches run faster with improved English plural/singular recall.
 - **Deep diagnostics, update previews, local embeddings & precision hints (v8.4.0).** Read-only `doctor --deep` and `suggest-update`, opt-in CLI/MCP `--semantic` local ONNX search, `weak_match` low-evidence flags, REST source-revision warnings, single-snapshot `session-brief`, and upgraded `later_related` / compact framed `recall-hook` with structural field-collision and abbreviation-aware splitting.
 - **Auditable.** Hash-chained audit journal, content commitments, physical `erase()`, provenance tracking with quarantine, read-time flags on derived notes whose sources were revised, and portable hash-verified bundles.
-- **Three ways in.** A Python API, the `mnemocore-v3` CLI, and a stdio MCP server (`mnemocore-mcp`, read-only tools by default). An optional FastAPI app is available. "Read-only" gates the *tool surface*: the store file is still opened for reading, so point `--db` at an existing database if you need a read-only mount.
+- **Three ways in.** A Python API, the `mnemocore` CLI, and a stdio MCP server (`mnemocore-mcp`, read-only tools by default). An optional FastAPI app is available. "Read-only" gates the *tool surface*: the store file is still opened for reading, so point `--db` at an existing database if you need a read-only mount.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory/main/docs/assets/mnemocore_architecture.png" alt="MnemoCore Architecture — Zero-Dependency Local Memory Engine" width="100%" />
@@ -178,14 +178,14 @@ Or add the JSON config directly for Cursor / Windsurf:
 }
 ```
 
-Or from the shell: `mnemocore-v3 --db ~/.mnemocore/memory.db remember "Use WAL mode for SQLite."` and `mnemocore-v3 --db ~/.mnemocore/memory.db recall "SQLite journal mode"`. `mnemocore-v3` and `mnemocore-mcp` share the same exact-scope defaults (`--agent default`), so with the same `--db`, and the same `--workspace` if you set one, CLI, MCP, and hooks all work on the same memories. See [docs/CLI.md](docs/CLI.md) and [docs/AGENT_MEMORY_INTEGRATIONS.md](docs/AGENT_MEMORY_INTEGRATIONS.md) for Claude Code, Codex, Cursor, and Windsurf configs.
+Or from the shell: `mnemocore --db ~/.mnemocore/memory.db remember "Use WAL mode for SQLite."` and `mnemocore --db ~/.mnemocore/memory.db recall "SQLite journal mode"`. `mnemocore` and `mnemocore-mcp` share the same exact-scope defaults (`--agent default`), so with the same `--db`, and the same `--workspace` if you set one, CLI, MCP, and hooks all work on the same memories. See [docs/CLI.md](docs/CLI.md) and [docs/AGENT_MEMORY_INTEGRATIONS.md](docs/AGENT_MEMORY_INTEGRATIONS.md) for Claude Code, Codex, Cursor, and Windsurf configs.
 
 ### Automatic Recall Hook (Experimental, Opt-In)
 
-`mnemocore-v3 recall-hook` reads a client's `UserPromptSubmit` JSON event on `stdin` and prints framed, read-only matching memories before the model starts — off by default until you wire it into your client settings. It requires **MnemoCore `8.0.0+`** (older versions exit with code `2`, which causes clients to reject prompts).
+`mnemocore recall-hook` reads a client's `UserPromptSubmit` JSON event on `stdin` and prints framed, read-only matching memories before the model starts — off by default until you wire it into your client settings. It requires **MnemoCore `8.0.0+`** (older versions exit with code `2`, which causes clients to reject prompts).
 
 - **Cost & trust caveats:** This experimental, opt-in hook injects stored text into context without an explicit tool call (up to ~800 tokens per prompt with the CLI default `--max-chars 2500`, ~1,500–2,000 with the `6000` of the Codex example). Do not enable it on scopes writable by untrusted sources.
-- **Paths & Windows:** Use the same `--db` path as your MCP server (the example uses `~/.mnemocore/memory.db`; `${CLAUDE_PROJECT_DIR}` only expands inside Claude Code's JSON config, not in shell commands). Direct hook execution on Windows requires the `pip`-installed `mnemocore-v3.exe` (not a `.cmd`/`.bat` wrapper); `uvx --from mnemocore mnemocore-v3 recall-hook ...` also works but adds cold-start latency inside the hook `timeout`.
+- **Paths & Windows:** Use the same `--db` path as your MCP server (the example uses `~/.mnemocore/memory.db`; `${CLAUDE_PROJECT_DIR}` only expands inside Claude Code's JSON config, not in shell commands). Direct hook execution on Windows requires the `pip`-installed `mnemocore-v3.exe` (not a `.cmd`/`.bat` wrapper); `uvx --from mnemocore mnemocore recall-hook ...` also works but adds cold-start latency inside the hook `timeout`.
 
 See [docs/CLI.md#recall-hook](docs/CLI.md#recall-hook), [integrations/claude_code/README.md](integrations/claude_code/README.md#automatic-recall), and [integrations/codex/README.md](integrations/codex/README.md#automatic-recall).
 

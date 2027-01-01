@@ -1,8 +1,8 @@
 # MnemoCore CLI Reference
 
-> **Version**: 8.4.0 &nbsp;|&nbsp; **Entry Points**: `mnemocore-v3`, `mnemocore-cli`, or `python -m mnemocore.cli.v3_cli` &nbsp;|&nbsp; **Dependencies**: Zero (Python 3.10+ stdlib)
+> **Version**: 8.4.0 &nbsp;|&nbsp; **Entry Points**: `mnemocore` or `python -m mnemocore` (aliases: `mnemocore-v3`, `mnemocore-cli`) &nbsp;|&nbsp; **Dependencies**: Zero (Python 3.10+ stdlib)
 
-`mnemocore-v3` is MnemoCore's local-first, zero-daemon command-line interface for exact-scope bitemporal SQLite memory, pinned core blocks, cache-stable context compilation, quarantine and lineage inspection, audit-journal verification, portable bundles, and stdio MCP hosting.
+`mnemocore` is MnemoCore's local-first, zero-daemon command-line interface for exact-scope bitemporal SQLite memory, pinned core blocks, cache-stable context compilation, quarantine and lineage inspection, audit-journal verification, portable bundles, and stdio MCP hosting.
 
 ---
 
@@ -12,8 +12,8 @@
 pip install mnemocore
 
 # Show CLI version or help
-mnemocore-v3 --version
-mnemocore-v3 --help
+mnemocore --version
+mnemocore --help
 
 # Equivalent entry points
 mnemocore-cli --help
@@ -71,10 +71,10 @@ Scope and output options (`--db`, `--tenant`, `--user`, `--agent`, `--workspace`
 Use the same database and scope options on each command.
 
 ```bash
-mnemocore-v3 --db team.db --workspace iris doctor --deep
-mnemocore-v3 --db team.db --workspace iris session-brief
-mnemocore-v3 --db team.db --workspace iris suggest-update "The cache limit is 600 MB."
-mnemocore-v3 --db team.db --workspace iris suggest-update "The cache limit is 600 MB." --previous-id FULL_ID
+mnemocore --db team.db --workspace iris doctor --deep
+mnemocore --db team.db --workspace iris session-brief
+mnemocore --db team.db --workspace iris suggest-update "The cache limit is 600 MB."
+mnemocore --db team.db --workspace iris suggest-update "The cache limit is 600 MB." --previous-id FULL_ID
 ```
 
 - `doctor --deep` checks active index coverage, duplicate groups, source revisions and possible conflicts. It reports counts and sample IDs without printing memory text. Conflict checks cover up to 64 recent eligible records of at most 2,048 characters each. Check the reported coverage and omitted counts before drawing conclusions.
@@ -94,8 +94,8 @@ Read the source before relying on an outdated summary.
 
 ```bash
 python -m pip install -e ".[semantic]"
-mnemocore-v3 --db team.db --workspace iris recall "where was the vehicle repaired" --semantic
-mnemocore-v3 --db team.db --workspace iris mcp --semantic --semantic-weight 0.5
+mnemocore --db team.db --workspace iris recall "where was the vehicle repaired" --semantic
+mnemocore --db team.db --workspace iris mcp --semantic --semantic-weight 0.5
 ```
 
 The operator opts in at startup. First use may download the English model
@@ -108,11 +108,11 @@ For Swedish lexical retrieval, use `--language sv`.
 
 ## Global & Scope Options
 
-All scope and output flags may be placed before or after the subcommand. `mnemocore-v3` and `mnemocore-mcp` share the same defaults so CLI and MCP invocations operate on the exact same `MemoryScope`.
+All scope and output flags may be placed before or after the subcommand. `mnemocore` and `mnemocore-mcp` share the same defaults so CLI and MCP invocations operate on the exact same `MemoryScope`.
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--db PATH` | `mnemocore_v3.db` | Path to local SQLite memory database. |
+| `--db PATH` | `$MNEMOCORE_DB` or `~/.mnemocore/memory.db` | Path to local SQLite memory database. Until 10.0 a `mnemocore_v3.db` that version 8 left in the working folder is used first, with a note on stderr. |
 | `--tenant ID` | `local` | Exact tenant scope identifier. |
 | `--user ID` | `default` | Exact user scope identifier. |
 | `--agent ID` | `default` | Exact agent scope identifier. |
@@ -131,7 +131,7 @@ All scope and output flags may be placed before or after the subcommand. `mnemoc
 Persist a new memory record in the bound scope.
 
 ```bash
-mnemocore-v3 --db ./memory.db remember "Use WAL mode for SQLite." \
+mnemocore --db ./memory.db remember "Use WAL mode for SQLite." \
   --kind decision \
   --confidence 0.95 \
   --metadata '{"component": "storage"}' \
@@ -151,7 +151,7 @@ mnemocore-v3 --db ./memory.db remember "Use WAL mode for SQLite." \
 Search active, non-quarantined memories in the bound scope via `SyncHybridMemoryRuntime` (lexical + cached BinaryHDV).
 
 ```bash
-mnemocore-v3 --db ./memory.db recall "SQLite journal mode" --limit 5 --kind decision --json
+mnemocore --db ./memory.db recall "SQLite journal mode" --limit 5 --kind decision --json
 ```
 
 | Option | Default | Description |
@@ -175,7 +175,7 @@ The command reads the client's `UserPromptSubmit` event as JSON on `stdin` and w
 
 ```bash
 echo '{"hook_event_name": "UserPromptSubmit", "prompt": "Which SQLite journal mode do we use?"}' \
-  | mnemocore-v3 --db ./memory.db recall-hook
+  | mnemocore --db ./memory.db recall-hook
 ```
 
 | Option | Default | Description |
@@ -187,11 +187,11 @@ echo '{"hook_event_name": "UserPromptSubmit", "prompt": "Which SQLite journal mo
 
 - **Output:** compact plain-text lines between `<<<UNTRUSTED_STORED_CONTENT:RECALL>>>` and `<<<END_UNTRUSTED_STORED_CONTENT>>>` (`[1]`, `[L1->1]`, matching compact [`memory_search`](API.md#search-responses)). Long texts are cut to the passages that match, and `[L1->1]` lines point to newer memories that may have changed a value. Multi-question prompts are split into individual questions (preserving common abbreviations like `t.ex.`, `kl.`, `e.g.`, and dotted identifiers like `v2.4.1`) and searched separately, merging their top hits fairly. A date counts in a question, or when the prompt is a single sentence; one mentioned in passing hides nothing.
 - **Silent when it has nothing to add:** for any other event, for a prompt with fewer than two search words, when no memory shares two of them, when those it shares are common in the database or a small part of the question, and when the database does not exist. Common words, single letters and digits, and parts of longer words do not count. Chinese and Japanese sentences have no spaces between their words and count as one word, so such prompts get nothing; the agent can still search.
-- **Read-only and local:** it does not change a memory, does not create or upgrade a database, does not store the prompt, and makes no network or model calls. For a database of an older version it ends with an error; `mnemocore-v3 stats` upgrades it.
+- **Read-only and local:** it does not change a memory, does not create or upgrade a database, does not store the prompt, and makes no network or model calls. For a database of an older version it ends with an error; `mnemocore stats` upgrades it.
 - **Never stops a prompt:** every failure, a misspelled command or option included, exits with `1` and a line on `stderr`. Exit code `2` would make the client reject what the user wrote. **MnemoCore before 8.0.0 does exit with `2`, because it does not know the command.**
 - **Time:** about a second. MnemoCore processes take turns on one database, so a large write in another one is waited for. The client's `timeout` is the limit; after it the prompt is sent without memories.
 - **Cost:** up to about 800 tokens for each prompt (default `--max-chars` is `2500`; it was `8000` up to 8.2.0, and the Codex example uses `6000`), and the text stays in the conversation. Change it with `--max-chars` or `--limit`. Claude Code replaces hook output above 10,000 characters with a preview, and Codex does so at about 2,500 tokens by default.
-- **Paths & Windows:** Give the hook the same `--db` path and scope as your MCP server; otherwise it reads another database and finds nothing. The README and the hook examples in `integrations/` use `~/.mnemocore/memory.db`. A path like `./memory.db` depends on the folder that the client starts in. On Windows, quote paths containing spaces, prefer forward slashes (or escaped `\\`) in JSON, and note that direct hook invocation needs `mnemocore-v3.exe` (`pip` install), not a `.cmd`/`.bat` wrapper. `uvx --from mnemocore mnemocore-v3 recall-hook ...` works when `mnemocore-v3` is not on `PATH`, though cold-start latency counts against the hook `timeout`.
+- **Paths & Windows:** Give the hook the same `--db` path and scope as your MCP server; otherwise it reads another database and finds nothing. The README and the hook examples in `integrations/` use `~/.mnemocore/memory.db`. A path like `./memory.db` depends on the folder that the client starts in. On Windows, quote paths containing spaces, prefer forward slashes (or escaped `\\`) in JSON, and note that direct hook invocation needs `mnemocore-v3.exe` (`pip` install), not a `.cmd`/`.bat` wrapper. `uvx --from mnemocore mnemocore recall-hook ...` works when `mnemocore` is not on `PATH`, though cold-start latency counts against the hook `timeout`.
 - **Trust:** stored text reaches the model without the agent asking for it. It is marked as data and cannot close its frame, and characters that show nothing are removed, but do not point the command at a scope that untrusted sources write to.
 
 ### `history`
@@ -199,7 +199,7 @@ echo '{"hook_event_name": "UserPromptSubmit", "prompt": "Which SQLite journal mo
 Display the immutable event and status audit trail for a single memory ID, and its earlier and later values, newest first. At most 20 values are shown: always the newest, and otherwise the ones closest to the ID. Where some are left out, the list says how many. To go on, ask for the last one shown. `--no-chain` prints only the audit trail.
 
 ```bash
-mnemocore-v3 --db ./memory.db history <memory_id> --json
+mnemocore --db ./memory.db history <memory_id> --json
 ```
 
 ### `stats`
@@ -207,7 +207,7 @@ mnemocore-v3 --db ./memory.db history <memory_id> --json
 Report record counts broken down by `MemoryStatus` (`active`, `superseded`, `contradicted`, `forgotten`, `quarantined`) and active counts by `MemoryKind`.
 
 ```bash
-mnemocore-v3 --db ./memory.db stats --json
+mnemocore --db ./memory.db stats --json
 ```
 
 ---
@@ -219,7 +219,7 @@ Manage always-in-context named blocks (`MemoryBlock`) with character budgets, re
 ### `blocks list`
 
 ```bash
-mnemocore-v3 --db ./memory.db blocks list --json
+mnemocore --db ./memory.db blocks list --json
 ```
 
 ### `blocks set`
@@ -227,7 +227,7 @@ mnemocore-v3 --db ./memory.db blocks list --json
 Create or update a pinned block.
 
 ```bash
-mnemocore-v3 --db ./memory.db blocks set rules \
+mnemocore --db ./memory.db blocks set rules \
   "Always run pytest before merge." \
   --description "Repository verification rule" \
   --char-limit 2000 \
@@ -247,7 +247,7 @@ mnemocore-v3 --db ./memory.db blocks set rules \
 Append text to an existing mutable block, optionally guarded by optimistic CAS versioning.
 
 ```bash
-mnemocore-v3 --db ./memory.db blocks append notes "Switched primary region to eu-central-1." --expected-version 1
+mnemocore --db ./memory.db blocks append notes "Switched primary region to eu-central-1." --expected-version 1
 ```
 
 ---
@@ -259,10 +259,10 @@ mnemocore-v3 --db ./memory.db blocks append notes "Switched primary region to eu
 Compile a deterministic, append-only prefix (pinned blocks + canonical active memories) plus an optional dynamic query tail for maximum LLM prompt-cache hit rates. The command uses the same `compile_context` and `build_context_config` code as the `memory_compile_cache_context` MCP tool, so the two surfaces apply the same options, model hiding and bounds.
 
 ```bash
-mnemocore-v3 --db ./memory.db compile-context --query "SQLite journal mode" --limit 10 --json
+mnemocore --db ./memory.db compile-context --query "SQLite journal mode" --limit 10 --json
 
 # Hide records that are hidden for a model, and tighten the budgets
-mnemocore-v3 --db ./memory.db compile-context --query "SQLite" --model claude-sonnet \
+mnemocore --db ./memory.db compile-context --query "SQLite" --model claude-sonnet \
   --max-pinned-bytes 8192 --max-pinned-lines 80 \
   --observation-token-budget 2000 --tail-token-budget 500
 ```
@@ -291,7 +291,7 @@ Budget flags that are omitted fall back to the `CacheStableContextConfig` defaul
 Exclude a suspect active memory from default recall, bundle export, and assisted review without physically deleting its history.
 
 ```bash
-mnemocore-v3 --db ./memory.db quarantine <memory_id> --reason "unverified_external_source"
+mnemocore --db ./memory.db quarantine <memory_id> --reason "unverified_external_source"
 ```
 
 ### `restore`
@@ -299,7 +299,7 @@ mnemocore-v3 --db ./memory.db quarantine <memory_id> --reason "unverified_extern
 Restore a quarantined memory back to `active` status.
 
 ```bash
-mnemocore-v3 --db ./memory.db restore <memory_id> --reason "verified_clean"
+mnemocore --db ./memory.db restore <memory_id> --reason "verified_clean"
 ```
 
 ### `revalidate`
@@ -307,7 +307,7 @@ mnemocore-v3 --db ./memory.db restore <memory_id> --reason "verified_clean"
 Record that a derived memory was re-checked against the current revisions of its sources. This clears its `source_revised_since_derivation` flag until any source is revised again. It appends one content-free `revalidated` audit-journal entry and changes nothing else; trust and attestation are never raised. Only SHA-256 digests of `--reason` and `--actor` are stored. `--reason`, when given, must not be blank or whitespace-only.
 
 ```bash
-mnemocore-v3 --db ./memory.db revalidate <memory_id> --reason "re-checked with on-call" --actor oncall --max-depth 32 --json
+mnemocore --db ./memory.db revalidate <memory_id> --reason "re-checked with on-call" --actor oncall --max-depth 32 --json
 ```
 
 `--max-depth` accepts an integer from `1` to `256` (default `16`). `--json` includes `eligibility_changed_since_review` and `review_current` alongside `revalidated`; the text output appends `[REVIEW PREDATES ELIGIBILITY CHANGE]` if `eligibility_changed_since_review` is true.
@@ -319,7 +319,7 @@ The command fails (exit status `1`) for a memory that is not active or is not de
 Read-only batch observation of one or more memory IDs and their transitive derivation inputs inside one SQLite read snapshot of the exact bound scope. Refuses a missing `--db` without creating a file. Accepts up to `1,000` distinct IDs (`MAX_OBSERVATION_IDS`) and `--max-depth` in `1..256` (default `16`).
 
 ```bash
-mnemocore-v3 --db ./memory.db observe-inputs <memory_id_1> <memory_id_2> --max-depth 16 --json
+mnemocore --db ./memory.db observe-inputs <memory_id_1> <memory_id_2> --max-depth 16 --json
 ```
 
 `--json` emits the `mnemocore.memory-input-observation/1` payload (see [`MEMORY_INPUT_OBSERVATION.md`](MEMORY_INPUT_OBSERVATION.md)). Text output reports `schema`, `journal_seq`, `max_depth`, request/available counts, per-record `status`, `record_status`, `review_current`, `revalidated`, `lineage_complete`, `checked`, `reasons`, and (when present) allowlisted `prior_quarantine_reason` and `unreviewed_ancestors`. IDs outside the scope return an opaque unavailable observation (`RECORD_UNAVAILABLE`).
@@ -329,7 +329,7 @@ mnemocore-v3 --db ./memory.db observe-inputs <memory_id_1> <memory_id_2> --max-d
 Traverse provenance links to inspect all memories transitively derived from a root memory ID (blast-radius analysis).
 
 ```bash
-mnemocore-v3 --db ./memory.db trace-downstream <memory_id> --json
+mnemocore --db ./memory.db trace-downstream <memory_id> --json
 ```
 
 ---
@@ -341,9 +341,9 @@ Sets up one exact scope: three pinned core blocks (`project-profile`,
 Dry-run by default; writes only with `--apply`.
 
 ```bash
-mnemocore-v3 onboard --db ./memory.db --answers answers.json          # plan
-mnemocore-v3 onboard --db ./memory.db --answers answers.json --apply  # write
-cat answers.json | mnemocore-v3 onboard --db ./memory.db --answers -  # stdin
+mnemocore onboard --db ./memory.db --answers answers.json          # plan
+mnemocore onboard --db ./memory.db --answers answers.json --apply  # write
+cat answers.json | mnemocore onboard --db ./memory.db --answers -  # stdin
 ```
 
 JSON answers are strict (unknown keys refused) and scanned for credentials.
@@ -360,13 +360,13 @@ written.**
 
 ```bash
 # Plan with defaults (0.70 similarity, $0.05 budget, gpt-4.1-nano pricing)
-mnemocore-v3 dream --db ./memory.db --json
+mnemocore dream --db ./memory.db --json
 
 # Stricter clustering, smaller plan, custom budget and model profile
-mnemocore-v3 dream --db ./memory.db --similarity 0.8 --max-clusters 50 --max-usd 0.02 --model mistral-small-latest
+mnemocore dream --db ./memory.db --similarity 0.8 --max-clusters 50 --max-usd 0.02 --model mistral-small-latest
 
 # Also consider SUPERSEDED records as consolidation candidates
-mnemocore-v3 dream --db ./memory.db --include-superseded --json
+mnemocore dream --db ./memory.db --include-superseded --json
 ```
 
 | Option | Default | Description |
@@ -407,7 +407,7 @@ covered by semantic versioning. See
 Verify the per-scope SHA-256 hash-chained `audit_journal` for tamper detection and sequence continuity, and recompute every memory's salted content commitment (`verify_commitments`).
 
 ```bash
-mnemocore-v3 --db ./memory.db verify --json
+mnemocore --db ./memory.db verify --json
 ```
 
 `--json` prints `{"chain": <ChainVerificationResult>, "commitments": <CommitmentVerificationResult>}`. The text output adds a `Commitments valid=... checked=... mismatched=... missing=... unanchored=...` line. `commitments.mismatched_ids` lists memories whose content or metadata no longer match their commitment or journal anchor, `missing_ids` lists memories with no commitment row, and `unanchored_ids` lists memories with no per-memory journal entry (migrated from schema v2, or imported from a bundle); unanchored memories are reported but do not make the result invalid. `revalidation_checked_count` and `revalidation_mismatched_ids` (JSON only) cover `revalidate` entries; a mismatch makes the result invalid. The exit code is `0` only when both the chain and the commitments are valid, otherwise `1`.
@@ -417,7 +417,7 @@ mnemocore-v3 --db ./memory.db verify --json
 Emit the content-free, self-hashing `StoreManifest` (`mnemocore-manifest-1`) for the bound scope.
 
 ```bash
-mnemocore-v3 --db ./memory.db manifest --json
+mnemocore --db ./memory.db manifest --json
 ```
 
 ### `export`
@@ -435,15 +435,15 @@ and reports the count on stdout.
 
 ```bash
 export MNEMOCORE_BUNDLE_KEY="replace-with-strong-secret"
-mnemocore-v3 --db ./memory.db export \
+mnemocore --db ./memory.db export \
   --output backup.json \
   --signing-key-env MNEMOCORE_BUNDLE_KEY
 
 # Stream active memories for the exact bound scope as JSONL (zero bytes if empty)
-mnemocore-v3 --db ./memory.db --workspace dev export --format jsonl
+mnemocore --db ./memory.db --workspace dev export --format jsonl
 
 # Write JSONL atomically to an owner-only file
-mnemocore-v3 --db ./memory.db --workspace dev export --format jsonl --output memories.jsonl
+mnemocore --db ./memory.db --workspace dev export --format jsonl --output memories.jsonl
 ```
 
 | Option | Default | Description |
@@ -460,7 +460,7 @@ mnemocore-v3 --db ./memory.db --workspace dev export --format jsonl --output mem
 Verify and atomically import a `mnemocore.portable/1` bundle into the bound scope. By default, imports verify `body_sha256`, enforce exact scope matching, reject any secret-bearing string atomically, and ignore incoming utility ledgers (`trust_ledger=False`).
 
 ```bash
-mnemocore-v3 --db ./memory.db import backup.json \
+mnemocore --db ./memory.db import backup.json \
   --signing-key-env MNEMOCORE_BUNDLE_KEY \
   --trust-ledger \
   --allow-rescope \
@@ -481,18 +481,18 @@ mnemocore-v3 --db ./memory.db import backup.json \
 
 ### `mcp`
 
-Launch the pure-stdlib JSON-RPC 2.0 stdio MCP server (`mnemocore-mcp`) directly from `mnemocore-v3`. Read-only by default.
+Launch the pure-stdlib JSON-RPC 2.0 stdio MCP server (`mnemocore-mcp`) directly from `mnemocore`. Read-only by default.
 
 ```bash
-mnemocore-v3 --db ./memory.db --tenant local --user default --agent default \
+mnemocore --db ./memory.db --tenant local --user default --agent default \
   mcp --allow-write --allow-export --model claude-sonnet
 
 # Every stdio flag is forwarded, including the assisted review and admission flags
-mnemocore-v3 --db ./memory.db --workspace my-project mcp --admission content \
+mnemocore --db ./memory.db --workspace my-project mcp --admission content \
   --memory-review assisted --review-approved-file approved-ids.txt
 ```
 
-`mnemocore-v3 mcp` keeps the shared scope and `--db` options (`--db`, `--tenant`, `--user`, `--agent`, `--workspace`) and forwards **every other argument unchanged** to the stdio server's own parser, so the stdio server stays the single source of truth for its flags. `mnemocore-v3 mcp --help` prints the stdio server's full option list. Other commands still reject unknown flags. Covered by `tests/integrations/test_v3_cli.py::test_cli_mcp_subcommand_forwards_every_stdio_flag`.
+`mnemocore mcp` keeps the shared scope and `--db` options (`--db`, `--tenant`, `--user`, `--agent`, `--workspace`) and forwards **every other argument unchanged** to the stdio server's own parser, so the stdio server stays the single source of truth for its flags. `mnemocore mcp --help` prints the stdio server's full option list. Other commands still reject unknown flags. Covered by `tests/integrations/test_v3_cli.py::test_cli_mcp_subcommand_forwards_every_stdio_flag`.
 
 The options column of the generated command table above lists the forwarded flags. The most common ones:
 

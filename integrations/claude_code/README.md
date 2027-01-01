@@ -61,7 +61,7 @@ This guide configures an **opt-in, explicit, proposal-only** memory review subag
 ## When Host Delegation Is Unavailable
 
 - **No silent provider fallback:** MnemoCore never falls back to external LLM APIs or background network calls when subagent delegation is unavailable or disabled.
-- Report delegation as unavailable clearly to the user and fall back to manual inspection via `mnemocore-v3 --db <path> --workspace <project> stats` / `recall`, or an explicit local `memory_review_next` batch review in your active session.
+- Report delegation as unavailable clearly to the user and fall back to manual inspection via `mnemocore --db <path> --workspace <project> stats` / `recall`, or an explicit local `memory_review_next` batch review in your active session.
 
 ## Disable
 

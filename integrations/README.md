@@ -78,12 +78,12 @@ Add `--admission strict` for the pre-write admission gate. Use an absolute `--db
 `mnemocore-mcp` on `PATH`, run `uvx --from mnemocore mnemocore-mcp` or `python -m mnemocore.mcp.v3_stdio` with
 `PYTHONPATH=src`.
 
-## 2. v3 CLI (`mnemocore-v3`)
+## 2. v3 CLI (`mnemocore`)
 
 ```bash
-mnemocore-v3 --db ./memory.db --tenant local --user default --agent default remember "Use WAL mode for SQLite."
-mnemocore-v3 --db ./memory.db --tenant local --user default --agent default recall "SQLite journal mode"
-mnemocore-v3 --db ./memory.db --tenant local --user default --agent default stats --json
+mnemocore --db ./memory.db --tenant local --user default --agent default remember "Use WAL mode for SQLite."
+mnemocore --db ./memory.db --tenant local --user default --agent default recall "SQLite journal mode"
+mnemocore --db ./memory.db --tenant local --user default --agent default stats --json
 ```
 
 <!-- BEGIN GENERATED: cli-commands -->

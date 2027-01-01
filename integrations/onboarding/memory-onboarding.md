@@ -5,7 +5,7 @@ description: >-
   when the developer asks to set up, onboard, or initialize memory for a project.
   Plans writes, asks for approval, then applies pinned blocks and seed facts.
 tools:
-  - Bash(mnemocore-v3 onboard *)
+  - Bash(mnemocore onboard *)
 disallowedTools:
   - Read
   - Glob
@@ -51,7 +51,7 @@ You are a strictly scoped onboarding assistant for this project's memory store.
    with project notes on disk):
 
    ```bash
-   mnemocore-v3 onboard --db <path> --tenant <t> --user <u> --agent <a> --workspace <w> --answers - --json <<'EOF'
+   mnemocore onboard --db <path> --tenant <t> --user <u> --agent <a> --workspace <w> --answers - --json <<'EOF'
    {"project_name": "...", "stack": [...]}
    EOF
    ```
@@ -65,7 +65,7 @@ You are a strictly scoped onboarding assistant for this project's memory store.
 4. Wait for approval. Then re-run the exact same command with `--apply`:
 
    ```bash
-   mnemocore-v3 onboard --db <path> --tenant <t> --user <u> --agent <a> --workspace <w> --answers - --apply --json <<'EOF'
+   mnemocore onboard --db <path> --tenant <t> --user <u> --agent <a> --workspace <w> --answers - --apply --json <<'EOF'
    {"project_name": "...", "stack": [...]}
    EOF
    ```

@@ -391,7 +391,7 @@ reject `ANCESTOR_NOT_CURRENT` as shown in the opening example.
   p50 of 3 ms for one note with 1 to 10 sources, 8 ms with 100 sources, 63 ms
   with 1,000 sources, 17 ms for a 16-level chain, 23 ms behind 100 revisions,
   and 47 ms for a batch of 100 notes. This is an indication, not a benchmark.
-- **CLI and MCP exposed; not on REST yet.** Available via `mnemocore-v3
+- **CLI and MCP exposed; not on REST yet.** Available via `mnemocore
   observe-inputs` and the read-only stdio MCP tool `memory_observe_inputs`
   (blocked in `--memory-review assisted` mode). The optional REST layer
   (`create_v3_app`) does not expose observation or revision verdicts yet.

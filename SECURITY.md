@@ -60,7 +60,7 @@ by mode, and `verify_chain()` reports which mode it ran in via the result's
 ## Content commitments (`verify_commitments()`)
 
 - `verify_commitments()` (store, `AgentMemory`, `SyncAgentMemory`, and
-  `mnemocore-v3 verify`) recomputes every memory's salted `content_hash` and
+  `mnemocore verify`) recomputes every memory's salted `content_hash` and
   `metadata_hash` from the stored salt and row, and compares the commitment with
   the earliest journal entry that minted it since the memory's last erasure
   (only `remembered`/`superseded` entries anchor; forget, quarantine and
@@ -82,7 +82,7 @@ by mode, and `verify_chain()` reports which mode it ran in via the result's
   `block_checked_count` / `block_unanchored_labels` for blocks written before
   this rule existed, e.g. by `import_bundle()`). Block bodies are rendered into
   every prompt, so they are treated as auditable content, not configuration.
-- `mnemocore-v3 verify` prints `{"chain": ..., "commitments": ...}` and exits
+- `mnemocore verify` prints `{"chain": ..., "commitments": ...}` and exits
   `0` only if both the chain and the commitments are valid.
 - **Same limit as the unkeyed chain.** Without `hmac_key`, the chain and the
   commitments protect against accidents and corruption, not against an attacker

@@ -15,7 +15,7 @@ flowchart TD
     Client["AI Agent / Application"]
     Py["Python API<br/>AgentMemory / SyncAgentMemory / HybridMemoryRuntime"]
     MCP["MCP stdio Server<br/>mnemocore-mcp"]
-    CLI["CLI<br/>mnemocore-v3"]
+    CLI["CLI<br/>mnemocore"]
     HTTP["Optional FastAPI Adapter<br/>mnemocore[server]"]
 
     Client --> Py

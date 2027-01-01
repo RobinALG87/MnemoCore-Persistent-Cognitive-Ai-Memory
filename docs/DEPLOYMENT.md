@@ -140,18 +140,18 @@ uvicorn my_app.server:app --host 127.0.0.1 --port 8100 --workers 1
 
 ### Portable Bundle Backups (`mnemocore.portable/1`)
 
-For logical, verifiable, scope-isolated backups or cross-machine transfers, use `mnemocore-v3 export` and `import` with an HMAC-SHA256 signing key:
+For logical, verifiable, scope-isolated backups or cross-machine transfers, use `mnemocore export` and `import` with an HMAC-SHA256 signing key:
 
 ```bash
 export MNEMOCORE_BUNDLE_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
 
 # Export (secret-scanned by default, written atomically with 0600 permissions on POSIX)
-mnemocore-v3 --db ./memory.db export \
+mnemocore --db ./memory.db export \
   --output ./backups/scope-bundle.json \
   --signing-key-env MNEMOCORE_BUNDLE_KEY
 
 # Verify & import on destination (pass --trust-ledger only for your own trusted backups)
-mnemocore-v3 --db ./restored.db import ./backups/scope-bundle.json \
+mnemocore --db ./restored.db import ./backups/scope-bundle.json \
   --signing-key-env MNEMOCORE_BUNDLE_KEY \
   --trust-ledger
 ```
@@ -172,4 +172,4 @@ If taking file-level SQLite backups instead of portable bundles, always use SQLi
 
 - `memory.erase(memory_ids, cascade=...)` executes under a cooperative cross-process sidecar lock, verifies exact scope ownership, deletes target memories, salts, and utility rows, appends a content-free `erased` entry to `audit_journal`, compacts via `VACUUM`, verifies integrity/foreign keys, and returns a content-free `ErasureReceipt`.
 - All processes accessing the database must coordinate through `SQLiteMemoryStore` / `AgentMemory` during physical erasure.
-- Periodically run `mnemocore-v3 --db ./memory.db verify` and `manifest --json` to verify per-scope SHA-256 journal continuity.
+- Periodically run `mnemocore --db ./memory.db verify` and `manifest --json` to verify per-scope SHA-256 journal continuity.

@@ -23,7 +23,7 @@ Prior `v8.3.0` (2026-12-29) added `session-brief`, `doctor`, `list` and `history
 
 Prior `v8.2.0` (2026-12-26) added Swedish temporal query support (`idag`/`i dag`, `igår`/`i går`, `förra veckan`, `sedan`/`sen`/`efter`/`före`/`innan`/`till`/`fram till`/`till och med`), primary-period inheritance across multi-query reformulations (`inherit_primary_period=True` default in MCP, opt-in in Python), future-dated correction visibility fixes (`replaced_after`, `holds_now`, `find_later`), lock-free CAS cache refresh with atomic churn fallback, value/operator/negation-aware context packing and dream verification, erased relation-reason scrubbing, interval-overlap admission dedup, Unicode `ß`/NFC recall fixes, and database-side `memory_stats` / revision-check speedups. LongMemEval-S retrieval parity is identical to `v8.1.0` on 500/500 questions.
 
-Prior `v8.1.0` (2026-12-25) consolidated repaired search defaults (`min_factor=0.9`, `enable_ppr=False`, compact MCP omitting `structuredContent`, `drop_empty_time_window=True`), `#93` MemROI `v8.0.0` results & onboarding docs, `#94` recall-hook/framing hardening, server-enforced `max_total_chars` ceiling (`12,000`), erasure tombstones blocking bundle-import resurrection, CLI `mnemocore-v3 erase`, non-`episode` supersession + `forget()` on `superseded` records, and optional `source_ids` on MCP `memory_remember`.
+Prior `v8.1.0` (2026-12-25) consolidated repaired search defaults (`min_factor=0.9`, `enable_ppr=False`, compact MCP omitting `structuredContent`, `drop_empty_time_window=True`), `#93` MemROI `v8.0.0` results & onboarding docs, `#94` recall-hook/framing hardening, server-enforced `max_total_chars` ceiling (`12,000`), erasure tombstones blocking bundle-import resurrection, CLI `mnemocore erase`, non-`episode` supersession + `forget()` on `superseded` records, and optional `source_ids` on MCP `memory_remember`.
 
 **Breaking MCP default changes in `v8.0.0`:** use `--tools all --response-format full --max-total-chars 0 --later-related 0` to restore whole texts, all fields, and the full tool list (`max_chars: 0` returns whole texts from `memory_get`).
 
@@ -71,7 +71,7 @@ for the historical v6.2.0/v7.0 snapshot.
 | Order-Invariant Submodular `pack_context` + IDF Weights (v3.2) | ✅ Stable |
 | Conformal Risk Control `calibrate_conformal_threshold` (v3.3) | 🧪 Experimental (`mnemocore.experimental`) |
 | Bitemporal Personalized PageRank `bitemporal_ppr` (v3.4) | ✅ Stable |
-| Zero-Daemon Stdio MCP (`mnemocore-mcp`) & CLI (`mnemocore-v3`) | ✅ Stable |
+| Zero-Daemon Stdio MCP (`mnemocore-mcp`) & CLI (`mnemocore`) | ✅ Stable |
 | Hardened `AdmissionFilter` (NFKC + Entropy + Secret Patterns + coding-agent false-positive fixes) | ✅ Stable |
 | Prompt-Cache-Stable Context Compiler + Pinned Blocks (v6.0.0) | ✅ Stable |
 | OWASP ASI06 Provenance & Quarantine Forensics (v6.0.0) | ✅ Stable |
@@ -141,8 +141,8 @@ for the historical v6.2.0/v7.0 snapshot.
 - Intent-aware retrieval planning (`plan_retrieval`), warm FTS5/PPR runtime caching, and SQLite connection pooling with WAL tuning
 - 1-bit binary semantic quantization screening with persisted float32 + bitmask embeddings and incremental SQLite graph sidecar (`<db>.hybrid.db`) with GDPR erasure scrubbing
 - Zero-LLM write-time contradiction detection (`detect_contradictions` / `find_contradictions` with optional `auto_supersede`)
-- Guided onboarding (`mnemocore.onboarding`, `mnemocore-v3 onboard`): dry-run-first, secret-scanned setup creating pinned core blocks and seed facts
-- Bounded Memory Dreamer (`hybrid/dream.py`, `hybrid/dream_providers.py`, `mnemocore-v3 dream`): opt-in (off unless `MNEMOCORE_DREAM` is set to `1`) deterministic planner, hard call/token/USD budget ceilings, zero-dependency HTTP proposers, and `gate=` hook for `run_sleep_cycle()`
+- Guided onboarding (`mnemocore.onboarding`, `mnemocore onboard`): dry-run-first, secret-scanned setup creating pinned core blocks and seed facts
+- Bounded Memory Dreamer (`hybrid/dream.py`, `hybrid/dream_providers.py`, `mnemocore dream`): opt-in (off unless `MNEMOCORE_DREAM` is set to `1`) deterministic planner, hard call/token/USD budget ceilings, zero-dependency HTTP proposers, and `gate=` hook for `run_sleep_cycle()`
 - Consistent-snapshot `verify_commitments()`, downstream `derived_from` erasure cascade, supersession trust reset, unsigned bundle protections, and MCP outcome model enforcement
 
 ---

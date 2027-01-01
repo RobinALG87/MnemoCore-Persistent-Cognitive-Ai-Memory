@@ -43,7 +43,7 @@ with SyncHybridMemoryRuntime.open("memory.db", scope=scope, language="nordic") a
     rt.recall(scope, "nycklar")  # also finds "Nyckeln till serverrummet ..."
 ```
 
-- The same option exists as `--language` on `mnemocore-v3 recall`, `mnemocore-v3 compile-context` and `mnemocore-mcp`, and as `create_v3_app(..., language=...)`.
+- The same option exists as `--language` on `mnemocore recall`, `mnemocore compile-context` and `mnemocore-mcp`, and as `create_v3_app(..., language=...)`.
 - The profile strips noun, adjective and verb endings by rule, keeps `å`, `ä`, `ö`, `æ` and `ø` apart from `a` and `o`, and ignores Nordic function words except negations.
 - It only changes how a query is matched. Nothing in the database changes, so you can switch at any time.
 - Abstention, when on, judges a match by the same word forms.

@@ -6,7 +6,7 @@ This page lists what MnemoCore does, split by stability. The README is the short
 
 | Tier | Where it lives | Promise |
 | --- | --- | --- |
-| **Stable** | Names exported from `mnemocore` (`len(mnemocore.__all__) == 119`, pinned by `tests/agent_memory/test_top_level_exports.py`), the `mnemocore-v3` CLI, the `mnemocore-mcp` stdio server, the `create_v3_app` REST layer, `mnemocore.integrations` and `mnemocore.onboarding` | Semantic versioning. A shipped surface calls the feature at runtime, or it is core storage and retrieval. |
+| **Stable** | Names exported from `mnemocore` (`len(mnemocore.__all__) == 119`, pinned by `tests/agent_memory/test_top_level_exports.py`), the `mnemocore` CLI, the `mnemocore-mcp` stdio server, the `create_v3_app` REST layer, `mnemocore.integrations` and `mnemocore.onboarding` | Semantic versioning. A shipped surface calls the feature at runtime, or it is core storage and retrieval. |
 | **Experimental** | `mnemocore.experimental` (30 names) | No semver promise. Implemented and tested, but no shipped surface calls these at runtime. They may change or be removed in any minor release. Their continued existence is decided by benchmark evidence. |
 
 The experimental contract is written in the module docstring of [`src/mnemocore/experimental.py`](../src/mnemocore/experimental.py). The real implementations stay in `mnemocore.hybrid` and `mnemocore.agent_memory`; `mnemocore.experimental` is the one supported place to import them from.
@@ -21,7 +21,7 @@ MnemoCore `8.x` is classified as `Development Status :: 5 - Production/Stable` o
 
 ### Storage and scope
 
-- **Zero-dependency core.** `AgentMemory`, `SyncAgentMemory`, the hybrid retrieval stack, `mnemocore-mcp` and `mnemocore-v3` run on the Python 3.10+ standard library alone (`dependencies = []` in `pyproject.toml`). The package ships `py.typed` (PEP 561).
+- **Zero-dependency core.** `AgentMemory`, `SyncAgentMemory`, the hybrid retrieval stack, `mnemocore-mcp` and `mnemocore` run on the Python 3.10+ standard library alone (`dependencies = []` in `pyproject.toml`). The package ships `py.typed` (PEP 561).
 - **Exact-scope isolation.** Every record, block, journal entry and utility observation is bound to `MemoryScope(tenant_id, user_id, agent_id, project_id, session_id)`. Scoping fails closed; requesting a scope other than the bound one raises `ExactScopeError` in the hybrid runtime.
 - **Bitemporal truth.** Records carry valid time (`valid_from`, `valid_to`) and knowledge time. `supersede()` keeps full history; `history()`, `explain()`, `recall(valid_at=..., known_at=...)` and `rebuild()` query and rebuild it.
 - **Pinned core memory blocks.** Always-in-context named blocks (`upsert_block`, `append_block`, `replace_block`) with `char_limit`, `read_only` directives, optional `owner_agent_id` single-writer locks and optimistic `expected_version` compare-and-swap.
@@ -64,11 +64,11 @@ MnemoCore `8.x` is classified as `Development Status :: 5 - Production/Stable` o
 ### Surfaces
 
 - **`mnemocore-mcp` stdio server.** JSON-RPC 2.0 over stdio, read-only by default, every payload tagged `untrusted-stored-content`. `--allow-write` enables mutations, `--allow-export` enables bundle export, `--model` pins per-model hiding and `--memory-review assisted` exposes an isolated proposals-only review endpoint.
-- **`mnemocore-v3` CLI.** Remember, recall, history, stats, blocks, compile-context, quarantine, restore, revalidate, observe-inputs, trace-downstream, relation, verify, manifest, export, import, onboard, dream (plan only) and `mcp`. See [CLI.md](CLI.md).
+- **`mnemocore` CLI.** Remember, recall, history, stats, blocks, compile-context, quarantine, restore, revalidate, observe-inputs, trace-downstream, relation, verify, manifest, export, import, onboard, dream (plan only) and `mcp`. See [CLI.md](CLI.md).
 - **Optional REST API.** `mnemocore.api.create_v3_app(...)` (extra `mnemocore[server]`) with a caller-supplied `ScopeAuthorizer`.
 - **Integrations.** Framework-neutral adapters in `src/mnemocore/integrations/` (the top-level `integrations/` directory holds client templates only). See [AGENT_MEMORY_INTEGRATIONS.md](AGENT_MEMORY_INTEGRATIONS.md).
-- **Guided onboarding.** `plan_onboarding` / `apply_onboarding` and `mnemocore-v3 onboard`: dry-run first, secret-scanned, idempotent. See [ONBOARDING.md](ONBOARDING.md).
-- **Dream planning.** `plan_dream`, `DreamSettings`, `DreamBudget`, `resolve_model` and `ModelProfile` build an offline, read-only consolidation plan with a token and cost estimate (`mnemocore-v3 dream`). No model is called. See [DREAM.md](DREAM.md).
+- **Guided onboarding.** `plan_onboarding` / `apply_onboarding` and `mnemocore onboard`: dry-run first, secret-scanned, idempotent. See [ONBOARDING.md](ONBOARDING.md).
+- **Dream planning.** `plan_dream`, `DreamSettings`, `DreamBudget`, `resolve_model` and `ModelProfile` build an offline, read-only consolidation plan with a token and cost estimate (`mnemocore dream`). No model is called. See [DREAM.md](DREAM.md).
 
 ---
 
