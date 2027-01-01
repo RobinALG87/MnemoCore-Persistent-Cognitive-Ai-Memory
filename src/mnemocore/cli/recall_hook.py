@@ -113,6 +113,8 @@ _MIN_CODE_SIGNS = 3
 # One that nearly every memory has is no subject.
 _TOPIC_MIN_TOGETHER = 0.5
 _TOPIC_MIN_ANCHOR = 1.5
+# An unknown word of this length can be the name of what is asked about.
+_MIN_NAME_CHARS = 5
 # Minimum stem length for stripped English plural variants in the hook gate.
 _MIN_PLURAL_VARIANT_CHARS = 4
 # Extra multi-query later_related pointers (beyond DEFAULT_LATER_RELATED) stay
@@ -1119,12 +1121,15 @@ class _Search:
             self._answers(ask, hit.memory.content, words, extra)
             for hit, words, extra in zip(hits, evidence, keywords)
         ]
-        # A question with more unknown words asks about something that is not stored;
-        # in code they are only the words around the name.
-        known = sum(self.counts.get(word, 0) > 0 for word in asked)
+        # A question with as many unknown words asks about something that is not stored,
+        # unless they are short ones such as "fel" and "bero". In code they are only
+        # the words around the name.
+        unknown = [word for word in asked if not self.counts.get(word)]
+        names = sum(len(word) >= _MIN_NAME_CHARS for word in unknown)
+        known = len(asked) - len(unknown)
         if not any(passing) and (
             len(_CODE_SIGN.findall(ask)) >= _MIN_CODE_SIGNS
-            or (ask.endswith("?") and 2 * known >= len(asked))
+            or (ask.endswith("?") and known + (names < 2) > len(unknown))
         ):
             fts = self._runtime.fts_index
             passing = [

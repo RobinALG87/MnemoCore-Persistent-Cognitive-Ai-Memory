@@ -1023,11 +1023,12 @@ def test_a_question_about_two_common_words_is_answered(tmp_path: Path) -> None:
 
     asked = "Något är fel med fakturajobbet, kan det bero på köstorlek?"
     _, output, _ = _run(db, _event(asked))
-    vague = "Är det fel, trasigt eller ur funktion med fakturajobbets köstorlek?"
+    # Two long words that no memory has can name something else, which is not stored.
+    other = "Vilken starttid har bevattningen vid Skogsbrynet i Uddevalla?"
 
     assert "fakturajobbet har köstorlek" in output
     assert "löpbandet" not in output
-    assert _run(db, _event(vague)) == (0, "", "")
+    assert _run(db, _event(other)) == (0, "", "")
 
 
 @pytest.mark.parametrize("name", ["splitVendorChunks", "split_vendor_chunks"])
