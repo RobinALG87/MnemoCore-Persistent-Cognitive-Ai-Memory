@@ -7,8 +7,10 @@ often in few words, as in real ones.
 
 Reported for each kind of prompt: ``newest``, the share of asked settings for which a
 memory with the value that holds now is in the output. The kinds are a bare question,
-a question below code or below a pasted log, one among working rules, four asked in a
-list with rules, a request without a question mark, and all of these in Swedish.
+a question below code, below a pasted log or below the output of a build, code that
+names the setting with a question that only points at it, a question among working
+rules, four asked in a list with rules, a request without a question mark, and all of
+these in Swedish.
 ``false`` is the share of prompts about something else that get any output, and
 ``chars`` the mean length of an output that is not empty.
 
@@ -47,7 +49,17 @@ from mnemocore.cli.hook_transcript import entries_of
 from mnemocore.cli.recall_hook import recall_for_prompt
 
 LOGS = 12
-KINDS = ("question", "code", "log", "rules", "list", "request", "swedish")
+KINDS = (
+    "question",
+    "code",
+    "log",
+    "output",
+    "pointed",
+    "rules",
+    "list",
+    "request",
+    "swedish",
+)
 #: Ways to note a change. "bare" names no subject, so nothing could find it.
 STYLES = ("arrow", "short", "named", "request", "patch")
 ASKED = 4
@@ -157,6 +169,26 @@ PASTED = "\n".join(
     ].format(n * 37 % 999, n * 91 % 999)
     for n in range(60)
 )
+#: What a terminal shows without times looks like sentences.
+OUTPUT = """$ make release
+ruff check src tests
+All checks passed!
+pytest tests --quiet
+412 passed, 3 skipped, 2 warnings in 38.21s
+Collecting build requirements from the lock file
+Building wheel for shop-backend (pyproject.toml): finished with status done
+Successfully built shop-backend and uploaded the coverage report
+warning: no changes were found for the changelog of this version
+make: *** [Makefile:31: release] Error 2"""
+#: Only the code says what the question is about.
+POINTED = """```python
+def prepare(config, values):
+    values = [value for value in values if value is not None]
+    config["{subject}"]["{key}"] = values[-1]
+    return config.save()
+```
+
+{question}"""
 RULES = (
     "Keep the public functions as they are and only change what is behind them.",
     "Write the tests first and show me that they fail.",
@@ -190,6 +222,7 @@ ELSEWHERE = (
     f"{CODE}\n\nWhat does this function return for an empty file?",
     f"{CODE}\n\nMake it faster. Keep the signature. Add a docstring.",
     f"{TRACE}\nWhat is wrong here?",
+    f"{OUTPUT}\nWhat is wrong here?",
     f"Here is the output:\n{PASTED}\nIs anything wrong in there?",
     PASTED,
     " ".join(RULES),
@@ -246,6 +279,13 @@ def build_log(world: World, number: int) -> tuple[list[Note], list[Prompt]]:
             (SWEDISH_REQUEST if world is SWEDISH else REQUEST).format(
                 setting=setting.name, subject=subject.name
             ),
+            POINTED.format(
+                subject=subject.name,
+                key=setting.key,
+                question="Stämmer det här fortfarande?"
+                if world is SWEDISH
+                else "Is this still right?",
+            ),
         )
         for subject, setting in rng.sample(changed, ASKED)
     ]
@@ -253,22 +293,24 @@ def build_log(world: World, number: int) -> tuple[list[Note], list[Prompt]]:
 
 
 def _prompts(
-    asked: Sequence[tuple[tuple[str, str], str, str]], rng: random.Random
+    asked: Sequence[tuple[tuple[str, str], str, str, str]], rng: random.Random
 ) -> Iterator[Prompt]:
-    for thing, question, request in asked:
+    for thing, question, request, pointed in asked:
         first, second, third = rng.sample(RULES, 3)
         for kind, text in (
             ("question", question),
             ("code", f"{CODE}\n\n{question}"),
             ("log", f"{PASTED}\n{question}"),
+            ("output", f"{OUTPUT}\n{question}"),
+            ("pointed", pointed),
             ("rules", f"{first} {question} {second} {third}"),
             ("request", request),
         ):
             yield Prompt(kind, text, (thing,))
-    items = [*rng.sample(RULES, 6), *(question for _, question, _ in asked)]
+    items = [*rng.sample(RULES, 6), *(question for _, question, *_ in asked)]
     rng.shuffle(items)
     text = "\n".join(f"- {item}" for item in items)
-    yield Prompt("list", text, tuple(thing for thing, _, _ in asked))
+    yield Prompt("list", text, tuple(thing for thing, *_ in asked))
 
 
 async def _replay(notes: Sequence[Note], prompts: Sequence[Prompt]) -> list[Any]:

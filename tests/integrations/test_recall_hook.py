@@ -871,6 +871,64 @@ def test_a_date_in_passing_does_not_promote_what_was_true_then(tmp_path: Path) -
     assert FACT in outputs[0][1]
 
 
+def test_a_date_in_an_instruction_does_not_limit_the_search_to_it(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "memory.db"
+    notes = (
+        FACT,
+        "The nightly build broke and the kiln was cold.",
+        "The firing of the kiln stopped, temperature unknown.",
+    )
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        for day, note in enumerate(notes):
+            memory.remember(
+                note,
+                kind=MemoryKind.OBSERVATION,
+                observed_at=(START + timedelta(days=day)).isoformat(),
+            )
+
+    _, output, _ = _run(
+        db,
+        _event(
+            "We saw it on 2026-05-06: set the firing temperature of the kiln. "
+            "Then push everything."
+        ),
+    )
+
+    assert FACT in output
+
+
+def test_a_question_that_names_too_little_goes_with_the_sentence_before(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "memory.db"
+    _store(db, FACT, *(f"Note {n} about the page." for n in range(20)))
+
+    _, output, _ = _run(db, _event("The kiln is broken. Which temperature?"))
+
+    assert FACT in output
+
+
+def test_common_words_are_enough_in_a_small_database(tmp_path: Path) -> None:
+    db = tmp_path / "memory.db"
+    _store(db, *(f"Kiln {n}: the temperature is {n}0 C." for n in range(10)))
+
+    _, output, _ = _run(db, _event("What is the kiln temperature?"))
+
+    assert len(_entries(output)) >= 3
+
+
+def test_recall_keywords_count_as_words_of_the_memory(tmp_path: Path) -> None:
+    db = tmp_path / "memory.db"
+    note = "Ugnen körs på 1010 grader."
+    _store(db, *(f"Note {n} about the page." for n in range(20)))
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        memory.remember(note, metadata={"recall_keywords": ["kiln firing temperature"]})
+
+    assert note in _run(db, _event())[1]
+
+
 RETRIES_ASKED = "What is the retry limit of the payment service?"
 SERVICES = (
     "mail print search login backup report cache image video chat export import "
@@ -923,6 +981,143 @@ def test_a_sentence_broken_to_a_width_is_read_whole(width: int, bullet: str) -> 
 
     assert asks == recall_hook._asks("\n".join(items), language="default")
     assert recall_hook._prose("\n".join(items)) == "\n".join(items)
+
+
+def test_pasted_code_names_what_the_question_points_at(tmp_path: Path) -> None:
+    db = tmp_path / "memory.db"
+    answer = "The retry limit of the payment service is 5."
+    others = (f"The retry limit of the {name} service is 8." for name in SERVICES)
+    _store(db, answer, *others, *(f"The pump {n} was greased." for n in range(20)))
+    code = (
+        "```python\ndef prepare(config, values):\n"
+        '    config["payment"]["retry limit"] = values[-1]\n'
+        "    return config.save()\n```"
+    )
+
+    _, output, _ = _run(db, _event(f"{code}\n\nIs this still right?"))
+
+    assert _entries(output)[0]["content"] == answer
+
+
+def test_pasted_code_finds_a_subject_that_many_memories_are_about(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "memory.db"
+    others = ("bevattningen har starttid", "löpbandet har lutning")
+    notes = [f"Dag {n}: bakugnen har jästemperatur {n} grader." for n in range(24, 40)]
+    _store(db, *notes, *(f"Dag {n}: {text} {n}." for n in range(16) for text in others))
+    code = '```\nconfig["bakugnen"]["jästemperatur"] = values.pop()\n```'
+
+    _, output, _ = _run(db, _event(f"{code}\nStämmer det här fortfarande?"))
+
+    assert "bakugnen har jästemperatur" in output
+    assert "löpbandet" not in output
+
+
+@pytest.mark.parametrize("name", ["splitVendorChunks", "split_vendor_chunks"])
+def test_a_rare_name_from_code_is_enough_by_itself(tmp_path: Path, name: str) -> None:
+    db = tmp_path / "memory.db"
+    answer = f"Removed the deprecated {name}."
+    exports = (f"Export the default plugins of part {n}." for n in range(60))
+    _store(db, answer, *exports)
+    code = f"```js\nexport default {{ plugins: [{name}()], port: 1 }}\n```"
+
+    _, output, _ = _run(db, _event(f"{code}\nWhy does it print a warning?"))
+
+    assert answer in output
+
+
+def test_a_name_from_code_that_many_memories_have_is_not_enough(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "memory.db"
+    _store(db, *(f"Part {n} of the page calls useState." for n in range(60)))
+    code = "```js\nconst [open, setOpen] = useState(initial, fallback)\n```"
+
+    assert _run(db, _event(f"{code}\nMake it shorter, please.")) == (0, "", "")
+
+
+def test_a_log_in_a_code_block_is_not_searched() -> None:
+    log = "\n".join(f"2026-05-04T08:00:0{n}Z the kiln is at {n} C" for n in range(5))
+
+    prose = recall_hook._prose(f"```\n{log}\nERROR: kiln too hot\n```\n{QUESTION}")
+
+    assert prose.split("\n") == [QUESTION, "ERROR: kiln too hot"]
+
+
+def test_what_one_line_found_stays_when_other_lines_name_more(tmp_path: Path) -> None:
+    """Output without times reads as sentences, each of which can find something."""
+    db = tmp_path / "memory.db"
+    answer = "Payment service: at most 5 tries."
+    steps = ("packaging", "linting")
+    _store(
+        db,
+        answer,
+        *(
+            f"The {step} step of the release build finished on runner {n} with a "
+            "warning."
+            for step in steps
+            for n in range(4)
+        ),
+        "Deprecated modules were removed in spring.",
+        "The tablet was leaking memory.",
+        "Inflight meals are not refunded.",
+        "Supported browsers are listed below.",
+        *(f"Note {n} about the page." for n in range(60)),
+    )
+    pasted = "\n".join(
+        f"The {step} step of the release build finished with a warning about "
+        "deprecated inflight modules leaking memory in supported browsers"
+        for step in steps
+    )
+
+    asked = "Which limit does the payment service have?"
+    _, output, _ = _run(db, _event(f"{pasted}\n{asked}"))
+
+    assert answer in output
+
+
+def test_the_best_supported_sentence_comes_first(tmp_path: Path) -> None:
+    db = tmp_path / "memory.db"
+    answer = "The firing temperature for stoneware with the blue glaze is 1240 C."
+    headers = (f"The header of the page is {n} px." for n in range(20, 32))
+    _store(db, *headers, *(f"The pump {n} was greased." for n in range(40)), answer)
+    asked = "What is the firing temperature for stoneware with the blue glaze?"
+
+    _, output, _ = _run(db, _event(f"How high is the header of the page? {asked}"))
+
+    first, *others = _entries(output)
+    assert first["content"] == answer
+    assert others
+
+
+def test_short_memories_need_no_more_room_than_they_have_text() -> None:
+    memories = [
+        {"id": f"{n:032x}", "content": f"Kiln {n}: 10{n} C."} for n in range(30)
+    ]
+
+    output = render({"results": memories}, [QUESTION], max_chars=1_500)
+
+    assert len(_entries(output)) >= 20
+
+
+def test_a_weak_memory_is_shown_only_with_a_passage_among_the_best() -> None:
+    answer = (
+        f"{'Glaze and clay are kept dry. ' * 20}{FACT} {'Shelves are clean. ' * 20}"
+    )
+    weak = [
+        {"id": f"{n:032x}", "content": f"The kiln {n} was swept. {'Dust. ' * 200}"}
+        for n in range(1, 12)
+    ]
+
+    output = render(
+        {"results": [{"id": "0" * 32, "content": answer}, *weak]},
+        [QUESTION],
+        max_chars=2_500,
+    )
+
+    assert FACT in output
+    assert len(_entries(output)) <= 8
 
 
 def test_code_without_fences_is_left_out() -> None:

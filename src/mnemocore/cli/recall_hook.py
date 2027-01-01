@@ -66,6 +66,7 @@ from mnemocore.hybrid.snippets import (
 from mnemocore.mcp.v3_stdio import (
     _SHORT_ID_MIN_LEN,
     _TIMESTAMP_RENDER_KEYS,
+    DEFAULT_GUARANTEE_TOP,
     V3StdioMCPServer,
     _adaptive_time_map,
     _format_header_value,
@@ -83,7 +84,6 @@ MAX_OUTPUT_CHARS = 10_000
 _MIN_SHARED_WORDS = 2
 # Empirical-Bayes surprisal gate (prior corpus size N0 stabilizes small stores).
 _EB_PRIOR_DOCS = 50.0
-_EB_MIN_ANCHOR_INFO = 2.1
 _EB_MIN_EXCESS = 4.5
 _EB_MIN_COVERAGE = 0.50
 _EB_STRONG_EXCESS = 6.5
@@ -96,19 +96,23 @@ _TOLD_PASSAGE_CHARS = 200
 _WIDE_WORDS = 3
 _WIDE_MIN_SHARE = 0.7
 _WIDE_PASSAGE_CHARS = 300
-_FOCUSED_STORE_MAX_DOCS = 30
+# A memory that has all of so many asked words answers, however common they are.
+_ALL_OF_WORDS = 3
 # A word in at most this many memories singles one out.
 _RARE_WORD_MAX_DOCS = 3
-# Topic-binding rescue thresholds for recurring high-DF subjects.
-_TOPIC_MIN_CLAUSE_FRAC = 0.50
-_TOPIC_MIN_SCORE = 0.50
-_TOPIC_EXACT_MIN_ANCHOR = 1.5
-_TOPIC_EXACT_MIN_SCORE = 0.70
-_TOPIC_MIN_COND = 0.50
-_TOPIC_MIN_LIFT = 1.25
-_TOPIC_STRICT_COND = 0.85
-_TOPIC_LONG_UNKNOWN_CHARS = 5
-_TOPIC_MAX_LONG_UNKNOWN = 1
+# A name from code like ``maxRetries`` or ``max_retries``, and in how many memories it
+# may stand to be the subject by itself.
+_CODE_NAME = re.compile(
+    r"\b(?:[a-z][a-z0-9]*(?:[A-Z][a-z0-9]+)+|[A-Za-z]+(?:_[A-Za-z0-9]+)+)\b"
+)
+_CODE_NAME_MAX_DOCS = 5
+# A line with so many of these signs is code and not a sentence.
+_CODE_SIGN = re.compile(r"[=\[\]{}();]")
+_MIN_CODE_SIGNS = 3
+# In this share of its memories the rarest word of a subject stands beside the next.
+# One that nearly every memory has is no subject.
+_TOPIC_MIN_TOGETHER = 0.5
+_TOPIC_MIN_ANCHOR = 1.5
 # Minimum stem length for stripped English plural variants in the hook gate.
 _MIN_PLURAL_VARIANT_CHARS = 4
 # Extra multi-query later_related pointers (beyond DEFAULT_LATER_RELATED) stay
@@ -150,14 +154,6 @@ _ENV_SQLITE_TERMS = (
     "read-only",
     "permission",
     "unable to open",
-)
-_SUBCLAUSE_SPLIT = re.compile(
-    r"(?<=:)\s+|\s+[—–-]{1,2}\s+"
-    r"|,\s+(?=(?:what|which|who|where|when|how|why|can|could|do|does|did"
-    r"|is|are|was|were|remind|btw|by the way"
-    r"|vad|vilken|vilket|vilka|vem|var|när|hur|varför|kan"
-    r"|hva|hvilken|hvem|hvor|når|hvordan|hvorfor)\b)",
-    re.IGNORECASE,
 )
 # Clients mark pasted text and open files with tags that nobody asks about.
 _PROMPT_TAG = re.compile(r"</?[a-z][\w-]*(?:\s[^<>]*)?>", re.IGNORECASE)
@@ -606,10 +602,12 @@ def render(
 
     hits: list[Mapping[str, Any]] = []
     bare_hits = [{**hit, "content": ""} for hit in found]
+    least = 0
     for idx, hit in enumerate(found, start=1):
         # A text begins on a line of its own, behind two spaces.
         needed = _size(frame(bare_hits[:idx], ()))
-        if hits and needed + idx * (_MIN_HIT_CHARS + 3) > max_chars:
+        least += min(len(_content_text(hit)), _MIN_HIT_CHARS) + 3
+        if hits and needed + least > max_chars:
             break
         hits.append(hit)
 
@@ -619,7 +617,14 @@ def render(
         texts = [_content_text(hit) for hit in hits]
         shown = texts
         if sum(map(len, texts)) > room:
-            shown = share_passages(texts, queries, room, language=language)
+            # A weaker memory is shown only where a passage of it is among the best.
+            shown = share_passages(
+                texts,
+                queries,
+                room,
+                language=language,
+                guarantee_top=DEFAULT_GUARANTEE_TOP,
+            )
         shortened = [
             (
                 hit
@@ -627,8 +632,9 @@ def render(
                 else {**hit, "content": part, "content_length": len(text)}
             )
             for hit, text, part in zip(hits, texts, shown)
+            if part or not text
         ]
-        kept = {hit.get("id") for hit in hits}
+        kept = {hit.get("id") for hit in shortened}
         kept_later = [item for item in later if item.get("later_than") in kept]
         notice = (
             None
@@ -687,186 +693,71 @@ def _excess(words: set[str], counts: Mapping[str, int], n_docs: int) -> float:
     return _told(words, counts, n_docs) - math.log(1.0 + n_docs / _EB_PRIOR_DOCS)
 
 
-def _clauses_of(searches: Sequence[str]) -> list[str]:
-    """Return unique search strings and their punctuation/pivot sub-clauses."""
-    clauses: list[str] = []
-    seen: set[str] = set()
-    for text in searches:
-        parts = [
-            sub.strip()
-            for sentence in split_sentences(text)
-            for sub in _SUBCLAUSE_SPLIT.split(sentence)
-            if sub.strip()
-        ]
-        for candidate in (text, *parts):
-            if candidate not in seen:
-                seen.add(candidate)
-                clauses.append(candidate)
-    return clauses
+def _shares_enough(
+    shared: set[str], counts: Mapping[str, int], n_docs: int, *, rare: bool
+) -> bool:
+    """Whether the *shared* of the asked words in *counts* are too many for chance.
+
+    Words that no memory has describe the task, and count only if none of the shared
+    ones is *rare*: then the unknown word can be the one asked about.
+    """
+    if len(shared) < _MIN_SHARED_WORDS:
+        return False
+    if len(shared) == len(counts) >= _ALL_OF_WORDS:
+        return True
+    asked = [word for word in counts if counts[word] or word in shared or not rare]
+    excess = _excess(shared, counts, n_docs)
+    share = _told(shared, counts, n_docs) / _told(asked, counts, n_docs)
+    return (excess >= _EB_MIN_EXCESS and share >= _EB_MIN_COVERAGE) or (
+        excess >= _EB_STRONG_EXCESS and share >= _EB_STRONG_COVERAGE
+    )
 
 
 def _passes_precision_gate(
-    ev_words: set[str],
-    clause_word_sets: Sequence[set[str]],
-    df_map: Mapping[str, int],
+    there: set[str],
+    asked: set[str],
+    counts: Mapping[str, int],
     n_docs: int,
     *,
     nordic: bool = False,
 ) -> bool:
-    """Return whether *ev_words* overlap the prompt specifically enough to inject."""
-    if not ev_words:
-        return False
-    store_penalty = math.log(1.0 + n_docs / _EB_PRIOR_DOCS)
-    for q_words in clause_word_sets:
-        if len(q_words) < _MIN_SHARED_WORDS:
-            continue
-        matched = q_words & ev_words
-        if len(matched) < _MIN_SHARED_WORDS:
-            continue
-        # Focused small store or 100% exact coverage of a 3+ word clause.
-        if len(matched) == len(q_words) and (
-            len(matched) >= 3 or n_docs <= _FOCUSED_STORE_MAX_DOCS
-        ):
-            return True
-        q_info = {w: _eb_surprisal(df_map.get(w, 0), n_docs) for w in q_words}
-        m_info = [q_info[w] for w in matched]
-        if max(m_info) < _EB_MIN_ANCHOR_INFO:
-            continue
-        surprisal = sum(m_info)
-        excess = surprisal - store_penalty
-        asked = q_words
-        if min(df_map.get(w, 0) for w in matched) <= _RARE_WORD_MAX_DOCS:
-            # Words that no memory has describe the task. They count only where the
-            # rest fits many memories: there the unknown word is the one asked about.
-            asked = matched | {w for w in q_words if df_map.get(w, 0) > 0}
-        total_q = sum(q_info[w] for w in asked)
-        coverage = surprisal / total_q if total_q > 0.0 else 0.0
-        if (excess >= _EB_MIN_EXCESS and coverage >= _EB_MIN_COVERAGE) or (
-            excess >= _EB_STRONG_EXCESS and coverage >= _EB_STRONG_COVERAGE
-        ):
-            return True
-
-    if nordic:
-        return False
-    # Exact-anchor conservative English plural fallback: never alters exact matches,
-    # combines exact + plural variant DF conservatively, and drops unknown words only
-    # when an *exact* (non-plural) matched word is rare (<= _RARE_WORD_MAX_DOCS).
-    for q_words in clause_word_sets:
-        if len(q_words) < _MIN_SHARED_WORDS:
-            continue
-        matched_pl: set[str] = set()
-        exact_matched: set[str] = set()
-        eff_df: dict[str, int] = {}
-        used_plural = False
-        for word in q_words:
-            if word in ev_words:
-                matched_pl.add(word)
-                exact_matched.add(word)
-                eff_df[word] = df_map.get(word, 0)
-            else:
-                variants = [
-                    v
-                    for v in _safe_plural_variants(word, nordic=False)
-                    if v in ev_words
-                ]
-                if variants:
-                    matched_pl.add(word)
-                    used_plural = True
-                    eff_df[word] = min(
-                        n_docs,
-                        df_map.get(word, 0) + sum(df_map.get(v, 0) for v in variants),
-                    )
-                else:
-                    eff_df[word] = df_map.get(word, 0)
-        if not used_plural or len(matched_pl) < _MIN_SHARED_WORDS:
-            continue
-        if len(matched_pl) == len(q_words) and (
-            len(matched_pl) >= 3 or n_docs <= _FOCUSED_STORE_MAX_DOCS
-        ):
-            return True
-        q_info = {w: _eb_surprisal(eff_df[w], n_docs) for w in q_words}
-        m_info = [q_info[w] for w in matched_pl]
-        if max(m_info) < _EB_MIN_ANCHOR_INFO:
-            continue
-        surprisal = sum(m_info)
-        excess = surprisal - store_penalty
-        asked = q_words
-        if (
-            exact_matched
-            and min(eff_df[w] for w in exact_matched) <= _RARE_WORD_MAX_DOCS
-        ):
-            asked = matched_pl | {w for w in q_words if eff_df[w] > 0}
-        total_q = sum(q_info[w] for w in asked)
-        coverage = surprisal / total_q if total_q > 0.0 else 0.0
-        if (excess >= _EB_MIN_EXCESS and coverage >= _EB_MIN_COVERAGE) or (
-            excess >= _EB_STRONG_EXCESS and coverage >= _EB_STRONG_COVERAGE
-        ):
-            return True
-    return False
+    """Whether *there* overlaps *asked* specifically enough, also in the singular."""
+    shared = asked & there
+    rare = any(counts.get(word, 0) <= _RARE_WORD_MAX_DOCS for word in shared)
+    of_asked = {word: counts.get(word, 0) for word in asked}
+    if _shares_enough(shared, of_asked, n_docs, rare=rare):
+        return True
+    singular = {
+        word: [v for v in _safe_plural_variants(word, nordic=nordic) if v in there]
+        for word in asked - there
+    }
+    for word, variants in singular.items():
+        of_asked[word] += sum(counts.get(variant, 0) for variant in variants)
+    more = {word for word, variants in singular.items() if variants}
+    return bool(more) and _shares_enough(shared | more, of_asked, n_docs, rare=rare)
 
 
-def _passes_topic_binding_rescue(
-    ev_words: set[str],
-    clause_word_sets: Sequence[set[str]],
-    df_map: Mapping[str, int],
+def _is_about_a_common_subject(
+    there: set[str],
+    asked: set[str],
+    counts: Mapping[str, int],
     n_docs: int,
     *,
-    hit_score: float,
     co_count: Callable[[str, str], int],
 ) -> bool:
-    """Rescue high-DF recurring-topic hits via corpus pair binding (PMI).
+    """Whether *there* has all asked words that the store knows, and they belong together.
 
-    Triggers only when every in-store word of a clause matches the hit, at least
-    half of the clause's telling words matched, the strongest anchor meets
-    ``_EB_MIN_ANCHOR_INFO``, the retrieval score is strong, and either 100% of
-    clause words matched or the rarest matched pair ``(r, s)`` co-occurs strongly
-    above chance in the store.
+    In a log about one subject its words are in too many memories to count for much.
+    There the rarest of them must mostly stand beside the next one.
     """
-    if not ev_words or hit_score < _TOPIC_MIN_SCORE:
+    known = {word for word in asked if counts.get(word)}
+    if len(known) < _MIN_SHARED_WORDS or not known <= there:
         return False
-    for q_words in clause_word_sets:
-        if len(q_words) < _MIN_SHARED_WORDS:
-            continue
-        matched = q_words & ev_words
-        if len(matched) < _MIN_SHARED_WORDS:
-            continue
-        in_store = {w for w in q_words if df_map.get(w, 0) > 0}
-        if matched != in_store:
-            continue
-        if len(matched) / len(q_words) < _TOPIC_MIN_CLAUSE_FRAC:
-            continue
-        max_anchor = max(_eb_surprisal(df_map.get(w, 0), n_docs) for w in matched)
-        if len(matched) == len(q_words):
-            if (
-                max_anchor >= _TOPIC_EXACT_MIN_ANCHOR
-                and hit_score >= _TOPIC_EXACT_MIN_SCORE
-            ):
-                return True
-            continue
-        if max_anchor < _TOPIC_EXACT_MIN_ANCHOR:
-            continue
-        # Multiple long unknown words indicate a query about an entity absent from
-        # the store (e.g. "listen port for zephyr-telemetry?"), not framing verbs.
-        long_unknown = sum(
-            1 for w in q_words - matched if len(w) >= _TOPIC_LONG_UNKNOWN_CHARS
-        )
-        if long_unknown > _TOPIC_MAX_LONG_UNKNOWN:
-            continue
-        ordered = sorted(matched, key=lambda w: (df_map.get(w, 0), w))
-        r_word, s_word = ordered[0], ordered[1]
-        df_r = df_map.get(r_word, 0)
-        df_s = df_map.get(s_word, 0)
-        if df_r <= 0 or df_s <= df_r:
-            continue
-        co_df = co_count(r_word, s_word)
-        cond = co_df / df_r
-        base_rate = df_s / max(1, n_docs)
-        if cond >= _TOPIC_MIN_COND and (
-            cond > base_rate * _TOPIC_MIN_LIFT
-            or (cond >= _TOPIC_STRICT_COND and cond > base_rate)
-        ):
-            return True
-    return False
+    rare, common = sorted(known, key=lambda word: (counts[word], word))[:2]
+    return (
+        _eb_surprisal(counts[rare], n_docs) >= _TOPIC_MIN_ANCHOR
+        and co_count(rare, common) >= _TOPIC_MIN_TOGETHER * counts[rare]
+    )
 
 
 def _names_what_is_known(
@@ -934,10 +825,6 @@ _ITEM = re.compile(r"(?:^|\s)\d{1,2}[.)]\s+")
 _BULLET = re.compile(r"^\s*[-*•]\s+")
 _MAX_ASKS = 8
 _ASK_HITS = 3
-_ASK_ROW_CHARS = 300
-#: The share of what a sentence names that one memory must name too.
-_ASK_COVERED = 0.8
-_ASK_LATER_CHARS = 160
 _FENCE = re.compile(r"\s*(`{3,}|~{3,})([^`]*)$")
 #: The time at the start of a log line, and the calls of a traceback.
 _STAMPED = re.compile(
@@ -997,11 +884,12 @@ def _unwrapped(lines: Sequence[str]) -> str:
 
 
 def _prose(prompt: str) -> str:
-    """Return what the user wrote, without code blocks and pasted output.
+    """Return what the user wrote, then the code between fences, without pasted output.
 
-    A single line with many digits can be a sentence, so outside a code block a line
-    is left out only beside another one. The message at the end of a traceback reads
-    as a sentence and stays.
+    Code can name what the words only point at: "Is this still right?" A single line
+    with many digits can be a sentence, so outside a code block a line is left out
+    only beside another one. The message at the end of a traceback reads as a sentence
+    and stays.
     """
     lines: list[str] = []
     for line in _PROMPT_TAG.sub(" ", prompt).replace("\r\n", "\n").split("\n"):
@@ -1023,7 +911,12 @@ def _prose(prompt: str) -> str:
             paragraphs[-1].append(line)
             if line[-1] == "\n":
                 paragraphs.append([])
-    prose = "\n".join(_unwrapped(part) for part in paragraphs if part)
+    code = [
+        line
+        for at, line in enumerate(lines)
+        if at in fenced and not (_FENCE.match(line) or _STAMPED.match(line))
+    ]
+    prose = "\n".join([*(_unwrapped(part) for part in paragraphs if part), *code])
     if len(prose) > _MAX_PROSE_CHARS:
         half = _MAX_PROSE_CHARS // 2
         prose = f"{prose[:half]}\n{prose[-half:]}"
@@ -1091,7 +984,9 @@ class _Found:
 
     ask: str
     response: PlannedRetrievalResponse
-    kept: list[HybridRecallResult] = field(default_factory=list)
+    kept: list[HybridRecallResult]
+    #: How much the best of them says of what is asked.
+    strength: float
     hits: list[dict[str, Any]] = field(default_factory=list)
     later: list[dict[str, Any]] = field(default_factory=list)
 
@@ -1113,49 +1008,23 @@ class _Search:
         self._n_docs = 1
         self.counts: dict[str, int] = {}
 
-    async def answers(
-        self, asks: Sequence[str], prose: str
-    ) -> tuple[list[_Found], int]:
-        """Return what to show, and how many of the first answer what is asked.
-
-        Most sentences of a prompt say something about the task. One that asks for a
-        memory is a question, or is named by that memory almost in full. The limit is
-        per sentence; one too small to give each a memory counts for the whole prompt.
-        """
+    async def answers(self, asks: Sequence[str], prose: str) -> list[_Found]:
+        """Return what was found for each of *asks*, the best supported one first."""
         if self._model_id:
             self._hidden = await self._memory.hidden_for(self._model_id)
         # This brings the index up to date; before it, no word is counted.
         await self._runtime.active_records_snapshot()
         self._n_docs = max(1, self._runtime.fts_index._doc_count)
         self._count(asks)
-        most = min(_MAX_ASKS, self._limit)
-        few = self._limit < min(_MAX_ASKS, len(asks))
-        if len(asks) > most:
-            best = set(sorted(asks, key=self._worth, reverse=True)[:most])
-            asks = [ask for ask in asks if ask in best]
-        found = [one for ask in asks if (one := await self._find(ask, [ask]))]
-        if few:
-            for one in found:
-                del one.kept[1:]
-        first = [
-            one
-            for one in found
-            if one.ask.endswith("?") or len(asks) == 1 or self._covers(one)
-        ]
-        if len(found) > 1 and len(first) <= 1:
-            # One question told in several sentences: what it is about may stand in
-            # one of them and what is wanted in another.
-            parts = [one.ask for one in found]
-            if whole := await self._find(" ".join(parts), parts):
-                return [whole], 1
+        best = sorted(asks, key=self._worth, reverse=True)[:_MAX_ASKS]
+        found = [one for ask in asks if ask in best and (one := await self._find(ask))]
         if not found and len(asks) > 1:
             # No sentence is enough by itself; together they may be.
             text = _without_nordic_common(
                 _undated(prose[:_MAX_WHOLE_PROMPT]), language=self._language
             )
-            whole = await self._find(text, [text])
-            return ([whole] if whole else []), 1
-        return [*first, *(one for one in found if one not in first)], len(first)
+            found = [whole] if (whole := await self._find(text)) else []
+        return sorted(found, key=lambda one: one.strength, reverse=True)
 
     async def add_entries(self, found: _Found, *, alone: bool) -> None:
         """Look for newer values of what is kept, and write all of it out.
@@ -1215,22 +1084,30 @@ class _Search:
         known = [word for word in words if self.counts.get(word)]
         return _told(known, self.counts, self._n_docs) * len(known) / len(words)
 
-    async def _find(self, text: str, asks: Sequence[str]) -> _Found | None:
-        """Search for *text*, and keep what has to do with *asks*, if anything does."""
+    async def _find(self, ask: str) -> _Found | None:
+        """Search for *ask*, and keep what has to do with it, if anything does."""
+        self._count([ask])
         response = await self._runtime.recall_with_plan(
             self._scope,
-            text,
+            ask,
             limit=self._limit,
             hidden_memory_ids=self._hidden,
             drop_empty_time_window=True,
         )
-        kept = self._relevant(response.results, _clauses_of(asks))
-        return _Found(text, response, kept) if kept else None
+        kept = self._relevant(response.results, ask)
+        if not kept:
+            return None
+        asked = self._words(ask)
+        strength = max(
+            _told(asked & self._near(hit.memory.content), self.counts, self._n_docs)
+            for hit in kept
+        )
+        return _Found(ask, response, kept, strength)
 
     def _relevant(
-        self, hits: Sequence[HybridRecallResult], clauses: Sequence[str]
+        self, hits: Sequence[HybridRecallResult], ask: str
     ) -> list[HybridRecallResult]:
-        self._count(clauses)
+        asked = self._words(ask)
         keywords = [
             self._near("\n".join(recall_keywords_of(hit.memory.metadata)))
             for hit in hits
@@ -1239,29 +1116,26 @@ class _Search:
             self._near(hit.memory.content) | extra for hit, extra in zip(hits, keywords)
         ]
         passing = [
-            any(
-                self._answers(clause, hit.memory.content, words, extra)
-                for clause in clauses
-            )
+            self._answers(ask, hit.memory.content, words, extra)
             for hit, words, extra in zip(hits, evidence, keywords)
         ]
-        if not any(passing):
+        # A question with as many unknown words asks about something that is not stored;
+        # in code they are only the words around the name.
+        known = sum(self.counts.get(word, 0) > 0 for word in asked)
+        if not any(passing) and (
+            len(_CODE_SIGN.findall(ask)) >= _MIN_CODE_SIGNS
+            or (ask.endswith("?") and 2 * known > len(asked))
+        ):
             fts = self._runtime.fts_index
-            asked = [
-                self._words(clause)
-                for clause in clauses
-                if clause.endswith("?") or len(clauses) == 1
-            ]
             passing = [
-                _passes_topic_binding_rescue(
+                _is_about_a_common_subject(
                     words,
                     asked,
                     self.counts,
                     self._n_docs,
-                    hit_score=hit.score,
                     co_count=lambda a, b: len(fts.documents_with([a], [b])),
                 )
-                for hit, words in zip(hits, evidence)
+                for words in evidence
             ]
         if not any(passing):
             return []
@@ -1275,7 +1149,7 @@ class _Search:
             hits,
             evidence,
             passing,
-            {word for clause in clauses for word in self._words(clause)},
+            asked,
             self.counts,
             self._n_docs,
         )
@@ -1302,10 +1176,20 @@ class _Search:
         asked = self._words(clause)
         if len(asked) < _MIN_SHARED_WORDS or not asked & words:
             return False
+        for name in _CODE_NAME.findall(clause):
+            parts = self._words(name)
+            if (
+                name in content
+                and parts
+                and parts <= words
+                and min(self.counts.get(part, 0) for part in parts)
+                <= _CODE_NAME_MAX_DOCS
+            ):
+                return True
 
         def passes(there: set[str]) -> bool:
             return _passes_precision_gate(
-                there, [asked], self.counts, self._n_docs, nordic=self._nordic
+                there, asked, self.counts, self._n_docs, nordic=self._nordic
             )
 
         if passes(words):
@@ -1326,113 +1210,31 @@ class _Search:
             )
         )
 
-    def _covers(self, found: _Found) -> bool:
-        """Whether one of the first memories names nearly everything the ask names.
 
-        Words that no memory holds say nothing here: "remind me" is not asked for.
-        """
-        groups = [self._forms(word) for word in self._words(found.ask)]
-        known = [group for group in groups if any(map(self.counts.get, group))]
-        if len(known) < _MIN_SHARED_WORDS:
-            return False
-        for hit in found.response.results[:_ASK_HITS]:
-            there = {
-                form
-                for word in self._near(hit.memory.content, found.ask, _ASK_ROW_CHARS)
-                for form in self._forms(word)
-            }
-            if sum(bool(group & there) for group in known) >= _ASK_COVERED * len(known):
-                return True
-        return False
-
-
-def _ask_row(hit: Mapping[str, Any], ask: str, *, language: str) -> dict[str, Any]:
-    most = _ASK_LATER_CHARS if "later_than" in hit else _ASK_ROW_CHARS
-    row = {key: value for key, value in hit.items() if key != "score"}
-    text = _content_text(hit)
-    if len(text) > most:
-        row["content"] = excerpt(text, (ask,), most, language=language)
-        row["content_length"] = int(hit.get("content_length", len(text)))
-    return row
-
-
-def _render_asks(
+def _in_turn(
     found: Sequence[_Found],
-    first: int,
-    *,
-    max_chars: int,
-    language: str,
-    id_map: Mapping[str, str],
-    prompt: str,
-    df_map: Mapping[str, int],
-    seen: Sequence[Shown] = (),
-    time_zone: tzinfo = timezone.utc,
-) -> str:
-    """Give every ask a memory in turn until *max_chars* are used.
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return the memories of all asks as one list, and the pointers to newer ones.
 
-    Those after the *first* wait until these have had their best memories and the
-    pointers to newer ones.
+    An ask that is twice as well supported as another gets twice as many places.
     """
-    most = max_chars * _MAX_DETAILS_SHARE
-    lists = [
-        [
-            _without_long_lists(entry, most)
-            for entry in (*one.hits[:_ASK_HITS], *one.later, *one.hits[_ASK_HITS:])
-        ]
-        for one in found
-    ]
     turns = sorted(
         (
-            step + (_ASK_HITS + DEFAULT_LATER_RELATED if place >= first else 0),
-            place,
-            step,
-        )
-        for place, entries in enumerate(lists)
-        for step in range(len(entries))
+            (one.strength / (step + 1), entry)
+            for one in found
+            for step, entry in enumerate(one.hits)
+        ),
+        key=lambda turn: turn[0],
+        reverse=True,
     )
-    blocks: list[list[dict[str, Any]]] = [[] for _ in found]
-    shown: set[str] = set()
-    output = ""
-
-    def split() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        rows = [row for block in blocks for row in block]
-        return (
-            [row for row in rows if "later_than" not in row],
-            [row for row in rows if "later_than" in row],
-        )
-
-    for _, place, step in turns:
-        entry = lists[place][step]
-        is_later = "later_than" in entry
-        if entry["id"] in shown or (is_later and entry["later_than"] not in shown):
-            continue
-        row = _ask_row(entry, found[place].ask, language=language)
-        if _size(output) + _size(_content_text(row)) > max_chars:
-            continue
-        blocks[place].append(row)
-        attempt = _frame_entries(*split(), id_map=id_map, time_zone=time_zone)
-        if _size(attempt) > max_chars:
-            blocks[place].pop()
-            continue
-        shown.add(row["id"])
-        output = attempt
-    hits, later = split()
-    notice = _unmatched_clause_notice(
-        prompt, [*hits, *later], df_map, language=language
-    )
-    if notice and _size(output) + _size(notice) + 1 <= max_chars:
-        output = output.replace(FRAME_START, f"{notice}\n{FRAME_START}", 1)
-    else:
-        notice = None
-    return _once_per_session(
-        output,
-        hits,
-        later,
-        id_map=id_map,
-        notice=notice,
-        seen=seen,
-        time_zone=time_zone,
-    )
+    hits: dict[str, dict[str, Any]] = {}
+    for _, entry in turns:
+        hits.setdefault(entry["id"], entry)
+    later: dict[str, dict[str, Any]] = {}
+    for item in (item for one in found for item in one.later):
+        if item["id"] not in hits:
+            later.setdefault(item["id"], item)
+    return list(hits.values()), list(later.values())
 
 
 async def recall_for_prompt(
@@ -1475,37 +1277,25 @@ async def recall_for_prompt(
     )
     try:
         search = _Search(server, scope, limit=limit, language=language)
-        found, first = await search.answers(asks, prose)
+        found = await search.answers(asks, prose)
         if not found:
             return ""
         for one in found:
             await search.add_entries(one, alone=len(found) == 1)
-        id_map = await server._memory.unique_short_ids(
-            shown_ids(entry for one in found for entry in (*one.hits, *one.later))
-        )
+        hits, later = _in_turn(found)
+        if limit < min(_MAX_ASKS, len(asks)):
+            hits = hits[:limit]
+        id_map = await server._memory.unique_short_ids(shown_ids([*hits, *later]))
     finally:
         await server.close()
-    seen = tuple(entries_of(already_shown))
-    if len(found) == 1:
-        return render(
-            {"results": found[0].hits, "later_related": found[0].later},
-            [found[0].ask],
-            max_chars=max_chars,
-            language=language,
-            id_map=id_map,
-            prompt=prose,
-            df_map=search.counts,
-            seen=seen,
-            time_zone=time_zone or timezone.utc,
-        )
-    return _render_asks(
-        found,
-        first,
+    return render(
+        {"results": hits, "later_related": later},
+        [one.ask for one in found],
         max_chars=max_chars,
         language=language,
         id_map=id_map,
         prompt=prose,
         df_map=search.counts,
-        seen=seen,
+        seen=tuple(entries_of(already_shown)),
         time_zone=time_zone or timezone.utc,
     )
