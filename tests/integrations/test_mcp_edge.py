@@ -1046,11 +1046,6 @@ def test_the_full_format_keeps_exact_json(db: Path) -> None:
 # ---------------------------------------------------------------- the compact text
 
 
-def _shown(memory_id: str) -> str:
-    """Return the short id as a header has it: quoted if it reads as a number."""
-    return v3_stdio._format_header_value(memory_id[:8])
-
-
 def test_a_history_is_read_as_text(db: Path) -> None:
     async def steps(server: V3StdioMCPServer) -> None:
         old = await server.call_tool(
@@ -1070,10 +1065,10 @@ def test_a_history_is_read_as_text(db: Path) -> None:
         assert lines[0] == f"{OPEN}HISTORY>>>" and lines[-1] == CLOSE
         assert lines[1] == f"memory_id={old['id']} count=2"
         assert lines[2] == "revision_chain:" and lines[7] == "history:"
-        assert lines[3].startswith(f"[1] {_shown(new['id'])} ")
+        assert lines[3].startswith(f"[1] {new['id'][:8]} ")
         assert "status=active" in lines[3] and "requested" not in lines[3]
         assert lines[4] == "  The port is 2."
-        assert lines[5].startswith(f"[2] {_shown(old['id'])} ")
+        assert lines[5].startswith(f"[2] {old['id'][:8]} ")
         assert "status=superseded" in lines[5] and "requested=true" in lines[5]
         assert "valid_to=" in lines[5]
         assert lines[6] == "  The port is 1."
