@@ -10,7 +10,7 @@ import sqlite3
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +27,7 @@ from mnemocore.agent_memory import (
     sqlite_writes,
 )
 from mnemocore.agent_memory.untrusted import escape_tags
+from mnemocore.cli.v3_cli import main as cli_main
 from mnemocore.mcp import v3_stdio
 from mnemocore.mcp.arguments import read_arguments
 from mnemocore.mcp.v3_stdio import V3StdioMCPServer, build_parser, main
@@ -392,12 +393,8 @@ def test_a_memory_can_hold_from_the_start_of_a_day(db: Path, day: str) -> None:
         assert start is not None
         return start
 
-    start = _session(db, steps)
-    moment = datetime.fromisoformat(day.strip())
-    if moment.year >= 1970:
-        assert start == moment.astimezone()
-    else:  # Windows has no local time for it.
-        assert abs((start.replace(tzinfo=None) - moment).total_seconds()) <= 14 * 3600
+    start = _session(db, steps)  # A server that is given no time zone counts in UTC.
+    assert start == datetime.fromisoformat(day.strip()).replace(tzinfo=timezone.utc)
 
 
 @pytest.mark.parametrize(
@@ -502,7 +499,7 @@ def test_a_full_disk_is_named_and_nothing_is_saved(db: Path) -> None:
     _session(db, steps)
 
 
-def test_a_damaged_file_is_named_with_the_command_that_checks_it(db: Path) -> None:
+def test_a_damaged_file_is_named_with_the_commands_that_help(db: Path) -> None:
     (memory_id,) = _remember(db, "The port is 1.")
     connection = sqlite3.connect(db)
     (page,) = connection.execute(
@@ -524,10 +521,34 @@ def test_a_damaged_file_is_named_with_the_command_that_checks_it(db: Path) -> No
             assert result["isError"] is True
             assert result["content"][0]["text"] == (
                 f"The memory database is damaged.{saved} The user can find out more "
-                "with 'mnemocore doctor'."
+                "with 'mnemocore doctor'. If only the search index is damaged, "
+                "'mnemocore repair' mends it. Both take the --db of this server."
             )
 
     _session(db, steps)
+
+
+@pytest.mark.parametrize(
+    "block, named", [("x'ffffffffff'", ("doctor", "repair")), ("x'ff'", ("doctor",))]
+)
+def test_a_save_that_meets_a_damaged_index_names_what_mends_it(
+    db: Path, block: str, named: tuple[str, ...]
+) -> None:
+    _remember(db, "The port is 1.")
+    with closing(sqlite3.connect(db)) as connection, connection:
+        connection.execute(f"UPDATE memory_fts_data SET block = {block} WHERE id = 10")
+    save = {"content": "The port is 2."}
+
+    text = _error(db, "memory_remember", save)
+    assert all(f"'mnemocore {command}'" in text for command in named)
+    assert "--db" in text
+
+    checked = io.StringIO()
+    cli_main(["--db", str(db), "doctor"], stdout=checked)
+    assert "'mnemocore repair'" in checked.getvalue()
+    assert cli_main(["--db", str(db), "repair"], stdout=io.StringIO()) == 0
+    saved = _session(db, lambda server: server.call_tool("memory_remember", save))
+    assert saved["status"] == "active"
 
 
 def _caused(error: StorageError, cause: Exception) -> StorageError:
@@ -558,7 +579,10 @@ def test_an_error_is_read_from_its_text_where_python_gives_no_code(
     for tool in ("memory_get", "memory_remember"):
         text = v3_stdio._storage_error_text(error, tool)
         if said is None:
-            assert text == "Storage backend error"
+            assert text == (
+                "Storage backend error. The user can find out more with 'mnemocore "
+                "doctor' and the --db of this server."
+            )
             continue
         assert said in text and "C:" not in text
         assert ("Nothing was saved." in text) is (tool == "memory_remember")

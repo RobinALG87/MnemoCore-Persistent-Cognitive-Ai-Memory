@@ -194,6 +194,112 @@ def test_a_time_that_does_not_exist_in_the_zone_is_shown_in_utc(
     assert (code, errors) == (0, "") and "firing permit" in output
 
 
+# --- One clock in every answer ------------------------------------------------
+
+
+def _answers(db: Path, zone: tzinfo, *calls: tuple[str, dict[str, Any]]) -> list[str]:
+    """Return what a model reads after each call of a session that may write."""
+
+    async def run() -> list[str]:
+        server = await V3StdioMCPServer.open(
+            db, scope=SCOPE, time_zone=zone, allow_write=True, tools="all"
+        )
+        try:
+            return [
+                await server.render_compact(
+                    name, await server.call_tool(name, arguments)
+                )
+                for name, arguments in calls
+            ]
+        finally:
+            await server.close()
+
+    return asyncio.run(run())
+
+
+def test_every_answer_gives_a_memory_the_same_day(db: Path) -> None:
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        old = memory.remember(
+            "The api port of Zephyr is 8080.",
+            kind=MemoryKind.FACT,
+            observed_at=NIGHT.isoformat(),
+            valid_from=NIGHT.isoformat(),
+        )
+    answers = _answers(
+        db,
+        EAST,
+        ("memory_search", {"query": "Zephyr port"}),
+        ("memory_get", {"memory_id": old.id}),
+        ("memory_get", {"memory_id": old.id, "query": "port"}),
+        ("memory_history", {"memory_id": old.id}),
+        (
+            "memory_remember",
+            {"content": "The api port of Zephyr is 9443.", "kind": "fact"},
+        ),
+    )
+    assert "possible_earlier" in answers[-1]
+    for text in answers:
+        assert "2026-05-05" in text and "2026-05-04" not in text
+    for text in answers[:-1]:
+        assert text.count("timezone=Far/East") == 1
+
+
+def test_a_history_in_utc_reads_as_before(db: Path) -> None:
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        (stored,) = memory.list()
+    (history, got) = _answers(
+        db,
+        UTC,
+        ("memory_history", {"memory_id": stored.id}),
+        ("memory_get", {"memory_id": stored.id}),
+    )
+    assert f" {NIGHT.date()} " in history and "timezone" not in history
+    assert " 2026-05-04T11:00:00Z " in got and "timezone" not in got
+
+
+def test_a_block_was_changed_at_a_time_on_the_same_clock(db: Path) -> None:
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        memory.upsert_block("stack", "Python")
+    changed = datetime.now(EAST)
+    (text,) = _answers(
+        db, EAST, ("memory_block_append", {"label": "stack", "text": "SQLite"})
+    )
+    assert "timezone=Far/East" in text
+    shown = text.partition("updated_at=")[2].split()[0]
+    assert abs(datetime.fromisoformat(shown) - changed.replace(tzinfo=None)) < (
+        timedelta(minutes=10)
+    )
+
+
+@pytest.mark.parametrize("zone", [EAST, SYSTEM_ZONE])
+@pytest.mark.parametrize("day", ["2026-05-05", "2026-01-31", "1950-03-01"])
+def test_a_date_that_is_sent_starts_on_the_clock_that_is_shown(
+    db: Path, zone: tzinfo, day: str
+) -> None:
+    _, text = _answers(
+        db,
+        zone,
+        ("memory_remember", {"content": "The glaze is blue.", "valid_from": day}),
+        ("memory_search", {"query": "blue glaze"}),
+    )
+    assert f" valid_from={day}\n" in text
+
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        (start,) = [r.valid_from for r in memory.list() if r.valid_from is not None]
+    assert start == datetime.fromisoformat(day).replace(tzinfo=zone)
+
+
+def test_the_session_brief_names_its_clock(db: Path) -> None:
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        memory.remember(
+            "Fire at night.", kind=MemoryKind.DECISION, observed_at=NIGHT.isoformat()
+        )
+    code, text, _ = _command(db, "session-brief")
+
+    assert code == 0 and "[decision 2026-05-04 " in text
+    assert "dates in UTC" in text.splitlines()[0]
+
+
 # --- The period that was applied ---------------------------------------------
 
 

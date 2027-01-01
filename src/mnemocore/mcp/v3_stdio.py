@@ -73,6 +73,7 @@ from mnemocore.agent_memory import (
     DEFAULT_MAX_PINNED_LINES,
     AgentMemory,
     AgentMemoryError,
+    MemoryConflictError,
     MemoryKind,
     MemoryNotFoundError,
     MemoryRecord,
@@ -687,7 +688,8 @@ _EARLIER_OTHER_KIND_NEXT = (
 _SQLITE_BUSY = 5
 _DAMAGED = (
     "The memory database is damaged.",
-    "The user can find out more with 'mnemocore doctor'.",
+    "The user can find out more with 'mnemocore doctor'. If only the search index is "
+    "damaged, 'mnemocore repair' mends it. Both take the --db of this server.",
 )
 _BUSY = ("The memory database is busy.", "Try again in a moment.")
 #: What happened and what helps, by SQLite's primary result code.
@@ -714,6 +716,13 @@ _NEAR_ID_NOTE = (
 _TIMESTAMP_RENDER_KEYS = ("observed_at", "valid_from", "valid_to", "created_at")
 #: Boundaries, where the date alone can name the wrong day.
 _BOUNDARY_KEYS = frozenset({"valid_from", "valid_to"})
+
+
+def _read_time(text: str) -> datetime:
+    # Python 3.10 datetime.fromisoformat() does not accept a trailing 'Z'.
+    return datetime.fromisoformat(
+        f"{text[:-1]}+00:00" if text.endswith(("Z", "z")) else text
+    )
 
 
 def _local_short_id_map(
@@ -756,10 +765,8 @@ def _adaptive_time_map(
         return {}
     parsed: dict[str, datetime] = {}
     for val in set(raw_vals):
-        # Python 3.10 datetime.fromisoformat() does not accept a trailing 'Z'.
-        iso_val = f"{val[:-1]}+00:00" if val.endswith(("Z", "z")) else val
         try:
-            dt = datetime.fromisoformat(iso_val)
+            dt = _read_time(val)
         except ValueError:
             return {}
         if dt.tzinfo is None:
@@ -788,6 +795,20 @@ def _adaptive_time_map(
             if len(moments[text]) == 1:
                 shortest.setdefault(raw, text)
     return shortest
+
+
+def _on_clock(entry: Mapping[str, Any], time_zone: tzinfo) -> dict[str, Any]:
+    """Return *entry* with its times in *time_zone*, which it names if it is not UTC.
+
+    A search shows days in that zone. The UTC day here could be the one before.
+    """
+    if time_zone is timezone.utc:
+        return dict(entry)
+    return {"timezone": zone_label(time_zone), **entry} | {
+        key: zoned_text(_read_time(entry[key]), time_zone, "auto")
+        for key in (*_TIMESTAMP_RENDER_KEYS, "updated_at")
+        if entry.get(key)
+    }
 
 
 def _normalize_line_breaks(text: str) -> str:
@@ -1093,14 +1114,17 @@ def render_search_text(
     return "\n".join(lines)
 
 
-def render_get_text(payload: Mapping[str, Any]) -> str:
+def render_get_text(
+    payload: Mapping[str, Any], *, time_zone: tzinfo = timezone.utc
+) -> str:
     """Render a compact ``memory_get`` payload as framed plain text.
 
     The first line has every field, also unknown ones. Each passage stands under
     the place where it starts, ``@5120``. Stored text is made :func:`inert` and
     stands two spaces in, as in :func:`render_search_text`.
     """
-    entry = {key: value for key, value in payload.items() if key != "passages"}
+    entry = _on_clock(payload, time_zone)
+    entry.pop("passages", None)
     if entry.get("trust") == UNTRUSTED_CONTENT_TRUST_TAG:
         del entry["trust"]  # The frame says it.
     lines = [_GET_FRAME_OPEN, *_render_entry_lines("[memory]", entry)]
@@ -1134,7 +1158,10 @@ def _without_silent(entry: Mapping[str, Any], *omitted: str) -> dict[str, Any]:
 
 
 def render_history_text(
-    payload: Mapping[str, Any], *, id_map: Mapping[str, str] | None = None
+    payload: Mapping[str, Any],
+    *,
+    id_map: Mapping[str, str] | None = None,
+    time_zone: tzinfo = timezone.utc,
 ) -> str:
     """Render a ``memory_history`` payload as framed plain text.
 
@@ -1151,24 +1178,25 @@ def render_history_text(
     ]
     events = [
         _without_silent(
-            entry,
+            {**entry, "details": _without_silent(entry["details"])},
             "id",
             "event_id",
             *(("memory_id",) if entry.get("memory_id") == memory_id else ()),
         )
         for entry in payload["history"]
     ]
-    lines = [
-        _HISTORY_FRAME_OPEN,
-        _format_fields({"memory_id": memory_id, "count": payload["count"]}),
-    ]
+    summary = {"memory_id": memory_id, "count": payload["count"]}
+    if time_zone is not timezone.utc:
+        summary["timezone"] = zone_label(time_zone)
+    lines = [_HISTORY_FRAME_OPEN, _format_fields(summary)]
     for title, marks, entries in (
         ("revision_chain", [f"[{at}]" for at in range(1, len(versions) + 1)], versions),
         ("history", ["-"] * len(events), events),
     ):
         lines.append(f"{title}:")
         times = {
-            key: _adaptive_time_map(entries, key) for key in _TIMESTAMP_RENDER_KEYS
+            key: _adaptive_time_map(entries, key, time_zone)
+            for key in _TIMESTAMP_RENDER_KEYS
         }
         for mark, entry in zip(marks, entries, strict=True):
             lines += _render_entry_lines(mark, entry, id_map=id_map, time_maps=times)
@@ -1176,10 +1204,12 @@ def render_history_text(
     return "\n".join(lines)
 
 
-def render_receipt_text(payload: Mapping[str, Any]) -> str:
+def render_receipt_text(
+    payload: Mapping[str, Any], *, time_zone: tzinfo = timezone.utc
+) -> str:
     """Render what a write answers: one line, and in a frame the text it names."""
     if "content" in payload:  # The full format: a whole record.
-        return render_get_text(payload)
+        return render_get_text(payload, time_zone=time_zone)
     receipt = _format_fields(payload, "possible_earlier")
     earlier = payload.get("possible_earlier")
     if earlier is None:
@@ -1190,13 +1220,15 @@ def render_receipt_text(payload: Mapping[str, Any]) -> str:
     return "\n".join((*lines, _SEARCH_FRAME_CLOSE))
 
 
-def render_blocks_text(payload: Mapping[str, Any]) -> str:
+def render_blocks_text(
+    payload: Mapping[str, Any], *, time_zone: tzinfo = timezone.utc
+) -> str:
     """Render one memory block, or a list of them, as framed plain text."""
     lines = [_BLOCKS_FRAME_OPEN]
     if "blocks" in payload:
         lines.append(_format_fields({"count": payload["count"]}))
     for block in payload.get("blocks", (payload,)):
-        entry = _without_silent(block, "scope_key", "value")
+        entry = _without_silent(_on_clock(block, time_zone), "scope_key", "value")
         entry["content"] = block["value"]
         lines += _render_entry_lines("[block]", entry)
     lines.append(_SEARCH_FRAME_CLOSE)
@@ -1228,10 +1260,14 @@ def _bundle_text(payload: Mapping[str, Any]) -> str:
 
 #: How the compact format shows what the tools with stored text, and the writes, answer.
 #: ``memory_search`` and ``memory_history`` have short ids, which takes a lookup.
+#: These two keep their times in UTC, with a ``Z`` or an offset: a prompt that has to
+#: be the same bytes each time, and a file.
 _COMPACT_TEXT: dict[str, Callable[[Mapping[str, Any]], str]] = {
-    "memory_get": render_get_text,
     "memory_compile_cache_context": render_context_text,
     "memory_export": _bundle_text,
+}
+_ZONED_TEXT: dict[str, Callable[..., str]] = {
+    "memory_get": render_get_text,
     **dict.fromkeys(
         (
             "memory_remember",
@@ -1248,7 +1284,9 @@ _COMPACT_TEXT: dict[str, Callable[[Mapping[str, Any]], str]] = {
         render_blocks_text,
     ),
 }
-_COMPACT_TEXT_TOOLS = frozenset(_COMPACT_TEXT) | {"memory_search", "memory_history"}
+_COMPACT_TEXT_TOOLS = (
+    _COMPACT_TEXT.keys() | _ZONED_TEXT.keys() | {"memory_search", "memory_history"}
+)
 
 
 def _with_annotations(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1740,7 +1778,8 @@ def _tool_definitions(
                                 "type": "string",
                                 "description": (
                                     "Instead of content: an active memory of the same "
-                                    "kind that holds the new statement already."
+                                    "kind that holds the new statement already. It "
+                                    "gets a new id."
                                 ),
                             },
                             "effective_at": {
@@ -2106,20 +2145,15 @@ def _parse_kind(value: Any) -> MemoryKind:
         raise ValueError(f"'kind' must be one of {kinds}") from None
 
 
-def _start_of_day(date: str) -> str:
-    """Return when the day *date*, ``2026-01-31``, starts where this computer is."""
-    midnight = datetime.fromisoformat(date)
-    try:
-        return midnight.astimezone().isoformat()
-    except (OSError, OverflowError):
-        # Windows knows no local time before 1970: take the offset of today.
-        return midnight.replace(tzinfo=utc_now().astimezone().tzinfo).isoformat()
-
-
 def _parse_time_argument(
-    arguments: Mapping[str, Any], key: str, *, or_date: bool = False
+    arguments: Mapping[str, Any], key: str, *, day_starts_in: tzinfo | None = None
 ) -> str | None:
-    """Return the time that *key* gives. A date alone can only say a start."""
+    """Return the time that *key* gives.
+
+    With *day_starts_in* it can be a date, which means the start of that day there.
+    A date alone can only say a start, so an end has to be a time.
+    """
+    or_date = day_starts_in is not None
     value = arguments.get(key)
     if value is None:
         return None
@@ -2127,7 +2161,8 @@ def _parse_time_argument(
         raise ValueError(f"{key!r} must be an ISO-8601 string when provided")
     try:
         if or_date and _DATE_RE.fullmatch(value.strip()):
-            return _start_of_day(value.strip())
+            midnight = datetime.fromisoformat(value.strip())
+            value = midnight.replace(tzinfo=day_starts_in).isoformat()
         _timestamp_from_input(value, key)
     except (ValidationError, ValueError):
         raise ValueError(
@@ -2138,14 +2173,16 @@ def _parse_time_argument(
     return value
 
 
-def describe_earlier(record: MemoryRecord, shown_id: str) -> dict[str, Any]:
+def describe_earlier(
+    record: MemoryRecord, shown_id: str, *, time_zone: tzinfo = timezone.utc
+) -> dict[str, Any]:
     """Name the memory that a new one may replace; its text is untrusted."""
     content = inert(record.content)
     if len(content) > _EARLIER_CHARS:
         content = content[: _EARLIER_CHARS - 1] + "…"
     return {
         "id": shown_id,
-        "date": record.observed_at.date().isoformat(),
+        "date": in_zone(record.observed_at, time_zone).date().isoformat(),
         "content": content,
         "trust": UNTRUSTED_CONTENT_TRUST_TAG,
     }
@@ -2269,7 +2306,11 @@ def _storage_error_text(error: Exception, tool_name: str) -> str:
     """
     said = _STORAGE_ERRORS.get(_sqlite_code(error) or 0)
     if said is None:
-        return "Storage backend error"
+        # Some damage to the index looks like any other error to SQLite.
+        return (
+            "Storage backend error. The user can find out more with 'mnemocore "
+            "doctor' and the --db of this server."
+        )
     what, advice = said
     saved = " Nothing was saved." if tool_name in WRITE_TOOL_NAMES else ""
     return f"{what}{saved} {advice}"
@@ -2518,7 +2559,11 @@ class V3StdioMCPServer:
             id_map = await self._memory.unique_short_ids(
                 shown_ids(payload["revision_chain"])
             )
-            return render_history_text(payload, id_map=id_map)
+            return render_history_text(
+                payload, id_map=id_map, time_zone=self._runtime.time_zone
+            )
+        if tool_name in _ZONED_TEXT:
+            return _ZONED_TEXT[tool_name](payload, time_zone=self._runtime.time_zone)
         return _COMPACT_TEXT.get(tool_name, _json_text)(payload)
 
     async def _stats_payload(self) -> dict[str, Any]:
@@ -2596,7 +2641,9 @@ class V3StdioMCPServer:
             return self._receipt(record)
         return {
             **self._receipt(record),
-            "possible_earlier": describe_earlier(earlier, short[earlier.id]),
+            "possible_earlier": describe_earlier(
+                earlier, short[earlier.id], time_zone=self._runtime.time_zone
+            ),
             "next": (
                 _EARLIER_NEXT
                 if earlier.kind is record.kind
@@ -2724,6 +2771,12 @@ class V3StdioMCPServer:
             if hint is None:
                 raise
             raise MemoryNotFoundError(f"{error}. {hint}") from error
+        except MemoryConflictError as error:
+            if not str(error).endswith("is no longer active"):
+                raise
+            raise MemoryConflictError(
+                f"{error}. memory_history shows what happened to it"
+            ) from error
 
     async def _run_tool(
         self, name: str, arguments: Mapping[str, Any]
@@ -3040,7 +3093,9 @@ class V3StdioMCPServer:
             kind_str = arguments.get("kind", MemoryKind.OBSERVATION.value)
             kind = _parse_kind(kind_str)
             metadata, confidence, idempotency_key = _parse_write_arguments(arguments)
-            valid_from = _parse_time_argument(arguments, "valid_from", or_date=True)
+            valid_from = _parse_time_argument(
+                arguments, "valid_from", day_starts_in=self._runtime.time_zone
+            )
             valid_to = _parse_time_argument(arguments, "valid_to")
             raw_source_ids = arguments.get("source_ids")
             source_ids: list[str] | None = None
@@ -3170,6 +3225,7 @@ class V3StdioMCPServer:
             return {
                 **self._receipt(record),
                 "superseded_id": resolved_id,
+                **({"forgotten_id": replacement_id} if replacement_id else {}),
                 **await self._downstream_fields(
                     resolved_id, replaced_by=record.id, merged_id=replacement_id
                 ),
@@ -3373,7 +3429,9 @@ class V3StdioMCPServer:
                 await self._resolve_memory_id(arguments.get("source_id")),
                 await self._resolve_memory_id(arguments.get("target_id")),
                 arguments.get("relation_type"),
-                valid_from=_parse_time_argument(arguments, "valid_from", or_date=True),
+                valid_from=_parse_time_argument(
+                    arguments, "valid_from", day_starts_in=self._runtime.time_zone
+                ),
                 valid_to=_parse_time_argument(arguments, "valid_to"),
                 confidence=arguments.get("confidence", 1.0),
             )

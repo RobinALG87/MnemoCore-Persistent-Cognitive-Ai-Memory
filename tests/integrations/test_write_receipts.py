@@ -276,12 +276,33 @@ def test_the_hint_can_be_followed_in_one_call(db: Path) -> None:
         merged = await server.call_tool("memory_supersede", change)
         assert merged["superseded_id"] == old["id"]
         assert merged["id"] not in (old["id"], new["id"])
+        # The id that the save gave is gone, and only this answer can say so.
+        assert merged["forgotten_id"] == new["id"]
         assert await server.call_tool("memory_supersede", change) == merged
         found = await server.call_tool("memory_search", {"query": "listener"})
         assert [hit["id"] for hit in found["results"]] == [merged["id"]]
 
     _session(db, steps)
     assert _active(db) == [NEW]
+
+
+def test_a_change_to_a_replaced_memory_names_what_shows_the_new_one(db: Path) -> None:
+    async def steps(server: V3StdioMCPServer) -> None:
+        old = await server.call_tool(*_remember(OLD))
+        new = await server.call_tool(
+            "memory_supersede", {"memory_id": old["id"], "content": NEW}
+        )
+        assert "forgotten_id" not in new
+        with pytest.raises(MemoryConflictError, match="memory_history shows"):
+            await server.call_tool(
+                "memory_supersede", {"memory_id": old["id"], "content": "Port 1."}
+            )
+        told = await server.call_tool("memory_history", {"memory_id": old["id"]})
+        assert told["revision_chain"][0]["id"] == new["id"]
+        text = await server.render_compact("memory_history", told)
+        assert "reason" not in text  # None was given.
+
+    _session(db, steps)
 
 
 def test_a_client_that_sends_the_default_confidence_can_merge(db: Path) -> None:
