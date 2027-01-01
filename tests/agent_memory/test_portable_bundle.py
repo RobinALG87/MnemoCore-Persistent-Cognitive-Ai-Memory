@@ -24,6 +24,7 @@ from mnemocore.agent_memory.portable import (
     verify_bundle,
 )
 from mnemocore.agent_memory.provenance import (
+    MAX_CAVEAT_COUNT,
     SourceTrust,
     extract_provenance,
     extract_trust,
@@ -626,9 +627,9 @@ def test_quarantined_excluded_provenance_derived_roundtrip_and_block_owner_forwa
 
     # Injecting an actual secret into provenance.derived_from is still rejected.
     poisoned = copy.deepcopy(bundle)
-    poisoned["body"]["memories"][-1]["metadata"]["provenance"]["derived_from"] = [
-        _synthetic_openai_token()
-    ]
+    # Not simply the last one: memories made in the same clock tick sort by id.
+    target = next(m for m in poisoned["body"]["memories"] if m["id"] == derived.id)
+    target["metadata"]["provenance"]["derived_from"] = [_synthetic_openai_token()]
     poisoned["body_sha256"] = canonical_sha256(poisoned["body"])
     with SyncAgentMemory.open(tmp_path / "prov_poison.db", scope=scope) as p_dst:
         with pytest.raises(BundleError, match="secret|rejected"):
@@ -895,6 +896,23 @@ def test_unsigned_mark_is_stable_and_leaves_existing_memories_alone(
     with SyncAgentMemory.open(tmp_path / "c.db", scope=scope) as c:
         c.import_bundle(second)
         assert c.export_bundle()["body"]["memories"] == second["body"]["memories"]
+
+
+def test_a_marked_memory_with_all_caveats_used_can_move_again(tmp_path: Path) -> None:
+    """The mark needs no room when it is there already."""
+    scope = _scope()
+    with SyncAgentMemory.open(tmp_path / "a.db", scope=scope) as a:
+        source = a.remember("The port is 8080.", kind=MemoryKind.FACT)
+        a.remember_derived(
+            "A summary with many caveats.",
+            source_memory_ids=[source.id],
+            caveats=[f"caveat {number}" for number in range(MAX_CAVEAT_COUNT - 1)],
+        )
+        bundle = a.export_bundle()
+    for name in ("b", "c"):
+        with SyncAgentMemory.open(tmp_path / f"{name}.db", scope=scope) as memory:
+            assert memory.import_bundle(bundle).imported == 2
+            bundle = memory.export_bundle()
 
 
 def test_signed_import_marks_attested_and_keeps_trust(tmp_path: Path) -> None:

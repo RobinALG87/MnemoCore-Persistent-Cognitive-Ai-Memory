@@ -942,13 +942,16 @@ def _normalize_imported_provenance(
         return replace(prov, attested=True)
     if prov.source_trust.rank > SourceTrust.DERIVED_SUMMARY.rank:
         prov = replace(prov, source_trust=SourceTrust.DERIVED_SUMMARY)
-    if len(prov.caveats) + 1 > MAX_CAVEAT_COUNT:
+    caveats = prov.caveats
+    if IMPORTED_UNTRUSTED_CAVEAT not in caveats:
+        caveats = (*caveats, IMPORTED_UNTRUSTED_CAVEAT)
+    if len(caveats) > MAX_CAVEAT_COUNT:
         raise BundleError(f"{loc}.provenance has too many caveats to mark as imported")
     return Provenance(
         source_trust=prov.source_trust,
         derived_from=prov.derived_from,
         origin=prov.origin,
-        caveats=(*prov.caveats, IMPORTED_UNTRUSTED_CAVEAT),
+        caveats=caveats,
         attested=False,
     )
 
@@ -1463,8 +1466,9 @@ def import_bundle(
     verified ``signing_key`` trust is kept and the imported records are marked
     ``attested``. Every memory of an unsigned bundle carries the
     ``imported-untrusted`` caveat; one that came without provenance gets
-    ``EXTERNAL_UNTRUSTED``, which is what it counted as before. The caveat is
-    shown with the memory and does not affect search or ranking.
+    ``EXTERNAL_UNTRUSTED``, which is what it counted as before. The caveat does
+    not change a score or the order of results. It is shown with the memory, and
+    it keeps the memory apart from an identical one that lacks it.
 
     Utility aggregates, context rows, and content-free per-model decisions are
     ignored unless ``trust_ledger=True``. For legacy bundles that include

@@ -1,7 +1,8 @@
 """Moving one's own memories in an unsigned bundle must not make them harder to find.
 
-Every memory of such a bundle is marked ``imported-untrusted``. The mark is shown,
-and it must not cost a place in any answer.
+Every memory of such a bundle is marked ``imported-untrusted``. The mark must not
+change what is found or in what order. It is shown, so where an answer is full it can
+cost the last places, never the first.
 """
 
 from __future__ import annotations
@@ -94,23 +95,43 @@ def test_tight_search_keeps_every_hit(databases: tuple[Path, Path]) -> None:
         assert set(_search(here, query, max_total_chars=1000)) <= set(tight)
 
 
-def test_recall_hook_gives_the_same_memories(databases: tuple[Path, Path]) -> None:
-    def recalled(db: Path, query: str) -> list[str]:
-        out = io.StringIO()
-        event = {"hook_event_name": "UserPromptSubmit", "prompt": query + "?"}
-        code = main(
-            ["--db", str(db), "recall-hook"],
-            stdout=out,
-            stderr=io.StringIO(),
-            stdin=io.BytesIO(json.dumps(event).encode()),
-        )
-        assert code == 0
-        return re.findall(r"^\[\d+\] (\w+)", out.getvalue(), re.MULTILINE)
+def _recalled(db: Path, query: str) -> list[str]:
+    out = io.StringIO()
+    event = {"hook_event_name": "UserPromptSubmit", "prompt": query + "?"}
+    code = main(
+        ["--db", str(db), "recall-hook"],
+        stdout=out,
+        stderr=io.StringIO(),
+        stdin=io.BytesIO(json.dumps(event).encode()),
+    )
+    assert code == 0
+    return re.findall(r"^\[\d+\] (\w+)", out.getvalue(), re.MULTILINE)
 
+
+def test_recall_hook_gives_the_same_memories(databases: tuple[Path, Path]) -> None:
     here, there = databases
     for query in QUESTIONS:
-        assert recalled(here, query)
-        assert recalled(there, query) == recalled(here, query)
+        assert _recalled(here, query)
+        assert _recalled(there, query) == _recalled(here, query)
+
+
+def test_a_full_recall_hook_keeps_the_best_memories(tmp_path: Path) -> None:
+    """The mark takes room, and a prompt gives the hook a fixed amount of it."""
+    here, there = tmp_path / "here.db", tmp_path / "there.db"
+    with SyncAgentMemory.open(here, scope=SCOPE) as memory:
+        for number in range(30):
+            memory.remember(
+                f"Billing rule {number}: "
+                + "the vault holds the billing secret. " * 20,
+                kind=MemoryKind.FACT,
+            )
+        bundle = memory.export_bundle()
+    with SyncAgentMemory.open(there, scope=SCOPE) as memory:
+        memory.import_bundle(bundle)
+    query = "which billing rule is about the vault secret"
+    original, imported = _recalled(here, query), _recalled(there, query)
+    assert len(imported) >= 5
+    assert imported == original[: len(imported)]
 
 
 async def test_session_brief_is_the_same(databases: tuple[Path, Path]) -> None:
