@@ -91,7 +91,8 @@ It names no database. It ends with `; exit 0`, so that a missing or older MnemoC
 | `python -m mnemocore.cli.v3_cli` | `python -m mnemocore`; the old module still works |
 | `mnemocore-mcp` | unchanged; `mnemocore mcp` is the same server with the same options |
 | A shortened option, such as `--allow-w` | refused; write options in full. `export --all` used to mean `--allow-secrets` |
-| `mnemocore-v3 recall` without a database created one | it answers that there are no memories and creates nothing |
+| `recall`, `stats`, `compile-context` and `dream` without a database created one | they answer that there are no memories and create nothing |
+| `doctor` without a database ended with exit code 1 | exit code 0 for the default database, because a new installation has none yet. `doctor --strict` still ends with 1, and so does a missing file that `--db` or `MNEMOCORE_DB` names |
 | `mnemocore-mcp` without `--allow-write` and without a database created one | it answers as from an empty memory, and uses the real one as soon as it exists |
 | `--allow-write` | the same, and also `--allow-write=true` or `--allow-write=false` for clients that pass a setting |
 | `suggest-update` and `doctor --deep` give the reason `singular_slot_conflict` or `transition_update` | `different_value`; `polarity_inversion` is unchanged |
@@ -116,7 +117,7 @@ Agents need no change: they read the new answers as they read the old ones. If a
 | `memory_remember`, `memory_supersede`, `memory_forget` | the whole record | `{"id": ..., "kind": "fact", "status": "active"}`, and what was affected. With `--response-format full`: the whole record |
 | Saving the same thing twice with `--admission strict` | an error, `near_duplicate of ID` | no error: `{"id": ID, "already_stored": true}` |
 | `memory_remember` with a new value for something known | nothing | `possible_earlier` with the older memory, and how to connect the two |
-| `memory_supersede` | needs `content` | `content`, or `replacement_id` for a memory that is already saved |
+| `memory_supersede` | needs `content` | `content`, or `replacement_id` for an active memory of the same kind that is already saved |
 | `memory_search`, compact | every field of `provenance`, and `valid_from` | only what says something: no default values, and no `valid_from` that equals `observed_at`. Ids in `derived_from` are short |
 | `serverInfo.name` | `mnemocore-v3` | `mnemocore` |
 
@@ -148,6 +149,8 @@ On Windows, an exported file now loses the access that other users had to a file
 ## Python
 
 `import mnemocore` loads a module when you first use a name from it. Names, types, `from mnemocore import *` and pickled objects are as before.
+
+A program that calls `V3StdioMCPServer.call_tool` gets the [shorter answers](#what-the-mcp-server-answers) too. Open the server with `response_format="full"` for whole records, and pass `max_chars: 0` to `memory_get` for a whole text.
 
 ### Names with a new import
 

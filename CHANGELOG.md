@@ -19,12 +19,14 @@ The database schema stays at version 3 and the core still has no dependencies. 8
 - **`memory_get` answers in framed text by default,** without `structuredContent`, the scope or values at their default. *Do:* start the server with `--response-format full` if a program reads the answer as JSON.
 - **`max_chars` of `memory_get` is not in the short tool list any more.** It still works. *Do:* start the server with `--tools all` if your client checks arguments against the list.
 - **`memory_remember`, `memory_supersede` and `memory_forget` answer with a short receipt** (`id`, `kind`, `status`, and what was affected) instead of the whole record. *Do:* use `--response-format full` if you read other fields.
+- **Python programs that call `V3StdioMCPServer.call_tool` get the same shorter answers,** and the same pages of 4,000 characters. *Do:* open the server with `response_format="full"`, and pass `max_chars: 0` to `memory_get` for a whole text.
 - **With `--admission strict`, saving the same thing twice is no longer an error.** The answer is the id of the stored memory and `already_stored: true`. Secrets and dumps are still refused with an error. *Do:* check for `already_stored` where you caught the error.
 - **Compact `memory_search` leaves out more default values:** default provenance, and `valid_from` when it equals `observed_at`. Ids in `derived_from` are short. *Do:* use `--response-format full` if you need every field.
 - **`suggest-update` and `doctor --deep` have one reason for a changed value: `different_value`.** It replaces `singular_slot_conflict` and `transition_update`. `polarity_inversion` is unchanged. *Do:* update scripts that compare these words.
 - **An import without a signature marks every memory `imported-untrusted`.** The order of search results is the same, but the mark takes room, so a full recall hook can show fewer memories. *Do:* export and import with the same key, `--signing-key-env NAME`.
 - **Shortened options are refused.** `export --all` used to mean `--allow-secrets`, and `--allow-w` turned on saving. *Do:* write options in full.
-- **Reading no longer creates a database.** Commands that read, and a server without `--allow-write`, answer as from an empty memory. *Do:* nothing, unless a script waits for the file.
+- **Reading no longer creates a database.** `recall`, `stats`, `compile-context` and `dream`, and a server without `--allow-write`, answer as from an empty memory. `list`, `get`, `history` and `verify` still end with an error when there is no file. *Do:* nothing, unless a script waits for the file.
+- **`mnemocore doctor` ends with exit code 0 when the default database does not exist yet,** because that is normal for a new installation. It was 1, and still is for a missing file that `--db` or `MNEMOCORE_DB` names. *Do:* use `doctor --strict` in a script that must find a database.
 - **The MCP server is called `mnemocore` in `serverInfo.name`.** It was `mnemocore-v3`. *Do:* update code that compares the name.
 - **17 experimental names are no longer exported from `mnemocore`.** They had a `DeprecationWarning`. *Do:* import them from `mnemocore.experimental`.
 - **Removed:** `mnemocore.Memory`, which only raised an error, `DeterministicHybridRetriever`, `GraphProjection`, `MemoryTier`, `TierProjection`, `rebuild_graph_projection`, `rebuild_tier_projection` and `mnemocore.hybrid.StrategyBoostLevel`. *Do:* see the [table of replacements](docs/MIGRATING_TO_9.md#names-that-are-gone).
@@ -40,7 +42,7 @@ The database schema stays at version 3 and the core still has no dependencies. 8
 - **`mnemocore adopt OLD.db`** copies an older database to the place where everything now looks. `--merge` adds the active memories of one scope to a database that is in use. The old file is not changed.
 - **`query` in `memory_get`** returns the passages of a long memory that match, with their positions, up to 3,000 characters. It says so when nothing matches.
 - **`possible_earlier`** in the answer of `memory_remember`, and a line from `mnemocore remember`: an older memory that seems to give the same thing another value. It is a hint. It can be wrong or missing, and nothing is replaced by itself.
-- **`replacement_id` in `memory_supersede`,** and `mnemocore supersede OLD_ID --replacement-id NEW_ID`, connect an old value with one that is already saved.
+- **`replacement_id` in `memory_supersede`,** and `mnemocore supersede OLD_ID --replacement-id NEW_ID`, connect an old value with one that is already saved. Both must be active and of the same kind.
 - **`mnemocore doctor` says which database is used and why,** and names older files in the folder.
 - **`recall-hook` answers Gemini CLI** in the JSON form that it expects.
 - **`--allow-write` takes `true` or `false`,** for clients that pass a setting. Without a value it is on, as before.
@@ -54,10 +56,10 @@ The database schema stays at version 3 and the core still has no dependencies. 8
 ### Changed
 
 - **The HTTP API keeps the search index of the latest 8 scopes in memory** instead of building it for every request, so later searches are several times faster. In two local tests with 5,000 memories, the median went from 309 to 73 ms and from about 520 to 24 ms. One scope of that size takes about 29 MB. Set the number with `create_v3_app(max_warm_scopes=...)`; `0` turns it off.
-- **A hook with nothing to search answers in about a quarter of the time,** and `import mnemocore` loads only what is used.
+- **A hook with nothing to search is done sooner.** In local tests, `python -m mnemocore recall-hook`, which the plugins use, took a fifth of the time of 8.4.0 or less, and `mnemocore recall-hook` about half. `import mnemocore` loads only what is used.
 - **The server tells the model more:** whether the memory is empty, whether it can save, and how to write a memory that can be found again.
 - **The help texts** group the commands, and a misspelled command gets a suggestion.
-- **Saving through the MCP server looks for an earlier value,** which adds about 15 ms for each save at 5,000 memories.
+- **Saving through the MCP server looks for an earlier value,** which adds about 15 to 30 ms for each fact at 5,000 memories. When many memories are worded alike it takes longer: 50 to 80 ms more at 5,000 and about 200 ms at 20,000.
 - The example hook for Codex uses the same length as the one for Claude Code, 2,500 characters.
 
 <!-- LEAD: names searched as phrases, and speed in large stores (claude/v9-search), with measured numbers. -->

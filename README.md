@@ -49,7 +49,7 @@ gemini extensions install https://github.com/RobinALG87/MnemoCore-Persistent-Cog
 **Cursor:** use the [MCP entry](#any-mcp-client) below. An entry that only reads is packed as a plugin in [`plugins/cursor`](plugins/cursor/mcp.json).
 
 - **The agent can only read until you turn on saving.** In Claude Code, add `--config allow_write=true` to the install command, or change the setting later with `/plugin configure mnemocore@mnemocore`. For the others, use the MCP entry below, which turns it on.
-- **Memories come with each prompt.** The plugins for Claude Code, Codex and Gemini CLI search for every prompt and give the model what matches, up to about 800 tokens that stay in the conversation. If you want the agent to decide when to search, use the MCP entry instead of the plugin.
+- **Memories come with each prompt.** The plugins for Claude Code, Codex and Gemini CLI search for every prompt and give the model what matches, up to 2,500 characters that stay in the conversation (about 800 tokens of English, more for code). If you want the agent to decide when to search, use the MCP entry instead of the plugin.
 
 <!-- LEAD: the recall hook is being improved after the four parallel parts. Check the 800 tokens and the sentence above against the new hook. -->
 
@@ -104,6 +104,8 @@ Remembered 3f49f95f… [fact] (status=active): The staging API listens on port 9
 Possible earlier value a501d01e… (2027-01-01): The staging API listens on port 8080.
 
 $ mnemocore supersede a501d01e… --replacement-id 3f49f95f…
+Superseded a501d01e… -> 5bdfb020…: The staging API listens on port 9090.
+
 $ mnemocore recall "which port does staging use?"
 5bdfb020… [fact] score=0.310: The staging API listens on port 9090.
 
@@ -112,7 +114,7 @@ $ mnemocore history 5bdfb020…
     a501d01e… [superseded]: The staging API listens on port 8080.
 ```
 
-The ids and the output are shortened here; type the whole id. From Python:
+The ids and the output are shortened here; type the whole id. The corrected memory has an id of its own. From Python:
 
 ```python
 from mnemocore import MemoryScope, SyncHybridMemoryRuntime
@@ -130,14 +132,14 @@ with SyncHybridMemoryRuntime.open("demo.db", scope=scope) as memory:
 - **A corrected value stops answering but can still be read.** Search gives the current value, and the history keeps the old one. The Python API can ask what was true, or what was known, at a given time.
 - **It points to values that may be out of date.** Saving a fact names an older memory that gives the same thing another value, and a search result can point to a newer memory on the same subject. These are hints, and nothing is replaced by itself.
 - **It follows sources.** A note that was derived from other memories is flagged when one of them has since been replaced, quarantined or forgotten, also if the value has changed back.
-- **Stored text is treated as data, not as instructions.** The agent gets it in a marked frame, without hidden characters or forged frame ends. Memories imported without a signature carry a mark.
+- **Stored text is treated as data, not as instructions.** By default it reaches the agent marked as data, without hidden characters or forged frame ends. Memories imported without a signature carry a mark.
 - **You can check it and delete from it.** Every change is in a hash-chained journal that `mnemocore verify` checks. `mnemocore erase` removes the text from the file itself, and the journal stays valid.
 
 ## Results
 
 ### MemROI, measured on 8.4.0
 
-[MemROI](https://huggingface.co/spaces/memroi/memroi-leaderboard) compares how many facts an agent gets right with a memory system, and what that costs. Another project runs it. These results are from 2026-12-31 and MnemoCore **8.4.0**. **9.0 has not been measured.**
+[MemROI](https://huggingface.co/spaces/memroi/memroi-leaderboard) compares how many facts an agent gets right with a memory system, and what that costs. Another project runs it, and its maintainer also makes LedgerMind, the system that leads at k = 10. These results are from 2026-12-31 and MnemoCore **8.4.0**. **9.0 has not been measured.**
 
 | MnemoCore 8.4.0, MemROI `v9-season1` | Result | Place among 15 memory systems |
 | --- | ---: | --- |
@@ -145,7 +147,7 @@ with SyncHybridMemoryRuntime.open("demo.db", scope=scope) as memory:
 | Index at k = 1 | 52.65 | 1st (2nd: LedgerMind 5.10.0, 44.18) |
 | Index at k = 10 | 52.65 | 2nd (1st: LedgerMind 5.10.0, 56.83) |
 
-**k is the price of the agent model divided by the price of the memory model.** At k = 1, both cost the same, as in the measurement. At k = 10, the setting that the page opens with, the memory model costs a tenth. MnemoCore uses no memory model, so its index stays the same, while systems that use one gain. MnemoCore is first up to a k of about 3.
+**k is the price of the agent model divided by the price of the memory model.** At k = 1, both cost the same, as in the measurement. At k = 10, the setting that the page opens with, the memory model costs a tenth. MnemoCore uses no memory model, so its index stays the same, while systems that use one gain. All figures here use the page's default penalty for wrong answers. With it, MnemoCore is first up to a k of about 3. With half the penalty, LedgerMind is first already at k = 2. With twice the penalty, MnemoCore stays first.
 
 The test has 24 tasks and five runs for each system, and its tasks are public. Single runs gave MnemoCore an index between 48.3 and 56.0, so small differences say little.
 
