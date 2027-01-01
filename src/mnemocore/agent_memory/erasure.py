@@ -533,6 +533,16 @@ def _component(
         else:
             adjacency.setdefault(source_id, set()).add(target_id)
             adjacency.setdefault(target_id, set()).add(source_id)
+    # A merged memory and the one it was merged into hold the same text.
+    for merged_id, payload_json in connection.execute(
+        "SELECT memory_id, payload_json FROM memory_events "
+        "WHERE scope_key = ? AND event_type = 'forgotten'",
+        (scope_key,),
+    ):
+        merged_into = json.loads(payload_json).get("merged_into")
+        if isinstance(merged_into, str):
+            adjacency.setdefault(merged_id, set()).add(merged_into)
+            adjacency.setdefault(merged_into, set()).add(merged_id)
     # Also inspect metadata_json provenance.derived_from in the same scope so
     # metadata-only derived children (e.g. from bundle imports without explicit
     # memory_relations rows) are always included, matching trace_downstream().

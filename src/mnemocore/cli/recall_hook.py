@@ -50,6 +50,7 @@ from mnemocore.mcp.v3_stdio import (
     _local_short_id_map,
     _render_entry_lines,
     inert,
+    shown_ids,
 )
 
 DEFAULT_OUTPUT_CHARS = 2_500
@@ -1157,11 +1158,7 @@ async def _recall_asks(
             (first_of_all if asking else rest).append((ask, hits))
         if len(first_of_all) < 2:
             return None
-        entry_ids = list(
-            dict.fromkeys(
-                str(hit["id"]) for _, hits in (*first_of_all, *rest) for hit in hits
-            )
-        )
+        entry_ids = shown_ids(hit for _, hits in (*first_of_all, *rest) for hit in hits)
         id_map = await server._memory.unique_short_ids(entry_ids)
     finally:
         await server.close()
@@ -1264,11 +1261,9 @@ async def recall_for_prompt(
         )
         if filtered is None:
             return ""
-        entry_ids = [
-            str(entry["id"])
-            for entry in (*filtered["results"], *filtered.get("later_related", ()))
-            if isinstance(entry.get("id"), str)
-        ]
+        entry_ids = shown_ids(
+            (*filtered["results"], *filtered.get("later_related", ()))
+        )
         id_map = await server._memory.unique_short_ids(entry_ids)
     finally:
         await server.close()

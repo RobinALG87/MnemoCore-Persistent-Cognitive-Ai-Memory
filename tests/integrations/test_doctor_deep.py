@@ -84,7 +84,7 @@ def test_deep_review_is_scoped_read_only_and_content_free(tmp_path: Path) -> Non
     assert care["potential_contradictions"] == care["duplicate_groups"] == 1
     findings = {s["reason"]: set(s["memory_ids"]) for s in care["suggestions"]}
     assert findings == {
-        "singular_slot_conflict": {first.id, second.id},
+        "different_value": {first.id, second.id},
         "same_kind_and_normalized_text": {a.id, b.id},
     }
     rendered = json.dumps(report) + "\n".join(doctor.format_deep_report(report))
@@ -99,6 +99,40 @@ def test_deep_review_is_scoped_read_only_and_content_free(tmp_path: Path) -> Non
         future.id,
     ):
         assert token not in rendered
+
+
+def test_deep_review_finds_each_step_of_a_changed_value_and_a_negation(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "steps.db"
+    with SyncAgentMemory.open(db, scope=SCOPE) as mem:
+        ports = [
+            mem.remember(
+                f"The api port of Zephyr is {port}.",
+                kind=MemoryKind.FACT,
+                observed_at=(utc_now() - timedelta(days=9 - step)).isoformat(),
+            ).id
+            for step, port in enumerate((8080, 9443, 9443, 7000))
+        ]
+        yes, no = [
+            mem.remember(
+                f"Orion feature flags are {state} in production", kind=MemoryKind.FACT
+            ).id
+            for state in ("enabled", "not enabled")
+        ]
+
+    care = doctor.run_doctor(db, SCOPE, deep=True)["deep"]
+
+    found = {
+        (s["reason"], frozenset(s["memory_ids"]))
+        for s in care["suggestions"]
+        if s["action"] == "review_contradiction"
+    }
+    assert found == {
+        ("different_value", frozenset({ports[3], ports[2]})),
+        ("different_value", frozenset({ports[1], ports[0]})),
+        ("polarity_inversion", frozenset({yes, no})),
+    }
 
 
 def test_revalidation_is_manual_and_unavailable_sources_stay_hidden(

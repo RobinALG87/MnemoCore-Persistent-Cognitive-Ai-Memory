@@ -38,7 +38,7 @@ def test_full_statement_finds_an_older_match_and_abstains_on_multiple(
     result = json.loads(_preview(db, NEW, "--json"))
     assert result["previous_id"] == prior.id
     assert result["previous_content"] == OLD and result["proposed_content"] == NEW
-    assert result["reason"] == "singular_slot_conflict"
+    assert result["reason"] == "different_value"
     assert result["requires_approval"] and not result["applied"]
     assert result["scope"]["user_id"] == SCOPE.user_id
     assert "supersede" in result["next_step"]
@@ -49,6 +49,37 @@ def test_full_statement_finds_an_older_match_and_abstains_on_multiple(
     assert result["reason"] == "multiple_matches"
     assert set(result["candidate_ids"]) == {prior.id, second.id}
     assert "previous_id" not in result
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "reason"),
+    [
+        (
+            "The api port of Zephyr is 8080.",
+            "Zephyr api port is now 9443.",
+            "different_value",
+        ),
+        (
+            "Zephyr feature flags are enabled in production",
+            "Zephyr feature flags are not enabled in production",
+            "polarity_inversion",
+        ),
+    ],
+)
+def test_a_new_number_and_a_negation_are_both_found(
+    tmp_path: Path, old: str, new: str, reason: str
+) -> None:
+    db = tmp_path / "found.db"
+    with SyncAgentMemory.open(db, scope=SCOPE) as mem:
+        prior = mem.remember(old, kind=MemoryKind.FACT)
+        # The newest memory about it has ended, so it cannot be what is replaced.
+        mem.remember(
+            old.replace("8080", "1"),
+            kind=MemoryKind.FACT,
+            valid_to=(utc_now() - timedelta(days=1)).isoformat(),
+        )
+    result = json.loads(_preview(db, new, "--json"))
+    assert (result["previous_id"], result["reason"]) == (prior.id, reason)
 
 
 @pytest.mark.parametrize("reply", ["make it 40", "ändra till 40"])

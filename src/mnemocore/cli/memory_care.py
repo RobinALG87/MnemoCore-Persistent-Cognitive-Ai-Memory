@@ -10,9 +10,11 @@ from typing import Any
 from mnemocore.agent_memory._util import iter_chunks
 from mnemocore.agent_memory.admission import _normalize_text, records_valid_at
 from mnemocore.agent_memory.conflicts import (
+    POLARITY_INVERSION,
     STATEFUL_CONTRADICTION_KINDS,
     find_contradictions,
 )
+from mnemocore.agent_memory.earlier import EARLIER_VALUE_REASON, find_earlier_value
 from mnemocore.agent_memory.errors import ScopeError
 from mnemocore.agent_memory.models import MemoryRecord, MemoryScope, utc_now
 from mnemocore.agent_memory.sqlite_codecs import _row_to_record
@@ -126,10 +128,19 @@ def scan_memory_care(
         if len(ids) > 1:
             suggest("review_duplicates", "same_kind_and_normalized_text", ids)
     for i, newer in enumerate(candidates):
-        for match in find_contradictions(
-            newer.content, candidates[i + 1 :], kind=newer.kind
-        ):
-            suggest("review_contradiction", match.reason, [newer.id, match.memory_id])
+        older = candidates[i + 1 :]
+        earlier = find_earlier_value(newer.content, older)
+        if earlier is not None:
+            suggest(
+                "review_contradiction", EARLIER_VALUE_REASON, [newer.id, earlier.id]
+            )
+        for match in find_contradictions(newer.content, older, kind=newer.kind):
+            if match.reason == POLARITY_INVERSION and (
+                earlier is None or match.memory_id != earlier.id
+            ):
+                suggest(
+                    "review_contradiction", match.reason, [newer.id, match.memory_id]
+                )
 
     return {
         "active_indexed": len(indexed),

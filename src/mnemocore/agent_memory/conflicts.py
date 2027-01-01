@@ -40,6 +40,9 @@ from .models import MemoryKind, MemoryRecord, MemoryScope, MemoryStatus
 if TYPE_CHECKING:
     from .client import AgentMemory
 
+#: The reason for a statement that says yes where another says no.
+POLARITY_INVERSION = "polarity_inversion"
+
 STATEFUL_CONTRADICTION_KINDS: frozenset[MemoryKind] = frozenset(
     {
         MemoryKind.FACT,
@@ -613,7 +616,7 @@ def _score_pair(
             return ContradictionCandidate(
                 memory_id=candidate.id,
                 confidence=round(conf, 4),
-                reason="polarity_inversion",
+                reason=POLARITY_INVERSION,
                 shared_entities=shared_entities,
                 target_kind=candidate.kind,
             )

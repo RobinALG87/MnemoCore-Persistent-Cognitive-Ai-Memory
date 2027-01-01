@@ -42,7 +42,9 @@ from mnemocore._surface import (
     downstream_notice_fields,
     export_jsonl_records_sync,
     fetch_source_revisions_sync,
+    find_possible_earlier,
     list_all_sync,
+    replace_with_stored,
     run_sync,
     serialize_block,
     serialize_history_entry,
@@ -62,6 +64,7 @@ from mnemocore.agent_memory import (
     MemoryConflictError,
     MemoryKind,
     MemoryNotFoundError,
+    MemoryRecord,
     MemoryScope,
     MemoryStatus,
     SourceTrust,
@@ -304,6 +307,26 @@ class _Parser(argparse.ArgumentParser):
         super().__init__(*args, **kwargs)
 
 
+class _InsteadOfContent(argparse.Action):
+    """An option that makes the positional ``content`` unnecessary.
+
+    Up to Python 3.11 a positional with ``nargs="?"`` is lost when it follows an
+    option, so the content is required until this option is read.
+    """
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        setattr(namespace, self.dest, values)
+        for action in parser._actions:
+            if action.dest == "content":
+                action.nargs, action.required = "?", False
+
+
 class _RootParser(_Parser):
     """The top level: commands in groups, and a hint for a misspelled one."""
 
@@ -441,6 +464,15 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_options(p_supersede, suppress_defaults=True)
     p_supersede.add_argument("memory_id", help="ID of the active memory to replace.")
     p_supersede.add_argument("content", help="The complete new statement.")
+    p_supersede.add_argument(
+        "--replacement-id",
+        action=_InsteadOfContent,
+        default=None,
+        help=(
+            "Instead of content: ID of an active memory of the same kind that holds "
+            "the new statement already. It is merged, so that one copy is left."
+        ),
+    )
     p_supersede.add_argument(
         "--effective-at",
         default=None,
@@ -1264,6 +1296,31 @@ def _marked_content(content: str, revision: SourceRevision | None = None) -> str
     return safe
 
 
+def _possible_earlier(
+    memory: SyncAgentMemory, record: MemoryRecord
+) -> dict[str, Any] | None:
+    """Name the older value that *record*, just saved, may replace."""
+    try:
+        earlier = run_sync(memory, lambda client: find_possible_earlier(client, record))
+    except Exception:
+        # The memory is stored. A failed lookup only means that there is no hint.
+        return None
+    if earlier is None:
+        return None
+    command = (
+        "supersede EARLIER_ID --replacement-id NEW_ID"
+        if earlier.kind is record.kind
+        else "forget EARLIER_ID"
+    )
+    return {
+        "possible_earlier": v3_stdio.describe_earlier(earlier, earlier.id),
+        "next": (
+            f"If the new memory replaces it, run 'mnemocore {command}'. "
+            "If both hold, do nothing."
+        ),
+    }
+
+
 def _format_jsonl_records(records: Sequence[Mapping[str, Any]]) -> str:
     """Serialize exported memory records as deterministic UTF-8 JSONL."""
     return "".join(
@@ -1392,16 +1449,21 @@ def main(
                         valid_from=args.valid_from,
                         valid_to=args.valid_to,
                     )
+                earlier = _possible_earlier(memory, record)
             payload = serialize_record(record)
-            _emit(
-                out,
-                payload,
-                as_json=as_json,
-                text_lines=[
-                    f"Remembered {record.id} [{record.kind.value}] (status={record.status.value}): "
-                    + _marked_content(record.content)
-                ],
-            )
+            lines = [
+                f"Remembered {record.id} [{record.kind.value}] (status={record.status.value}): "
+                + _marked_content(record.content)
+            ]
+            if earlier is not None:
+                payload.update(earlier)
+                older = earlier["possible_earlier"]
+                lines += [
+                    f"Possible earlier value {older['id']} ({older['date']}): "
+                    + _marked_content(older["content"]),
+                    earlier["next"],
+                ]
+            _emit(out, payload, as_json=as_json, text_lines=lines)
             return 0
 
         if args.command == "suggest-update":
@@ -1418,22 +1480,45 @@ def main(
 
         if args.command == "supersede":
             metadata = _parse_metadata_option(args.metadata)
+            if args.replacement_id is not None and (
+                args.content is not None
+                or metadata is not None
+                or args.confidence != 1.0
+            ):
+                raise ValueError(
+                    "--replacement-id cannot be combined with a content, "
+                    "--metadata or --confidence"
+                )
             with SyncAgentMemory.open(db_path, scope=scope) as memory:
                 record = run_sync(
                     memory,
-                    lambda client: supersede_memory(
-                        client,
-                        args.memory_id,
-                        args.content,
-                        effective_at=args.effective_at,
-                        reason=args.reason,
-                        metadata=metadata,
-                        confidence=args.confidence,
-                        idempotency_key=args.idempotency_key,
+                    lambda client: (
+                        supersede_memory(
+                            client,
+                            args.memory_id,
+                            args.content,
+                            effective_at=args.effective_at,
+                            reason=args.reason,
+                            metadata=metadata,
+                            confidence=args.confidence,
+                            idempotency_key=args.idempotency_key,
+                        )
+                        if args.replacement_id is None
+                        else replace_with_stored(
+                            client,
+                            args.memory_id,
+                            args.replacement_id,
+                            effective_at=args.effective_at,
+                            reason=args.reason,
+                            idempotency_key=args.idempotency_key,
+                        )
                     ),
                 )
                 downstream = collect_active_downstream_sync(
-                    memory, args.memory_id, replaced_by=record.id
+                    memory,
+                    args.memory_id,
+                    replaced_by=record.id,
+                    merged_id=args.replacement_id,
                 )
             notice = downstream_notice_fields(downstream)
             lines = [

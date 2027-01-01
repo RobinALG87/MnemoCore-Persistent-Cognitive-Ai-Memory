@@ -12,7 +12,7 @@ import sqlite3
 import stat
 import sys
 import tempfile
-from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -43,6 +43,8 @@ from mnemocore._surface import (
     compile_context,
     downstream_notice_fields,
     fetch_source_revisions,
+    find_possible_earlier,
+    replace_with_stored,
     serialize_block,
     serialize_history_entry,
     serialize_later_related,
@@ -64,6 +66,7 @@ from mnemocore.agent_memory import (
     AgentMemory,
     AgentMemoryError,
     MemoryKind,
+    MemoryRecord,
     MemoryScope,
     MemoryStatus,
     OutcomeSource,
@@ -74,6 +77,7 @@ from mnemocore.agent_memory.admission import (
     AdmissionFilter,
     _scan_metadata_for_secrets,
     admit_or_skip,
+    came_back,
     earlier_write,
     records_valid_at,
 )
@@ -610,6 +614,17 @@ _POSITIONAL_HIT_KEYS = ("id", "observed_at", "kind")
 _EXCLUDED_HIT_KEYS = frozenset({"id", "observed_at", "kind", "content", "score"})
 _HEX32_ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")
 _SHORT_ID_MIN_LEN = 8
+_MAX_SHORT_SOURCES = 16
+_EARLIER_CHARS = 160
+_EARLIER_NEXT = (
+    "If this replaces possible_earlier, call memory_supersede with its id as "
+    "memory_id and this id as replacement_id. If both hold, do nothing."
+)
+#: A replacement would take the older kind, and a rule could stop being one.
+_EARLIER_OTHER_KIND_NEXT = (
+    "If this replaces possible_earlier, call memory_forget with its id. "
+    "If both hold, do nothing."
+)
 _TIMESTAMP_RENDER_KEYS = ("observed_at", "valid_from", "valid_to", "created_at")
 #: Boundaries, where the date alone can name the wrong day.
 _BOUNDARY_KEYS = frozenset({"valid_from", "valid_to"})
@@ -805,6 +820,44 @@ def _format_content_lines(content: str) -> list[str]:
     return [f"  {line}" for line in inert(content).split("\n")]
 
 
+def _sources_of(entry: Mapping[str, Any]) -> list[str]:
+    """Return ``metadata.provenance.derived_from`` if it is a list of ids."""
+    found: Any = entry
+    for key in ("metadata", "provenance", "derived_from"):
+        found = found.get(key) if isinstance(found, Mapping) else None
+    if isinstance(found, (list, tuple)) and all(isinstance(v, str) for v in found):
+        return list(found)
+    return []
+
+
+def shown_ids(entries: Iterable[Mapping[str, Any]]) -> list[str]:
+    """Return the ids that the text of *entries* shows and that can be shortened."""
+    ids: list[Any] = []
+    for entry in entries:
+        # A bundle can name thousands of sources; the rest are shown in full.
+        ids += entry.get("id"), *_sources_of(entry)[:_MAX_SHORT_SOURCES]
+    return list(dict.fromkeys(value for value in ids if isinstance(value, str)))
+
+
+def _with_sources_first(
+    entry: Mapping[str, Any], id_map: Mapping[str, str] | None
+) -> Mapping[str, Any]:
+    """Return *entry* with ``derived_from`` as a field of its own, in short ids."""
+    sources = _sources_of(entry)
+    if not sources or "derived_from" in entry:
+        return entry
+    metadata = dict(entry["metadata"])
+    provenance = dict(metadata.pop("provenance"))
+    del provenance["derived_from"]
+    if provenance:
+        metadata["provenance"] = provenance
+    shown = {key: value for key, value in entry.items() if key != "metadata"}
+    shown["derived_from"] = [(id_map or {}).get(source, source) for source in sources]
+    if metadata:
+        shown["metadata"] = metadata
+    return shown
+
+
 def _render_entry_lines(
     prefix: str,
     entry: Mapping[str, Any],
@@ -813,6 +866,7 @@ def _render_entry_lines(
     id_map: Mapping[str, str] | None = None,
     time_maps: Mapping[str, Mapping[str, str]] | None = None,
 ) -> list[str]:
+    entry = _with_sources_first(entry, id_map)
     parts = [prefix]
     for key in _POSITIONAL_HIT_KEYS:
         value = entry.get(key)
@@ -867,11 +921,7 @@ def render_search_text(
     all_entries = [*results, *later_related]
 
     resolved_id_map: Mapping[str, str] = (
-        id_map
-        if id_map is not None
-        else _local_short_id_map(
-            [e["id"] for e in all_entries if isinstance(e.get("id"), str)]
-        )
+        id_map if id_map is not None else _local_short_id_map(shown_ids(all_entries))
     )
     time_maps = {
         tkey: _adaptive_time_map(all_entries, tkey) for tkey in _TIMESTAMP_RENDER_KEYS
@@ -1006,12 +1056,9 @@ def _server_instructions(
         )
     else:
         parts.append(
-            "Save durable information with memory_remember, one statement per "
-            "memory: kind 'fact' for a value that can change later, 'preference', "
-            "'decision' or 'procedure' where they fit, 'observation' for events. "
-            "When a stored fact changes, call memory_supersede with its id instead "
-            "of saving a second fact, so that search returns only the current value "
-            "and the old one stays in the history."
+            "Save durable information with memory_remember. When a stored value "
+            "changes, call memory_supersede, so that search returns only the current "
+            "one and the old one stays in the history."
         )
         if admission_mode != "off":
             parts.append(
@@ -1363,36 +1410,38 @@ def _tool_definitions(
                 {
                     "name": "memory_remember",
                     "description": (
-                        "Save a memory in the bound scope. Pass 'keywords' (3-8 synonyms/"
-                        "categories not in content) to improve recall."
+                        "Save one statement per memory. If it changes something already "
+                        "stored, call memory_supersede instead. Pass 'keywords' (3-8 "
+                        "synonyms/categories not in content) to improve recall."
                     ),
                     "inputSchema": {
                         "type": "object",
                         "properties": {
                             "content": {
                                 "type": "string",
-                                "description": "Memory text.",
+                                "description": (
+                                    "Name the thing it is about and its value, so that it "
+                                    "can be read alone."
+                                ),
                             },
                             "kind": {
                                 "type": "string",
                                 "enum": kinds,
                                 "default": "observation",
-                                "description": "Memory kind.",
+                                "description": (
+                                    "fact: a value that can change; preference, decision, "
+                                    "procedure: a rule from now on; observation: something "
+                                    "that happened; episode: a finished session."
+                                ),
                             },
-                            "metadata": {
-                                "type": "object",
-                                "description": "Optional JSON metadata.",
-                            },
+                            "metadata": {"type": "object"},
                             "confidence": {
                                 "type": "number",
                                 "minimum": 0.0,
                                 "maximum": 1.0,
                                 "default": 1.0,
                             },
-                            "idempotency_key": {
-                                "type": "string",
-                                "description": "Optional idempotency key.",
-                            },
+                            "idempotency_key": {"type": "string"},
                             "keywords": {
                                 "type": "array",
                                 "maxItems": MAX_RECALL_KEYWORDS,
@@ -1400,15 +1449,14 @@ def _tool_definitions(
                                     "type": "string",
                                     "maxLength": MAX_KEYWORD_CHARS,
                                 },
-                                "description": "Optional recall keywords.",
                             },
                             "valid_from": {
                                 "type": "string",
-                                "description": "Optional ISO-8601 start time.",
+                                "description": "ISO-8601 start time.",
                             },
                             "valid_to": {
                                 "type": "string",
-                                "description": "Optional ISO-8601 end time (exclusive).",
+                                "description": "ISO-8601 end time (exclusive).",
                             },
                             "source_ids": {
                                 "type": "array",
@@ -1416,8 +1464,8 @@ def _tool_definitions(
                                 "maxItems": MAX_OBSERVATION_IDS,
                                 "items": {"type": "string", "minLength": 1},
                                 "description": (
-                                    "Optional active source memory IDs for provenance/"
-                                    "staleness (not with valid_from/valid_to)."
+                                    "Active source memory IDs for provenance/staleness "
+                                    "(not with valid_from/valid_to)."
                                 ),
                             },
                         },
@@ -1429,7 +1477,7 @@ def _tool_definitions(
                     "name": "memory_supersede",
                     "description": (
                         "Replace an active memory (except 'episode') when a value changes; "
-                        "keeps history, returns new record with 'superseded_id' and any "
+                        "keeps history, returns 'superseded_id' and any "
                         "affected_downstream_ids."
                     ),
                     "inputSchema": {
@@ -1437,24 +1485,25 @@ def _tool_definitions(
                         "properties": {
                             "memory_id": {
                                 "type": "string",
-                                "description": "Active memory ID (or unique prefix) to replace.",
+                                "description": "Active memory ID or unique prefix.",
                             },
                             "content": {
                                 "type": "string",
                                 "description": "Complete new statement.",
                             },
+                            "replacement_id": {
+                                "type": "string",
+                                "description": (
+                                    "Instead of content: an active memory of the same "
+                                    "kind that holds the new statement already."
+                                ),
+                            },
                             "effective_at": {
                                 "type": "string",
-                                "description": "Optional ISO-8601 effective time (default: now).",
+                                "description": "ISO-8601 time (default: now).",
                             },
-                            "reason": {
-                                "type": "string",
-                                "description": "Optional change reason.",
-                            },
-                            "metadata": {
-                                "type": "object",
-                                "description": "Optional JSON metadata.",
-                            },
+                            "reason": {"type": "string"},
+                            "metadata": {"type": "object"},
                             "keywords": {
                                 "type": "array",
                                 "maxItems": MAX_RECALL_KEYWORDS,
@@ -1462,7 +1511,7 @@ def _tool_definitions(
                                     "type": "string",
                                     "maxLength": MAX_KEYWORD_CHARS,
                                 },
-                                "description": "Optional recall keywords (old ones not carried over).",
+                                "description": "Old ones are not carried over.",
                             },
                             "confidence": {
                                 "type": "number",
@@ -1470,12 +1519,9 @@ def _tool_definitions(
                                 "maximum": 1.0,
                                 "default": 1.0,
                             },
-                            "idempotency_key": {
-                                "type": "string",
-                                "description": "Optional idempotency key.",
-                            },
+                            "idempotency_key": {"type": "string"},
                         },
-                        "required": ["memory_id", "content"],
+                        "required": ["memory_id"],
                         "additionalProperties": False,
                     },
                 },
@@ -1487,12 +1533,9 @@ def _tool_definitions(
                         "properties": {
                             "memory_id": {
                                 "type": "string",
-                                "description": "Memory ID (or unique prefix) to forget.",
+                                "description": "Memory ID or unique prefix.",
                             },
-                            "reason": {
-                                "type": "string",
-                                "description": "Optional reason.",
-                            },
+                            "reason": {"type": "string"},
                         },
                         "required": ["memory_id"],
                         "additionalProperties": False,
@@ -1814,6 +1857,24 @@ def _parse_time_argument(arguments: Mapping[str, Any], key: str) -> str | None:
     return value
 
 
+def describe_earlier(record: MemoryRecord, shown_id: str) -> dict[str, Any]:
+    """Name the memory that a new one may replace; its text is untrusted."""
+    content = inert(record.content)
+    if len(content) > _EARLIER_CHARS:
+        content = content[: _EARLIER_CHARS - 1] + "…"
+    return {
+        "id": shown_id,
+        "date": record.observed_at.date().isoformat(),
+        "content": content,
+        "trust": UNTRUSTED_CONTENT_TRUST_TAG,
+    }
+
+
+def _already_stored(memory_id: str) -> dict[str, Any]:
+    """Answer a write that says what a memory says already."""
+    return {"id": memory_id, "already_stored": True}
+
+
 def _parse_write_arguments(
     arguments: Mapping[str, Any],
 ) -> tuple[dict[str, Any] | None, float, str | None]:
@@ -2116,13 +2177,11 @@ class V3StdioMCPServer:
         For in-process hosts that send text to a model. Resolve handles
         against the whole scope, not just against the current result page.
         """
-        entry_ids = [
-            entry["id"]
-            for group in ("results", "later_related")
-            for entry in (payload.get(group) or ())
-            if isinstance(entry.get("id"), str)
+        entries = [
+            *(payload.get("results") or ()),
+            *(payload.get("later_related") or ()),
         ]
-        id_map = await self._memory.unique_short_ids(entry_ids)
+        id_map = await self._memory.unique_short_ids(shown_ids(entries))
         return render_search_text(payload, id_map=id_map)
 
     async def _stats_payload(self) -> dict[str, Any]:
@@ -2170,6 +2229,57 @@ class V3StdioMCPServer:
             reason = _scan_metadata_for_secrets(metadata)
         if reason is not None:
             raise ValueError(f"Admission rejected memory write: {reason}")
+
+    def _receipt(self, record: MemoryRecord) -> dict[str, Any]:
+        """Describe what a write did; the caller has the text already."""
+        if self._response_format == "full":
+            return serialize_record(record)
+        return {
+            "id": record.id,
+            "kind": record.kind.value,
+            "status": record.status.value,
+        }
+
+    async def _remembered(self, record: MemoryRecord) -> dict[str, Any]:
+        """Answer ``memory_remember``, with the older value it may replace."""
+        try:
+            hidden = (
+                await self._memory.hidden_for(self._model_id)
+                if self._model_id
+                else set()
+            )
+            earlier = await find_possible_earlier(
+                self._memory, record, hidden_ids=hidden
+            )
+            if earlier is None:
+                return self._receipt(record)
+            short = await self._memory.unique_short_ids([earlier.id])
+        except Exception:
+            # The memory is stored. A failed lookup only means that there is no hint.
+            return self._receipt(record)
+        return {
+            **self._receipt(record),
+            "possible_earlier": describe_earlier(earlier, short[earlier.id]),
+            "next": (
+                _EARLIER_NEXT
+                if earlier.kind is record.kind
+                else _EARLIER_OTHER_KIND_NEXT
+            ),
+        }
+
+    async def _parse_replacement_id(self, arguments: Mapping[str, Any]) -> str | None:
+        """Return the id of a stored replacement; it brings its own content."""
+        replacement_id = arguments.get("replacement_id")
+        if replacement_id is None:
+            return None
+        if not isinstance(replacement_id, str) or not replacement_id.strip():
+            raise ValueError("'replacement_id' must be a non-empty string")
+        for name in ("content", "metadata", "keywords", "confidence"):
+            # Some clients send the default of the schema along.
+            default = 1.0 if name == "confidence" else None
+            if arguments.get(name) not in (None, default):
+                raise ValueError(f"'replacement_id' cannot be combined with {name!r}")
+        return await self._resolve_memory_id(replacement_id)
 
     def _ensure_tool_allowed(self, tool_name: str) -> None:
         error = self._tool_access_error(tool_name)
@@ -2525,18 +2635,10 @@ class V3StdioMCPServer:
                             status=MemoryStatus.ACTIVE,
                             limit=self._admission_filter.config.dedup_candidate_limit,
                         )
-                        dedup = self._admission_filter.evaluate_dedup(
-                            content, records_valid_at(existing, utc_now())
-                        )
-                        if not dedup.admitted:
-                            detail = (
-                                f" of {dedup.duplicate_of}"
-                                if dedup.duplicate_of
-                                else ""
-                            )
-                            raise ValueError(
-                                f"Admission rejected memory write: {dedup.reason}{detail}"
-                            )
+                        current = records_valid_at(existing, utc_now())
+                        dedup = self._admission_filter.evaluate_dedup(content, current)
+                        if dedup.duplicate_of and not came_back(content, current):
+                            return _already_stored(dedup.duplicate_of)
                 else:
                     self._screen_write(content)
                 record = await self._memory.remember_derived(
@@ -2548,7 +2650,7 @@ class V3StdioMCPServer:
                     confidence=confidence,
                     idempotency_key=idempotency_key,
                 )
-                return serialize_record(record)
+                return await self._remembered(record)
             if self._admission_mode == "strict":
                 admission_result = await admit_or_skip(
                     self._memory,
@@ -2564,13 +2666,12 @@ class V3StdioMCPServer:
                 )
                 if not admission_result.admitted or admission_result.record is None:
                     decision = admission_result.decision
-                    detail = (
-                        f" of {decision.duplicate_of}" if decision.duplicate_of else ""
-                    )
+                    if decision.duplicate_of:
+                        return _already_stored(decision.duplicate_of)
                     raise ValueError(
-                        f"Admission rejected memory write: {decision.reason}{detail}"
+                        f"Admission rejected memory write: {decision.reason}"
                     )
-                return serialize_record(admission_result.record)
+                return await self._remembered(admission_result.record)
             self._screen_write(content)
             record = await self._memory.remember(
                 content,
@@ -2581,38 +2682,56 @@ class V3StdioMCPServer:
                 valid_from=valid_from,
                 valid_to=valid_to,
             )
-            return serialize_record(record)
+            return await self._remembered(record)
 
         if name == "memory_supersede":
             memory_id = arguments.get("memory_id")
             if not isinstance(memory_id, str) or not memory_id.strip():
                 raise ValueError("'memory_id' must be a non-empty string")
             resolved_id = await self._resolve_memory_id(memory_id)
-            content = arguments.get("content")
-            if not isinstance(content, str) or not content.strip():
-                raise ValueError("'content' must be a non-empty string")
             reason = arguments.get("reason")
             if reason is not None and (
                 not isinstance(reason, str) or not reason.strip()
             ):
                 raise ValueError("'reason' must be a non-empty string when provided")
             metadata, confidence, idempotency_key = _parse_write_arguments(arguments)
-            self._screen_write(content, metadata)
-            record = await supersede_memory(
+            effective_at = _parse_time_argument(arguments, "effective_at")
+            replacement_id = await self._parse_replacement_id(arguments)
+            if replacement_id is not None:
+                record = await replace_with_stored(
+                    self._memory,
+                    resolved_id,
+                    replacement_id,
+                    effective_at=effective_at,
+                    reason=reason,
+                    idempotency_key=idempotency_key,
+                )
+            else:
+                content = arguments.get("content")
+                if not isinstance(content, str) or not content.strip():
+                    raise ValueError(
+                        "'content' must be a non-empty string, unless "
+                        "'replacement_id' is given"
+                    )
+                self._screen_write(content, metadata)
+                record = await supersede_memory(
+                    self._memory,
+                    resolved_id,
+                    content,
+                    effective_at=effective_at,
+                    reason=reason,
+                    metadata=metadata,
+                    confidence=confidence,
+                    idempotency_key=idempotency_key,
+                )
+            downstream = await collect_active_downstream(
                 self._memory,
                 resolved_id,
-                content,
-                effective_at=_parse_time_argument(arguments, "effective_at"),
-                reason=reason,
-                metadata=metadata,
-                confidence=confidence,
-                idempotency_key=idempotency_key,
-            )
-            downstream = await collect_active_downstream(
-                self._memory, resolved_id, replaced_by=record.id
+                replaced_by=record.id,
+                merged_id=replacement_id,
             )
             return {
-                **serialize_record(record),
+                **self._receipt(record),
                 "superseded_id": resolved_id,
                 **downstream_notice_fields(downstream),
             }
@@ -2631,7 +2750,7 @@ class V3StdioMCPServer:
             record = await self._memory.forget(resolved_id, reason=reason)
             downstream = await collect_active_downstream(self._memory, resolved_id)
             return {
-                **serialize_record(record),
+                **self._receipt(record),
                 **downstream_notice_fields(downstream),
             }
 
