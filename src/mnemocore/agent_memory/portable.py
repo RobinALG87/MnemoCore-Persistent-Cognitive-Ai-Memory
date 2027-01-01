@@ -18,6 +18,7 @@ from ._util import key_to_bytes
 from .admission import AdmissionConfig, AdmissionFilter
 from .blocks import (
     _BLOCK_WRITTEN,
+    _MAX_CHAR_LIMIT,
     _append_block_journal_entry,
     _ensure_blocks_table,
     _get_block_owner,
@@ -49,6 +50,7 @@ from .models import (
 )
 from .provenance import MAX_CAVEAT_COUNT, Provenance, SourceTrust
 from .sqlite_codecs import _timestamp_from_storage, _timestamp_to_storage
+from .sqlite_relations import _RELATION_TYPE_RE
 from .sqlite_revision import derivation_lineage
 from .sqlite_writes import _canonical_json, _record_observation_payload
 from .tx import write_tx
@@ -60,11 +62,14 @@ BUNDLE_FORMAT = "mnemocore.portable/1"
 # (P1-1): unsigned imports can never raise trust above DERIVED_SUMMARY and are
 # always marked as imported-untrusted.
 IMPORTED_UNTRUSTED_CAVEAT = "imported-untrusted"
+_BLOCK_MARK = f"[{IMPORTED_UNTRUSTED_CAVEAT}]"
 
 _MILLI_SENTINEL = "__mnemocore_milli__"
 # Floats that whole thousandths cannot represent exactly travel as decimal text.
 _FLOAT_SENTINEL = "__mnemocore_float__"
 _FLOAT_TEXT_RE = re.compile(r"-?\d{1,17}(?:\.\d{1,24})?(?:e[+-]?\d{1,3})?")
+# An id can hold two memory ids, as in "a:derived_from:b".
+_RELATION_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,256}")
 _SECRET_SCAN_OVERLAP = 4_096
 _EXCLUDED_EXPORT_STATUSES = (
     MemoryStatus.FORGOTTEN.value,
@@ -1123,6 +1128,8 @@ def _validate_and_prepare_relations(
         if not isinstance(entry, Mapping):
             raise BundleError(f"{loc} must be a mapping")
         rel_id = _require_non_empty_str(entry.get("id"), f"{loc}.id")
+        if not _RELATION_ID_RE.fullmatch(rel_id):
+            raise BundleError(f"{loc}.id is not a valid relation id")
         if rel_id in seen_ids:
             raise BundleError(f"duplicate relation id {rel_id!r} in bundle")
         seen_ids.add(rel_id)
@@ -1131,6 +1138,9 @@ def _validate_and_prepare_relations(
         relation_type = _require_non_empty_str(
             entry.get("relation_type"), f"{loc}.relation_type"
         )
+        if not _RELATION_TYPE_RE.fullmatch(relation_type):
+            # The timeline shows both as they are, so neither may be free text.
+            raise BundleError(f"{loc}.relation_type is not a valid relation type")
         if not allow_secrets:
             _check_secret_string(relation_type, f"{loc}.relation_type")
         valid_from_str = _parse_optional_timestamp(
@@ -1156,6 +1166,19 @@ def _validate_and_prepare_relations(
             )
         )
     return prepared
+
+
+def _marked_block_value(value: str) -> str:
+    """Return *value* with the mark on its first line and every other line quoted.
+
+    A block has no caveats, and the session brief, the compiled context and every list
+    show its text as it is. So the mark goes into the text. Without the quotes a line
+    could pass for a heading or a standing rule of the user.
+    """
+    lines = value.splitlines()
+    if lines[:1] == [_BLOCK_MARK] and all(line.startswith("> ") for line in lines[1:]):
+        return value
+    return "\n".join((_BLOCK_MARK, *(f"> {line}" for line in lines)))
 
 
 def _validate_and_prepare_blocks(
@@ -1478,8 +1501,10 @@ def import_bundle(
     An unsigned bundle may create new writable blocks (creating a ``read_only``
     block requires a verified ``signing_key``) and never overwrites an existing
     block whose content differs: such blocks are left untouched and counted in
-    ``ImportReport.blocks_skipped``. Existing records (including forgotten or
-    superseded rows) are skipped and counted in ``skipped_existing``; IDs
+    ``ImportReport.blocks_skipped``. The text of an unsigned block gets
+    ``[imported-untrusted]`` as its first line and ``> `` before every other line,
+    and its ``char_limit`` grows if that needs the room. Existing records (including
+    forgotten or superseded rows) are skipped and counted in ``skipped_existing``; IDs
     tombstoned by physical erasure in the destination scope's audit journal are
     never resurrected and are counted in ``skipped_erased``. A verified
     ``signing_key`` or an explicit
@@ -1861,6 +1886,14 @@ def import_bundle(
             updated_at,
             owner,
         ) in prepared_blocks:
+            as_sent = (value, char_limit)
+            if not bundle_attested:
+                value = _marked_block_value(value)
+                char_limit = max(char_limit, len(value))
+                if char_limit > _MAX_CHAR_LIMIT:
+                    raise BundleError(
+                        f"block {label!r} is too long to mark as imported"
+                    )
             existing_block = conn.execute(
                 """
                 SELECT value, description, char_limit, read_only, version
@@ -1923,9 +1956,9 @@ def import_bundle(
                 continue
 
             same_content = (
-                str(existing_block[0]) == value
+                (str(existing_block[0]), int(existing_block[2]))
+                in (as_sent, (value, char_limit))
                 and str(existing_block[1]) == description
-                and int(existing_block[2]) == char_limit
                 and bool(existing_block[3]) == read_only
             )
             if same_content:
