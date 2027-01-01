@@ -192,6 +192,16 @@ The plain-text answer is not loss-free, and it is the whole answer: a compact
 response has no `structuredContent`, since some clients would show the model
 that instead. `response_format="full"` returns exact JSON.
 
+Since 9.0 every MCP tool that returns stored text answers this way in the compact
+format, and one rule (`escape_tags()` in `agent_memory/untrusted.py`) escapes the
+tags that clients give a meaning, such as `<system-reminder>`, `</tool_result>`,
+`<invoke>`, `<user>` and `<|im_start|>`, in MCP answers, the recall hook,
+`session-brief`, `compile-context` and `suggest-update`. Other tags are left as
+written. `response_format="full"` and the Python API return stored text unescaped:
+escape it before a model reads it, for example with `render_compact()`. The list
+covers known clients and is a second line of defence. It does not make stored text
+trustworthy.
+
 ## Read-only `is_ready()` check (v8.0.0)
 
 `recall_hook.is_ready()` delegates to `schema._is_up_to_date()` and never
