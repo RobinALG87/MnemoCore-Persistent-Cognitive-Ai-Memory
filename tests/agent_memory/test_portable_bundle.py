@@ -859,7 +859,9 @@ def test_unsigned_import_marks_memories_that_carry_no_provenance(
         unsigned = src.export_bundle()
         signed = src.export_bundle(signing_key="key")
     empty = copy.deepcopy(unsigned)
-    empty["body"]["memories"][0]["metadata"] = {"provenance": None}
+    for entry in empty["body"]["memories"]:
+        if entry["id"] == plain.id:
+            entry["metadata"] = {"provenance": None}
     empty["body_sha256"] = canonical_sha256(empty["body"])
 
     for name, bundle in (("unsigned", unsigned), ("null", empty)):
