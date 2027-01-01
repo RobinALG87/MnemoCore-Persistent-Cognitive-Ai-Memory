@@ -614,7 +614,7 @@ def test_stdio_mcp_admission_modes_and_db_directory_error(
     assert res_content[2]["result"]["isError"] is False
     assert res_content[3]["result"]["isError"] is False
 
-    # --admission strict also blocks near-duplicates
+    # --admission strict also answers a duplicate without storing it again
     strict_reqs = [
         {
             "jsonrpc": "2.0",
@@ -647,13 +647,10 @@ def test_stdio_mcp_admission_modes_and_db_directory_error(
         == 0
     )
     res_strict = _decode_ndjson(out_strict.getvalue())
-    assert res_strict[0]["result"]["isError"] is True
-    assert "near_duplicate" in res_strict[0]["result"]["content"][0]["text"]
+    assert res_strict[0]["result"]["isError"] is False
+    assert res_strict[0]["result"]["structuredContent"]["already_stored"] is True
     assert res_strict[1]["result"]["isError"] is False
-    assert (
-        res_strict[1]["result"]["structuredContent"]["trust"]
-        == "untrusted-stored-content"
-    )
+    assert res_strict[1]["result"]["structuredContent"]["status"] == "active"
 
 
 def test_stdio_mcp_rejects_memory_db_path_cleanly(capsys: Any) -> None:

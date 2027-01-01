@@ -1466,7 +1466,11 @@ def test_mcp_memory_remember_supports_source_ids_end_to_end(tmp_path: Path) -> N
 
     async def run() -> dict[str, Any]:
         server = await V3StdioMCPServer.open(
-            db, scope=SCOPE, allow_write=True, admission_mode="strict"
+            db,
+            scope=SCOPE,
+            allow_write=True,
+            admission_mode="strict",
+            response_format="full",
         )
         try:
             src = await server.call_tool(
@@ -1503,16 +1507,15 @@ def test_mcp_memory_remember_supports_source_ids_end_to_end(tmp_path: Path) -> N
                     "memory_remember",
                     {"content": "No sources note.", "source_ids": []},
                 )
-            # Strict admission still rejects secrets and duplicates on derived writes.
-            with pytest.raises(ValueError, match="Admission rejected"):
-                await server.call_tool(
-                    "memory_remember",
-                    {
-                        "content": "Atlas runbook says to open port 8080.",
-                        "kind": "procedure",
-                        "source_ids": [src["id"]],
-                    },
-                )
+            # Strict admission stores no duplicate of a derived write either.
+            assert await server.call_tool(
+                "memory_remember",
+                {
+                    "content": "Atlas runbook says to open port 8080.",
+                    "kind": "procedure",
+                    "source_ids": [src["id"]],
+                },
+            ) == {"id": derived["id"], "already_stored": True}
 
             await server.call_tool(
                 "memory_supersede",

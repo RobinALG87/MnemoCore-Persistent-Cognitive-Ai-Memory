@@ -42,9 +42,15 @@ from mnemocore.agent_memory import (
     compile_cache_stable_context,
     utc_now,
 )
+from mnemocore.agent_memory.admission import records_valid_at
 from mnemocore.agent_memory.context import (
     neutralize_source_revised_marker,
     source_revision_marker,
+)
+from mnemocore.agent_memory.earlier import (
+    EARLIER_CANDIDATES,
+    find_earlier_value,
+    states_value,
 )
 from mnemocore.agent_memory.errors import ScopeError
 from mnemocore.agent_memory.models import (
@@ -654,6 +660,61 @@ async def supersede_memory(
     )
 
 
+async def replace_with_stored(
+    memory: AgentMemory,
+    memory_id: str,
+    replacement_id: str,
+    *,
+    effective_at: str | None = None,
+    reason: str | None = None,
+    idempotency_key: str | None = None,
+) -> MemoryRecord:
+    """Replace one active fact with another active memory; one copy is left."""
+    replace_with = getattr(memory._store, "supersede_with", None)
+    if not callable(replace_with):
+        raise ValueError("This store cannot replace a memory with a stored one")
+    record: MemoryRecord = await replace_with(
+        memory._scope,
+        memory_id,
+        replacement_id,
+        effective_at=effective_at,
+        reason=reason,
+        idempotency_key=idempotency_key,
+    )
+    return record
+
+
+async def find_possible_earlier(
+    memory: AgentMemory,
+    record: MemoryRecord,
+    *,
+    hidden_ids: AbstractSet[str] = frozenset(),
+) -> MemoryRecord | None:
+    """Return the active memory whose value *record*, just saved, may replace.
+
+    The write is done when this runs, so callers must treat an error as no answer.
+    """
+    now = utc_now()
+    if (
+        record.status is not MemoryStatus.ACTIVE
+        or record.kind in (MemoryKind.OBSERVATION, MemoryKind.EPISODE)
+        or (record.valid_to is not None and record.valid_to <= now)
+        or not states_value(record.content)
+    ):
+        return None
+    hits = await memory.recall(record.content, limit=EARLIER_CANDIDATES)
+    others = [
+        hit.memory
+        for hit in hits
+        if hit.memory.id != record.id
+        and hit.memory.kind is not MemoryKind.EPISODE
+        and hit.memory.id not in hidden_ids
+    ]
+    # A value planned for later does not replace what has ended by then.
+    starts = max(record.valid_from or now, now)
+    return find_earlier_value(record.content, records_valid_at(others, starts))
+
+
 async def verify_integrity(memory: AgentMemory) -> dict[str, Any]:
     """Verify the journal chain and the stored content; ``valid`` needs both.
 
@@ -819,19 +880,38 @@ def downstream_notice_fields(downstream: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+async def _active_dependents(
+    memory: AgentMemory, memory_id: str, replaced_by: str | None
+) -> tuple[str, ...]:
+    trace = getattr(memory, "trace_downstream", None)
+    if not callable(trace):
+        return ()
+    dependents = store_read(memory._store, "trace_dependents")
+    try:
+        if dependents is None:
+            blast = await trace(memory_id)
+        else:
+            blast = await dependents(memory._scope, memory_id, replaced_by=replaced_by)
+    except MemoryNotFoundError:
+        return ()
+    return tuple(blast.active_affected_ids)
+
+
 async def collect_active_downstream(
     memory: AgentMemory,
     memory_id: str,
     *,
     replaced_by: str | None = None,
+    merged_id: str | None = None,
     limit: int = DEFAULT_DOWNSTREAM_LIMIT,
 ) -> dict[str, Any]:
     """Return the active memories that a change to *memory_id* puts in doubt.
 
     They were derived from it or, if it held the current value, from an earlier
     one. What builds on a replacement is left out, because that one still holds.
-    *replaced_by* is the record that ``supersede()`` just made. At most *limit*
-    IDs are given, and ``affected_downstream_total`` is exact.
+    *replaced_by* is the record that ``supersede()`` just made, and *merged_id* the
+    memory that was forgotten because its text is in it. At most *limit* IDs are
+    given, and ``affected_downstream_total`` is exact.
     """
     if (
         isinstance(limit, bool)
@@ -841,19 +921,13 @@ async def collect_active_downstream(
         raise ValueError(
             f"limit must be an integer between 1 and {MAX_DOWNSTREAM_LIMIT}"
         )
-    trace = getattr(memory, "trace_downstream", None)
-    if not callable(trace):
-        return {"affected_downstream_ids": [], "affected_downstream_total": 0}
-    dependents = store_read(memory._store, "trace_dependents")
-    try:
-        if dependents is None:
-            blast = await trace(memory_id)
-        else:
-            blast = await dependents(memory._scope, memory_id, replaced_by=replaced_by)
-    except MemoryNotFoundError:
-        return {"affected_downstream_ids": [], "affected_downstream_total": 0}
-    excluded = {memory_id, replaced_by}
-    active = [mid for mid in blast.active_affected_ids if mid not in excluded]
+    affected = dict.fromkeys(await _active_dependents(memory, memory_id, replaced_by))
+    if merged_id is not None:
+        affected.update(
+            dict.fromkeys(await _active_dependents(memory, merged_id, replaced_by))
+        )
+    excluded = {memory_id, replaced_by, merged_id}
+    active = [mid for mid in affected if mid not in excluded]
     return {
         "affected_downstream_ids": active[:limit],
         "affected_downstream_total": len(active),
@@ -1366,6 +1440,7 @@ def collect_active_downstream_sync(
     memory_id: str,
     *,
     replaced_by: str | None = None,
+    merged_id: str | None = None,
     limit: int = DEFAULT_DOWNSTREAM_LIMIT,
 ) -> dict[str, Any]:
     return run_sync(
@@ -1374,6 +1449,7 @@ def collect_active_downstream_sync(
             client,
             memory_id,
             replaced_by=replaced_by,
+            merged_id=merged_id,
             limit=limit,
         ),
     )

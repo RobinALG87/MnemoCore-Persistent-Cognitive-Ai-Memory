@@ -183,8 +183,8 @@ def test_strict_admission_names_the_duplicate(tmp_path: Path) -> None:
         "--admission",
         "strict",
     )
-    assert result["isError"] is True
-    assert old in result["content"][0]["text"]
+    assert result["isError"] is False
+    assert result["structuredContent"] == {"id": old, "already_stored": True}
 
 
 def test_mcp_remember_accepts_a_validity_interval(tmp_path: Path) -> None:
@@ -198,6 +198,8 @@ def test_mcp_remember_accepts_a_validity_interval(tmp_path: Path) -> None:
             "valid_from": "2025-01-01T00:00:00Z",
             "valid_to": "2027-01-01T00:00:00Z",
         },
+        "--response-format",
+        "full",
     )
     record = result["structuredContent"]
     assert record["valid_from"].startswith("2025-01-01")

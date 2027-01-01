@@ -7,7 +7,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from mnemocore.agent_memory import MemoryKind, MemoryRecord, MemoryScope
-from mnemocore.agent_memory.earlier import MAX_STATEMENT_CHARS, find_earlier_value
+from mnemocore.agent_memory.earlier import (
+    MAX_STATEMENT_CHARS,
+    find_earlier_value,
+    says_otherwise,
+)
 
 SCOPE = MemoryScope(user_id="robin", agent_id="codex", project_id="earlier")
 START = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -98,3 +102,25 @@ def test_a_hostile_text_is_read_in_bounded_time():
     for piece in ("from ", "is a", "a->", "a: ", "1.", "a-", "to ", "=", "9 a/"):
         find_earlier_value((piece * 600)[:MAX_STATEMENT_CHARS], old)
     assert time.perf_counter() - started < 5
+
+
+@pytest.mark.parametrize(
+    ("stored", "answer"),
+    [
+        ("The api port of Zephyr is 9443.", True),
+        ("Zephyr api port: 8080", False),
+        ("The api port of Orion is 8080.", None),
+        ("Zephyr is written in Go.", None),
+        ("The api port of Zephyr is 8080 " + "and so on " * 60, None),
+        # Most words are shared, and neither value is read as one.
+        ("The api port of Zephyr follows the staging config.", True),
+    ],
+)
+def test_whether_a_stored_text_says_something_else(stored, answer):
+    assert says_otherwise("The api port of Zephyr is 8080.", stored) is answer
+
+
+def test_a_number_that_both_share_does_not_hide_another_value():
+    first = "From here on the 3d printer uses a pattern of honeycomb."
+    second = "From here on the 3d printer uses a pattern of gyroid."
+    assert says_otherwise(first, second) is True

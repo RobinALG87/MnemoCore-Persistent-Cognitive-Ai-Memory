@@ -129,6 +129,10 @@ def _read(text: str) -> _Statement:
     )
 
 
+def _coverage(new: _Statement, old: _Statement) -> float:
+    return len(new.about & old.about) / min(len(new.about), len(old.about))
+
+
 def _compare(new: _Statement, old: _Statement) -> tuple[float, bool] | None:
     """Return how much they share and whether the value differs.
 
@@ -137,7 +141,7 @@ def _compare(new: _Statement, old: _Statement) -> tuple[float, bool] | None:
     shared = new.about & old.about
     if len(shared) < MIN_SHARED_WORDS:
         return None
-    coverage = len(shared) / min(len(new.about), len(old.about))
+    coverage = _coverage(new, old)
     both = new.values.keys() & old.values.keys()
     if not both and new.about == old.about and new.one_value and old.one_value:
         return coverage, True  # "5 minutes" and then "60 seconds"
@@ -154,6 +158,28 @@ def _compare(new: _Statement, old: _Statement) -> tuple[float, bool] | None:
         if said and said <= other.about:
             return coverage, False
     return None
+
+
+def states_value(content: str) -> bool:
+    """Whether *content* is a short statement that gives a value."""
+    return len(content) <= MAX_STATEMENT_CHARS and bool(_read(content).values)
+
+
+def says_otherwise(content: str, stored: str) -> bool | None:
+    """Whether *stored* says something else than *content* about the same thing.
+
+    ``None``: it is about something else. In doubt, texts that share most of their
+    words count as different: each may hold a value that is not read as one.
+    """
+    if max(len(content), len(stored)) > MAX_STATEMENT_CHARS:
+        return None
+    new, old = _read(content), _read(stored)
+    shared = new.about & old.about
+    if len(shared) < MIN_SHARED_WORDS or _coverage(new, old) < MIN_COVERAGE:
+        return None
+    found = _compare(new, old)
+    same_value = found is not None and not found[1]
+    return not (same_value and shared in (new.about, old.about))
 
 
 def find_earlier_value(
