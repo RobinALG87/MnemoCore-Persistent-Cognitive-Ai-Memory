@@ -950,7 +950,7 @@ def _remember_many(
 # Unary plus keeps the planner off the (scope_key, status) lifecycle index, which
 # scans every active row in the scope per record; memory_id is the selective key.
 _SELECT_WITH_PRIOR_INTERVAL = """
-    SELECT m.*, prior.known_to AS superseded_at, prior.valid_to AS inherited_valid_to
+    SELECT m.*, prior.known_to AS superseded_at, prior.valid_to AS previous_valid_to
     FROM memories AS m
     LEFT JOIN memory_lifecycle AS prior
       ON m.status = 'superseded'
