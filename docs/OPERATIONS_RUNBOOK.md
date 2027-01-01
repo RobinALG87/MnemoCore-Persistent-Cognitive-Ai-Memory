@@ -63,6 +63,15 @@ mnemocore --db ./memory.db export \
    ```
    Both commands must exit `0` with `chain.valid = true` and `commitments.valid = true`. If you use a keyed audit chain (`hmac_key`), verify with the same key and compare `head_seq`/`head_hash` against your external anchor to detect tail truncation.
 
+### Repairing a Damaged Search Index
+If `doctor` says that only the search index is damaged, no backup is needed:
+```bash
+mnemocore --db ./memory.db repair --dry-run
+mnemocore --db ./memory.db repair
+mnemocore --db ./memory.db doctor
+```
+`repair` refuses when the memories or their audit journal are damaged too; then restore a snapshot. It makes a copy of the database beside it first and removes it after a successful check. With `--keep-copy` that copy stays, and it holds all text, also of memories that are erased later. See [`repair`](CLI.md#repair).
+
 ### Restoring a Signed Portable Bundle
 ```bash
 mnemocore --db ./restored.db import ./backups/scope-bundle.json \
@@ -98,6 +107,7 @@ mnemocore --db ./restored.db verify
 ## 6. Crash, Lock & Contention Troubleshooting
 
 - **Cooperative sidecar lock (`<db>.lock`):** Physical `erase()` and store operations coordinate via `database_operation_lock` (`fcntl.flock` on POSIX, `msvcrt.locking` with bounded exponential backoff + jitter on Windows). Never access `memory.db` with an uncoordinated raw SQLite writer during `erase()`.
+- **"is in use by another program":** the command waited and gave up, and nothing was changed. Run it again, or close the clients that use the database.
 - **Filesystems:** Keep `memory.db` on a local filesystem supporting advisory locking (avoid NFS/SMB for concurrent writers).
 - **Interrupted writes:** All write paths execute inside `write_tx()` (`BEGIN IMMEDIATE` / `SAVEPOINT`), rolling back atomically on failure; re-run `mnemocore --db ./memory.db verify` after any unexpected process crash.
 - **HTTP service boundary:** Optional `mnemocore[server]` (`create_v3_app`) runs single-worker per SQLite file behind a TLS reverse proxy and is **not** a pre-audited multi-tenant SaaS server (see [DEPLOYMENT.md](DEPLOYMENT.md) and [SECURITY.md](../SECURITY.md)).
