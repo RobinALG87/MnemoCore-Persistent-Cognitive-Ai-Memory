@@ -25,6 +25,21 @@ from mnemocore.hybrid.snippets import (
 _FILLER = "nothing of interest happened during this step of the run. " * 60
 
 
+@pytest.mark.parametrize("line_break", ["\n", "\r\n", "\\n"])
+def test_excerpt_of_removed_call_includes_its_replacement(line_break: str) -> None:
+    old = "- send_now(queue, backoff=with_retry)"
+    new = "+ dispatch(queue, channel=primary_queue)"
+    pair = line_break.join((old, new))
+    text = line_break.join(("@@ -19 +19 @@", pair, _FILLER))
+    query = "send_now backoff with_retry"
+    [shown] = share_passages([text], [query], 89, guarantee_top=1)
+    assert pair in shown
+    assert len(shown) <= 89
+    spans, _ = focus_passages(text, query, 174)
+    assert any(pair in text[start:end] for start, end in spans)
+    assert sum(end - start for start, end in spans) <= 174
+
+
 @pytest.mark.parametrize("before, after", [(1, 9), (5, 5), (9, 1)])
 def test_the_match_is_kept_wherever_it_stands(before: int, after: int) -> None:
     fact = "The staging database listens on port 54321 behind the proxy. "

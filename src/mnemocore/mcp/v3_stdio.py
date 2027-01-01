@@ -1391,8 +1391,8 @@ def _tool_definitions(
         {
             "name": "memory_search",
             "description": (
-                "Batch questions. Recheck gaps or conflicts. Compare dates. "
-                "Keep exact behavior and qualifiers. Distinguish removed logic from surviving wiring. "
+                "Batch distinct aspects once. Stop when supported. Compare dates. "
+                "Use exact source terms. Report explicitly removed behavior as absent even if names remain. "
                 "[L1->2] (later_related) may update [2]. Absence proves nothing. "
                 "weak_match means low support. omitted_tail counts hidden hits. "
                 "memory_get for missing conditions (content_length) or derived_from. memory_history for old values. "
@@ -1411,7 +1411,7 @@ def _tool_definitions(
                             "maxLength": MAX_REFORMULATION_CHARS,
                         },
                         "maxItems": MAX_REFORMULATIONS,
-                        "description": "Batch alternative wordings in one search.",
+                        "description": "Cover different details together.",
                     },
                     "limit": {
                         "type": "integer",

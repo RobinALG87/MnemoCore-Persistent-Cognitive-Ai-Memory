@@ -762,18 +762,52 @@ def _piece_end(
     return end if end > start + 1 else start + size
 
 
+_DIFF_BREAK = re.compile(r"\r?\n|\\(?:r\\)?n")
+_HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@")
+
+
+def _replacements(text: str, most: int) -> Iterator[Span]:
+    """Keep short one-for-one edits together, including diffs in JSON logs."""
+    header = _HUNK.search(text)
+    if header is None:
+        return
+    current = header.end()
+    before_minus = False
+    for boundary in _DIFF_BREAK.finditer(text, header.end()):
+        following = boundary.end()
+        if (
+            not before_minus
+            and text.startswith("-", current)
+            and text.startswith("+", following)
+        ):
+            stop = _DIFF_BREAK.search(text, following, current + most + 1)
+            end = stop.end() if stop else len(text)
+            if end - current <= most and not text.startswith("+", end):
+                yield current, end
+        before_minus = text.startswith("-", current)
+        current = following
+
+
 def _pieces(text: str, size: int, most: int, *, line: int) -> list[Span]:
     """Cut *text* into pieces of about *size*, each to the end of a sentence or line.
 
-    Only the end of a sentence may take a piece beyond *size*, and never beyond *most*.
+    A sentence or a replacement may extend beyond *size*, never beyond *most*.
     A line of more than *line* characters ends its piece.
     """
     size = max(1, size)
     pieces: list[Span] = []
     start = 0
     stops = _stops(text) if len(text) > size else []
+    pairs = _replacements(text, most)
+    pair = next(pairs, None)
     while start < len(text):
         end = _piece_end(text, stops, start, size, max(size, most), line)
+        if pair is not None:
+            if start == pair[0]:
+                end = pair[1]
+                pair = next(pairs, None)
+            elif end > pair[0]:
+                end = pair[0]
         pieces.append((start, end))
         start = end
     return pieces or [(0, 0)]
