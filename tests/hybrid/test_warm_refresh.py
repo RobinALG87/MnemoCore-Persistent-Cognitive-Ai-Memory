@@ -41,10 +41,9 @@ def _seed(memory: SyncAgentMemory, rng: random.Random, count: int) -> None:
 
 
 def _indexed(runtime: SyncHybridMemoryRuntime) -> set[tuple[str, str]]:
-    rows = runtime.fts_index._require_open_conn().execute(
-        "SELECT memory_id, content FROM fts_memories"
-    )
-    return {(str(row[0]), str(row[1])) for row in rows}
+    index = runtime.fts_index
+    rows = index._require_open_conn().execute("SELECT rowid, content FROM fts_memories")
+    return {(index._rowid_meta[rowid][0], content) for rowid, content in rows}
 
 
 def _change(memory: SyncAgentMemory, rng: random.Random) -> None:
@@ -277,10 +276,7 @@ async def test_overlapping_refreshes_leave_no_stale_entries(
         await slow
         await other.forget(late.id)
         await runtime.recall(SCOPE, "server")
-        rows = runtime.fts_index._require_open_conn().execute(
-            "SELECT memory_id FROM fts_memories"
-        )
-        indexed = {str(row[0]) for row in rows}
+        indexed = {memory_id for memory_id, _ in _indexed(runtime)}
         active = {record.id for record in await runtime.active_records_snapshot()}
     assert late.id not in active
     assert indexed == active

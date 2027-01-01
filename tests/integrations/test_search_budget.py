@@ -15,7 +15,6 @@ from mnemocore.hybrid.snippets import (
     excerpt,
     focus_passages,
     share_passages,
-    shared_words,
 )
 from mnemocore.mcp import v3_stdio
 from mnemocore.mcp.v3_stdio import (
@@ -212,7 +211,6 @@ def test_a_sentence_without_spaces_is_found_by_its_parts(fact: str, query: str) 
     text = f"{filler}{fact}{filler}"
     assert "5432" in excerpt(text, [query], 120)
     assert "5432" in share_passages([text, filler], [query], 400)[0]
-    assert shared_words(fact, query) >= 2
     spans, _ = focus_passages(text, query, 400)
     assert any("5432" in text[start:end] for start, end in spans)
 

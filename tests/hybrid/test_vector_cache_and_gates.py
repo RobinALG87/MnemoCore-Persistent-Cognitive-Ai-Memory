@@ -348,25 +348,28 @@ def test_scoped_hdv_cache_token_sets_share_vector_lifecycle() -> None:
     assert "replication" in cache.get_or_tokenize(revised, tokenize=counting_tokenize)
     assert calls == 4
 
+    def with_tokens() -> set[str]:
+        return {mid for mid, entry in cache._entries.items() if entry[4] is not None}
+
     # invalidate drops the token set together with the vector.
     cache.invalidate("m1")
-    assert "m1" not in cache._token_sets
+    assert "m1" not in with_tokens()
 
     # LRU eviction of a vector also evicts its token set.
     for record in (r2, r3):
         cache.get_or_encode(record)
         cache.get_or_tokenize(record, tokenize=counting_tokenize)
     cache.get_or_encode(r1)
-    assert set(cache._token_sets) == {"m3"}
+    assert with_tokens() == {"m3"}
 
     # sync_with prunes token sets of records that are no longer active.
     cache.sync_with([r1])
-    assert cache._token_sets == {}
+    assert with_tokens() == set()
 
     cache.get_or_tokenize(r1, tokenize=counting_tokenize)
-    assert set(cache._token_sets) == {"m1"}
+    assert with_tokens() == {"m1"}
     cache.clear()
-    assert cache._token_sets == {}
+    assert with_tokens() == set()
 
 
 def test_cached_lexical_scores_equal_uncached_lexical_similarity() -> None:

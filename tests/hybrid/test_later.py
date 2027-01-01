@@ -106,6 +106,35 @@ def test_a_short_change_that_ranking_leaves_out_is_found(
     assert found.words == ("kiln", "1010")
 
 
+@pytest.mark.parametrize(
+    ("question", "old", "new"),
+    [
+        (
+            "端口",
+            "会议记录很长的一段话在这里说明情况, 端口 8080, 说明很多",
+            "改了配置以后 端口 9090 生效",
+        ),
+        (
+            "ホテル 予約番号",
+            "カナダ出張のホテルの予約番号 4411 を確認",
+            "カナダ出張のホテルの予約番号 5522",
+        ),
+    ],
+)
+def test_a_changed_value_is_found_in_text_without_spaces(
+    log: Log, question: str, old: str, new: str
+) -> None:
+    """Such a text has more words than places where its runs of letters start."""
+    records = log.write(old) + log.write(new, start=10)
+    with ScopedFTSIndex(SCOPE) as index:
+        index.rebuild(records)
+        (found,) = find_later_related(
+            index, [question], records[:1], records, limit=2, eligible=lambda _: True
+        )
+
+    assert found.memory.content == new
+
+
 def test_a_number_is_linked_without_the_unit_written_onto_it(log: Log) -> None:
     log.write(
         "The idle limit of the cache is 300s.",

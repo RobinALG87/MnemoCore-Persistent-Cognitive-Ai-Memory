@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import re
 
-_SENTENCE_BOUNDARY_RE = re.compile(r"(?<=[.!?;])[ \t]+|\r?\n+")
+#: Japanese and Chinese put no space after a sentence.
+_SENTENCE_BOUNDARY_RE = re.compile(
+    r"(?<=[.!?;])[ \t]+|\r?\n+"
+    "|(?<=[\u3002\uff01\uff1f\uff1b])(?![\u3002\uff01\uff1f\u300d\u300f\u201d])"
+)
 _LIST_START_RE = re.compile(r"^\d{1,2}[.)]\s")
 _VOWELS = frozenset("aeiouyåäöæøàáâãèéêëìíîïòóôõùúûüýÿ")
 

@@ -28,10 +28,9 @@ from mnemocore.agent_memory.context import holds_now
 from mnemocore.agent_memory.untrusted import sanitize_block_text
 
 from .contracts import HybridRecallResult
-from .fts_index import DEFAULT_STOPWORDS
+from .fts_index import _TOKEN_RE, DEFAULT_STOPWORDS
 from .retrieval import BinaryHDV
 
-_TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 # A word with a digit in it (with sign); an operator, currency or status marker;
 # a contraction such as "can't"; a word.
 _VALUE_OR_WORD_RE = re.compile(

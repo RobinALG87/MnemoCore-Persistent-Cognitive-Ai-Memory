@@ -103,7 +103,15 @@ def test_a_full_database_is_reported(db: Path, monkeypatch: pytest.MonkeyPatch) 
 def test_a_file_that_is_no_database_is_named(tmp_path: Path) -> None:
     other = tmp_path / "notes.txt"
     other.write_text("just text, and quite a lot of it " * 40, encoding="utf-8")
-    for words in (["list"], ["recall", "x"], ["remember", "x"], ["get", "abcdef12"]):
+    answers = tmp_path / "a.json"
+    answers.write_text('{"project_name": "Kiln"}', encoding="utf-8")
+    for words in (
+        ["list"],
+        ["recall", "x"],
+        ["remember", "x"],
+        ["get", "abcdef12"],
+        ["onboard", "--answers", str(answers)],
+    ):
         assert f"{other} is not a database" in _fails(other, *words)
     code, output, _ = _run(other, "doctor")
     assert code == 1 and "it is not a database" in output
@@ -182,6 +190,30 @@ def test_a_path_in_an_error_is_the_one_that_was_typed(db: Path) -> None:
     """Normalized to "m2(new).json" it would name another file."""
     name = "m\u00b2\uff08new\uff09.json"
     assert f"there is no file at {name}" in _fails(db, "import", name)
+
+
+def test_a_bundle_without_a_signature_names_the_option(
+    db: Path, tmp_path: Path
+) -> None:
+    """The library says "signing_key=", which the command line does not have."""
+    bundle = str(tmp_path / "b.json")
+    assert _run(db, "blocks", "set", "rules", "Be brief.", "--read-only")[0] == 0
+    assert _run(db, "export", "--output", bundle)[0] == 0
+    code, _, errors = _run(tmp_path / "new.db", "import", bundle)
+    assert code == 1
+    assert "export and import with --signing-key-env to restore them\n" in errors
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows has such paths")
+def test_a_preview_reads_a_database_on_any_windows_path(
+    db: Path, tmp_path: Path
+) -> None:
+    r"""A share and a ``\\?\`` path need four slashes in the address SQLite reads."""
+    answers = tmp_path / "a.json"
+    answers.write_text('{"project_name": "Kiln"}', encoding="utf-8")
+    key, long_form = _first_id(db), Path("\\\\?\\" + str(db.resolve()))
+    for words in (["get", key], ["erase", key], ["onboard", "--answers", str(answers)]):
+        assert _run(long_form, *words)[::2] == (0, ""), words
 
 
 def test_a_broken_name_in_the_schema_is_damage(db: Path) -> None:
