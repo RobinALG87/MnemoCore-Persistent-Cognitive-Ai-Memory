@@ -107,6 +107,8 @@ def read_arguments(
             continue
         if value is None:
             continue
+        if name in ID_ARGUMENTS and type(value) is int:  # True is no id.
+            value = str(value)
         if isinstance(value, str):
             value = _read_text(value, schema)
         elif (

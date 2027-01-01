@@ -3510,10 +3510,12 @@ class V3StdioMCPServer:
                     },
                 )
             except (AgentMemoryError, OverflowError, TypeError, ValueError) as exc:
+                # It can quote what is stored, such as the agent that owns a block.
+                said = escape_tags(inert(str(exc)))
                 return _jsonrpc_result(
                     req_id,
                     {
-                        "content": [{"type": "text", "text": str(exc)}],
+                        "content": [{"type": "text", "text": said}],
                         "isError": True,
                     },
                 )

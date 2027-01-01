@@ -71,6 +71,7 @@ from mnemocore.agent_memory.sqlite_store import (
 )
 from mnemocore.agent_memory.sqlite_writes import supersede_neighbors
 from mnemocore.agent_memory.untrusted import (
+    DELIMITER_PLACEHOLDER,
     escape_tags,
     escape_untrusted_line,
     neutralize_delimiters,
@@ -1013,6 +1014,8 @@ def _serialize_chain_node(
     }
     if visible:
         safe = neutralize_delimiters(record.content)
+        if DELIMITER_PLACEHOLDER not in safe:
+            safe = record.content  # It is normalized too, which shows 10\u00b2 as 102.
         if max_content_chars > 0 and len(safe) > max_content_chars:
             payload["content"] = safe[: max(1, max_content_chars - 1)] + "…"
             payload["content_truncated"] = True

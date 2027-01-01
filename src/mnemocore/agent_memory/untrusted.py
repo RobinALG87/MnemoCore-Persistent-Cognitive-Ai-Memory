@@ -307,7 +307,7 @@ _CLIENT_TAGS = (
     r"(?:system|developer|user|assistant|human|tool|functions?|invoke|parameters?"
     r"|instructions?|prompt|reminder)\b"
     r"|tool\d*[-_]|function_|antml:|command[-_:]|local-command-|system_reminder"
-    r"|user_query|task-notification|ide_"
+    r"|user_query|task-notification|ide_|bash-(?:input|stdout|stderr)\b"
 )
 # A line break in the stored text can be written as ``\n`` here.
 _TAG_BLANKS = r"(?:\s|\\[nt])*"

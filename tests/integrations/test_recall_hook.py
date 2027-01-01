@@ -890,6 +890,7 @@ def test_client_tags_in_stored_text_are_not_opened(tmp_path: Path, tag: str) -> 
         "<\u0085/system>",
         "<\U0001d42c\U0001d432\U0001d42c\U0001d42d\U0001d41e\U0001d426>",
         "<\u24e3\u24de\u24de\u24db_\u24e1esult>",
+        "<sy\ufb06em-reminder>",
         "<\u2800system-reminder>",
         "<\U0001d159/system>",
         "<command\u2011name>",

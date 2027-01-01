@@ -180,7 +180,7 @@ An error is a result with `isError: true` and a text that says what would have b
 | `The memory database is damaged.` | The user can find out more with `mnemocore doctor`. |
 | `Storage backend error` | Anything else. The details are on stderr. |
 
-A tool that writes adds `Nothing was saved.` to the first three, and only if that is so. If a write succeeds but the search for affected memories after it fails, the answer is the receipt with `downstream_checked: false`. No text names a path.
+A tool that writes adds `Nothing was saved.` to the first three, and only if that is so. If a write succeeds but the search for affected memories after it fails, the answer is the receipt with `downstream_checked: false`. No text names a path, and what an error quotes from the database is escaped as [below](#what-a-model-is-shown).
 
 A message over the size limit is answered with error `-32600` and with its own `id`, if that can be read from its first or last 1,024 bytes.
 
@@ -209,7 +209,7 @@ With `--admission strict`, a memory that is stored already is not stored again: 
 
 ### What a model is shown
 
-In the `compact` format, every tool that returns stored text answers with plain text and without `structuredContent`, because some clients show the model that instead: `memory_search`, `memory_get`, `memory_history`, `memory_blocks_list`, `memory_compile_cache_context`, `memory_export` and the writes. Stored text stands between `<<<UNTRUSTED_STORED_CONTENT:...>>>` and `<<<END_UNTRUSTED_STORED_CONTENT>>>`. `memory_export` has no frame: it is JSON in ASCII with every `<` as `\u003c`, and reads back as the same bundle. The other tools, which return counts, ids and verdicts, answer with JSON in both places. With `--response-format full` they all do.
+In the `compact` format, every tool that returns stored text answers with plain text and without `structuredContent`, because some clients show the model that instead: `memory_search`, `memory_get`, `memory_history`, `memory_blocks_list`, `memory_compile_cache_context`, `memory_export` and the writes. Stored text stands between `<<<UNTRUSTED_STORED_CONTENT:...>>>` and `<<<END_UNTRUSTED_STORED_CONTENT>>>`. `memory_export` has no frame: it is JSON in ASCII with every `<` as `\u003c`, and reads back as the same bundle. The other tools, which return counts, ids and verdicts, answer with JSON in both places. So do the review tools: each note there has a frame of its own, but its tags are as they were written. With `--response-format full` they all do.
 
 One rule decides what is escaped in stored text, in all of these and in the recall hook, `session-brief`, `compile-context` and `suggest-update`. Invisible characters are removed, copies of the frame are replaced, and the `<` of a tag that clients use becomes `\u003c`: `system-reminder`, `system`, `developer`, `user`, `assistant`, `human`, `tool`, `tool_...`, `function_...`, `invoke`, `parameter`, `command-...` and the like, and `<|...|>`, opening and closing, also with fullwidth or similar characters, combining marks and spaces. HTML, generics and placeholders such as `</div>`, `List<String>` and `<user_id>` stay as written. A word that is also a name on the list, such as `Map<User, Tool>`, is escaped. Offsets always count in the stored text.
 
