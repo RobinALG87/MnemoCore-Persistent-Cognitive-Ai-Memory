@@ -63,7 +63,7 @@ from .sqlite_provenance import (
     _trace_downstream_sqlite,
 )
 from .sqlite_rebuild import _rebuild
-from .sqlite_recall import _lexical_candidates, _recall
+from .sqlite_recall import _lexical_candidates, _recall, _recall_keyword_ids
 from .sqlite_relations import (
     MemoryRelation,
     add_relation_sync,
@@ -579,13 +579,16 @@ class SQLiteMemoryStore:
         kind: Optional[MemoryKind] = None,
         limit: int = 200,
         prefixes: Sequence[str] = (),
+        keyword_ids: Optional[Sequence[str]] = None,
     ) -> builtins.list[MemoryRecord]:
         """Search the whole exact scope for records matching any of *terms*.
 
         Candidate generation for the hybrid runtime, not a ranking: up to
         *limit* content matches plus up to *limit* recall-keyword matches.
         Words that begin with one of *prefixes* match too; without any, longer
-        terms are used as beginnings themselves.
+        terms are used as beginnings themselves. A term of several words matches
+        only where they stand side by side. *keyword_ids*, from
+        :meth:`recall_keyword_ids`, saves reading every record for its keywords.
         """
         return await self._run(
             _lexical_candidates,
@@ -595,7 +598,14 @@ class SQLiteMemoryStore:
             kind=kind,
             limit=limit,
             prefixes=prefixes,
+            keyword_ids=keyword_ids,
         )
+
+    async def recall_keyword_ids(
+        self, scope: MemoryScope, status: MemoryStatus, *, limit: int
+    ) -> builtins.list[str]:
+        """Return up to *limit* ids of the records with write-time recall keywords."""
+        return await self._run(_recall_keyword_ids, scope, status, limit=limit)
 
     async def history(
         self,

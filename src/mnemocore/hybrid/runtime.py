@@ -8,7 +8,7 @@ import sqlite3
 import statistics
 import unicodedata
 from collections import OrderedDict, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
@@ -28,7 +28,7 @@ from mnemocore.agent_memory import (
     SyncAgentMemory,
     utc_now,
 )
-from mnemocore.agent_memory.sqlite_store import store_read
+from mnemocore.agent_memory.sqlite_store import SQLiteMemoryStore, store_read
 from mnemocore.agent_memory.sqlite_writes import _connection_scope
 from mnemocore.agent_memory.tx import write_tx
 
@@ -123,6 +123,10 @@ _MAX_READ_ATTEMPTS = 5
 # Records a scope-wide search may add per channel once the pool is truncated.
 _OVERFLOW_CANDIDATES = 200
 _OVERFLOW_CANDIDATES_TEMPORAL = 1_000
+# Searches of the store's own index that are kept until the scope changes.
+_MAX_STORED_MATCHES = 16
+# Up to this many memories with recall keywords are looked up by id.
+_MAX_KEYWORD_IDS = 500
 _PPR_INHIBITION_DECAY = 0.85
 _MAX_PERIOD_INDEXES = 4
 _MAX_TEMPORAL_POOL_CACHE = 8
@@ -416,6 +420,20 @@ def _blend_ppr_with_lateral_inhibition(
         ),
     )
     return tuple(ranked[:limit])
+
+
+@dataclass(slots=True)
+class _StoredMatches:
+    """What the store's own index has returned since the scope last changed."""
+
+    records: OrderedDict[tuple[Any, ...], Sequence[MemoryRecord]] = field(
+        default_factory=OrderedDict
+    )
+    keyword_ids: dict[MemoryStatus, Sequence[str]] = field(default_factory=dict)
+
+    def clear(self) -> None:
+        self.records.clear()
+        self.keyword_ids.clear()
 
 
 class _PeriodIndex:
@@ -989,6 +1007,7 @@ class HybridMemoryRuntime:
             self._temporal_pool_cache: OrderedDict[
                 tuple[Any, ...], tuple[MemoryRecord, ...]
             ] = OrderedDict()
+            self._stored_matches = _StoredMatches()
             self._graph_index = ScopedGraphIndex(
                 scope, projection_store=active_projection_store
             )
@@ -1106,6 +1125,7 @@ class HybridMemoryRuntime:
         self._replaced_later = None
         self._period_index.close()
         self._temporal_pool_cache.clear()
+        self._stored_matches.clear()
         self._cache_epoch += 1
 
     async def _corrections_to_come(
@@ -1230,6 +1250,7 @@ class HybridMemoryRuntime:
             self._replaced_later = None
             self._period_index.close()
             self._temporal_pool_cache.clear()
+            self._stored_matches.clear()
             self._vector_cache.sync_with(records)
             if self._embedding_cache is not None:
                 self._embedding_cache.sync_with(records)
@@ -1250,6 +1271,7 @@ class HybridMemoryRuntime:
             self._replaced_later = None
             self._period_index.close()
             self._temporal_pool_cache.clear()
+            self._stored_matches.clear()
             self._cache_epoch += 1
             raise
 
@@ -1309,6 +1331,7 @@ class HybridMemoryRuntime:
         terms, beginnings = self._fts_index.lookup_words(query)
         if search is None or not terms:
             return ()
+        terms += self._fts_index.lookup_phrases(query)
         per_channel = max(
             limit * 4,
             _OVERFLOW_CANDIDATES_TEMPORAL if temporal else _OVERFLOW_CANDIDATES,
@@ -1316,17 +1339,69 @@ class HybridMemoryRuntime:
         found: dict[str, MemoryRecord] = {}
         for status, pool in pools.items():
             known = {record.id for record in pool}
-            for record in await search(
-                self._scope,
-                terms,
-                status=status,
-                kind=kind,
-                limit=per_channel,
-                prefixes=beginnings,
+            for record in await self._search_store(
+                search, terms, beginnings, status, kind, per_channel
             ):
                 if record.id not in known:
                     found.setdefault(record.id, record)
         return tuple(found.values())
+
+    async def _search_store(
+        self,
+        search: Callable[..., Any],
+        terms: tuple[str, ...],
+        beginnings: tuple[str, ...],
+        status: MemoryStatus,
+        kind: MemoryKind | None,
+        limit: int,
+    ) -> Sequence[MemoryRecord]:
+        """Search the store's own index once for each question and stored state.
+
+        What was read is kept only while the watermark and epoch it was read
+        under still hold, so a forgotten or erased text is never reused.
+        """
+        kept = self._stored_matches
+        key = (terms, beginnings, status, kind, limit)
+        if key in kept.records:
+            return kept.records[key]
+        watermark, epoch = self._cached_watermark, self._cache_epoch
+
+        def unchanged() -> bool:
+            return (
+                watermark is not None
+                and self._cached_watermark == watermark
+                and self._cache_epoch == epoch
+            )
+
+        options: dict[str, Any] = {}
+        read_ids = store_read(self._memory._store, "recall_keyword_ids")
+        if (
+            read_ids is not None
+            and getattr(search, "__func__", None)
+            is SQLiteMemoryStore.lexical_candidates
+        ):
+            ids = kept.keyword_ids.get(status)
+            if ids is None:
+                ids = await read_ids(self._scope, status, limit=_MAX_KEYWORD_IDS + 1)
+                if unchanged():
+                    kept.keyword_ids[status] = ids
+            # With more of them, reading every record is the faster way.
+            if len(ids) <= _MAX_KEYWORD_IDS:
+                options["keyword_ids"] = ids
+        found = await search(
+            self._scope,
+            terms,
+            status=status,
+            kind=kind,
+            limit=limit,
+            prefixes=beginnings,
+            **options,
+        )
+        if unchanged():
+            kept.records[key] = found
+            while len(kept.records) > _MAX_STORED_MATCHES:
+                kept.records.popitem(last=False)
+        return found
 
     async def active_records_snapshot(self) -> tuple[MemoryRecord, ...]:
         """Return the cached exact-scope active records (refreshing if stale)."""
@@ -1881,9 +1956,9 @@ class HybridMemoryRuntime:
             await self._refresh_cache_if_needed()
             watermark, epoch = self._cached_watermark, self._cache_epoch
             candidate_records = self._cached_active_records
-            # A correction may also have aged out of the warm index. Re-read
-            # bounded matches so we never reuse text from a prior search after
-            # a forget/erase. Discard them on the same epoch check as the pool.
+            # A correction may also have aged out of the warm index. What the
+            # search itself read is reused only under the same watermark and
+            # epoch, so never after a forget or an erase.
             outside: dict[str, MemoryRecord] = {}
             if self._pool_truncated:
                 for text in dict.fromkeys(texts):
@@ -2019,6 +2094,7 @@ class HybridMemoryRuntime:
             self._embedding_cache.clear()
         self._period_index.close()
         self._temporal_pool_cache.clear()
+        self._stored_matches.clear()
         self._fts_index.close()
         if self._owns_projection_store and self._projection_store is not None:
             self._projection_store.close()

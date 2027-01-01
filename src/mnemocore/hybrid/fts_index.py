@@ -27,6 +27,7 @@ from pathlib import Path
 
 from mnemocore.agent_memory import MemoryRecord, MemoryScope
 from mnemocore.agent_memory.recall_keywords import recall_keywords_of
+from mnemocore.agent_memory.sqlite_recall import CJK_RE
 from mnemocore.agent_memory.stopwords import DEFAULT_STOPWORDS, NORDIC_STOPWORDS
 from mnemocore.agent_memory.untrusted import normalize_text
 
@@ -35,6 +36,11 @@ from .eligibility import dedupe_latest_revisions, is_retrievable
 
 _TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _MAX_QUERY_TERMS = 64
+# A name written together: a path, file name, identifier, version or id.
+_JOINED_RE = re.compile(r"[^\W_]+(?:[_./\\:@-]+[^\W_]+)+", re.UNICODE)
+# "well-known" and "e.g" are joined as well, but they are ordinary words.
+_ORDINARY_RE = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)+|[^\W\d_](?:\.[^\W\d_])+")
+_MAX_COMPOUNDS = 8
 _FTS5_COLLAPSED_THRESHOLD = 1e-4
 _FTS5_COLLAPSED_FLOOR = 0.25
 # BM25 column weight of write-time recall keywords relative to the content
@@ -75,9 +81,9 @@ _INSERT_FTS_MEMORY = (
 #: ``en`` and ``default``.
 SEARCH_LANGUAGES = ("default", "en", "nordic", "no", "sv")
 _NORDIC_LANGUAGES = frozenset({"nordic", "sv", "no"})
-#: Raise when Nordic words are split or stemmed in another way, so saved indexes
-#: are built again. Indexes from before this number existed count as 0.
-_NORDIC_STEMMER_VERSION = 4
+#: Raise when words are split or stemmed in another way, so saved indexes are
+#: built again. Indexes from before this number existed count as 0.
+_INDEX_TEXT_VERSION = 5
 
 
 # Words whose final -er belongs to the word itself. Without this list "filter" and
@@ -257,14 +263,49 @@ def fts5_available() -> bool:
     return _FTS5_AVAILABLE
 
 
+def _pairs(run: re.Match[str]) -> str:
+    """Write a run of Japanese or Chinese as overlapping pairs of characters.
+
+    These languages put no space between words, so a whole run is one long word
+    that a search finds only when it repeats the run exactly.
+    """
+    text = run.group()
+    last = max(1, len(text) - 1)
+    return f" {' '.join(text[i : i + 2] for i in range(last))} "
+
+
 def _tokens(text: str) -> list[str]:
-    """Return the lowercased words of *text*.
+    """Return the lowercased words of *text*, Japanese and Chinese as pairs.
 
     ``o`` followed by a separate mark is the letter ``ö``, not the end of a word.
     """
     if not text.isascii():
-        text = normalize_text("NFC", text)
+        text = CJK_RE.sub(_pairs, normalize_text("NFC", text))
     return _TOKEN_RE.findall(text.casefold())
+
+
+def _compounds(text: str, stopwords: frozenset[str]) -> list[tuple[str, ...]]:
+    """Return the words of each name in *text* that is written together.
+
+    ``src/billing.py`` gives ``src billing py`` and ``billing py``. A memory about
+    that file has these words side by side, one about billing does not.
+    """
+    if not text.isascii():
+        text = normalize_text("NFC", text)
+    runs: dict[tuple[str, ...], None] = {}
+    for match in _JOINED_RE.finditer(text):
+        name = match.group()
+        for part in (name, *re.split(r"[/\\]+", name)):
+            words = tuple(_tokens(part))
+            if (
+                1 < len(words) <= _MAX_QUERY_TERMS
+                and not _ORDINARY_RE.fullmatch(part)
+                and not stopwords.issuperset(words)
+            ):
+                runs[words] = None
+        if len(runs) >= _MAX_COMPOUNDS:
+            break
+    return list(runs)[:_MAX_COMPOUNDS]
 
 
 def _tokenize(
@@ -286,16 +327,16 @@ def _tokenize(
 def _prepare_fts_text(text: str, *, stem_nordic: bool) -> str:
     """Return text prepared for FTS5 indexing.
 
-    For default/English mode, folds ``ß``/``ẞ`` to ``ss`` to match
-    :func:`_tokens` (``str.casefold``), since SQLite FTS5 ``unicode61`` does
-    not fold sharp S.
+    For default/English mode, folds ``ß``/``ẞ`` to ``ss`` and splits Japanese
+    and Chinese to match :func:`_tokens`, since SQLite FTS5 ``unicode61`` does
+    neither.
     """
     if not text:
         return text
     if not stem_nordic:
-        if "ß" in text or "ẞ" in text:
-            return text.replace("ß", "ss").replace("ẞ", "ss")
-        return text
+        if text.isascii():
+            return text
+        return CJK_RE.sub(_pairs, text.replace("ß", "ss").replace("ẞ", "ss"))
     tokens = _tokens(text)
     if not tokens:
         return text
@@ -523,7 +564,7 @@ class ScopedFTSIndex:
         # Fallback in-memory corpus: memory_id -> weighted term frequency
         # (content tokens count 1, keyword tokens KEYWORD_COLUMN_WEIGHT).
         self._fallback_docs: dict[str, dict[str, float]] = {}
-        self._fallback_arrival: dict[str, tuple[int, int, str]] = {}
+        self._fallback_arrival: dict[str, tuple[int, int, str, str]] = {}
         self._fallback_lengths: dict[str, float] = {}
         self._doc_count = 0
 
@@ -635,13 +676,14 @@ class ScopedFTSIndex:
                 else _CREATE_FTS_MEMORIES
             )
             existing_sql = str(existing[0]) if existing is not None else ""
-            # A saved index holds stems, so other rules make it unsearchable.
-            stored_stemmer = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            # A saved index holds split and stemmed words, so other rules make
+            # it unsearchable.
+            stored_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
             needs_rebuild = existing is not None and (
                 "observed" not in existing_sql
                 or (self._nordic and "remove_diacritics 0" not in existing_sql)
                 or (not self._nordic and "remove_diacritics 0" in existing_sql)
-                or (self._nordic and stored_stemmer != _NORDIC_STEMMER_VERSION)
+                or stored_version != _INDEX_TEXT_VERSION
             )
             if needs_rebuild:
                 self._migrate_keyword_column(
@@ -649,8 +691,7 @@ class ScopedFTSIndex:
                 )
             else:
                 conn.execute(create_sql)
-            if self._nordic:
-                conn.execute(f"PRAGMA user_version = {_NORDIC_STEMMER_VERSION}")
+            conn.execute(f"PRAGMA user_version = {_INDEX_TEXT_VERSION}")
             count_row = conn.execute("SELECT COUNT(*) FROM fts_docs").fetchone()
             self._doc_count = int(count_row[0]) if count_row is not None else 0
 
@@ -952,7 +993,11 @@ class ScopedFTSIndex:
                 weights[token] = weights.get(token, 0.0) + KEYWORD_COLUMN_WEIGHT
             length += KEYWORD_COLUMN_WEIGHT * len(keyword_tokens)
         self._fallback_docs[record.id] = weights
-        self._fallback_arrival[record.id] = (*_arrival(record), record.content)
+        self._fallback_arrival[record.id] = (
+            *_arrival(record),
+            record.content,
+            keyword_text,
+        )
         self._fallback_lengths[record.id] = length
 
     def delete(self, memory_id: str) -> None:
@@ -1041,6 +1086,10 @@ class ScopedFTSIndex:
                 shared = shared[: len(stem) - 1]
             beginnings[shared if len(shared) >= 2 else token] = None
         return tuple(words), tuple(beginnings)
+
+    def lookup_phrases(self, query: str) -> tuple[str, ...]:
+        """Return the names in *query* as words in a row, for the same search."""
+        return tuple(" ".join(words) for words in _compounds(query, self._stopwords))
 
     def words(self, text: str) -> tuple[str, ...]:
         """Return every word of *text* in order, in the form this index compares.
@@ -1236,13 +1285,19 @@ class ScopedFTSIndex:
         query_tokens = _tokenize(query, self._stopwords, stem_nordic=self._nordic)
         if not query_tokens:
             return ()
+        phrases = [
+            " ".join(map(stem_nordic_token, words) if self._nordic else words)
+            for words in _compounds(query, self._stopwords)
+        ]
 
         with self._lock:
             if self._doc_count == 0:
                 return ()
             if self._use_fts5:
-                return self._search_fts5(query_tokens, limit, token_sets=token_sets)
-            return self._search_fallback(query_tokens, limit)
+                return self._search_fts5(
+                    query_tokens, phrases, limit, token_sets=token_sets
+                )
+            return self._search_fallback(query_tokens, phrases, limit)
 
     def _resolve_doc_tokens_for_variants(
         self,
@@ -1329,6 +1384,7 @@ class ScopedFTSIndex:
     def _search_fts5(
         self,
         query_tokens: tuple[str, ...],
+        phrases: Sequence[str],
         limit: int,
         *,
         token_sets: Callable[[str], AbstractSet[str] | None] | None = None,
@@ -1338,7 +1394,8 @@ class ScopedFTSIndex:
         # and bound unique query terms to prevent query-explosion DoS.
         unique_terms = list(dict.fromkeys(query_tokens))[:_MAX_QUERY_TERMS]
         fts_expr = " OR ".join(
-            f'"{term.replace(chr(34), chr(34) * 2)}"' for term in unique_terms
+            f'"{term.replace(chr(34), chr(34) * 2)}"'
+            for term in (*unique_terms, *phrases)
         )
         rows = self._query_fts5_ranked(conn, fts_expr, limit)
 
@@ -1432,8 +1489,31 @@ class ScopedFTSIndex:
             )
         )
 
+    def _fallback_phrase_counts(
+        self, phrase: str, query_tokens: AbstractSet[str]
+    ) -> dict[str, float]:
+        """Return how often each record has the words of *phrase* in a row."""
+        # Stop-words are not counted in a record, so only the rest can rule it out.
+        needed = query_tokens & frozenset(phrase.split())
+        # Two spaces between words, so that neighbours never share one.
+        wanted = f" {phrase.replace(' ', '  ')} "
+        counts: dict[str, float] = {}
+        for memory_id, weights in self._fallback_docs.items():
+            if not all(word in weights for word in needed):
+                continue
+            *_, content, keywords = self._fallback_arrival[memory_id]
+            total = 0.0
+            for text, weight in ((content, 1.0), (keywords, KEYWORD_COLUMN_WEIGHT)):
+                words = _tokens(text)
+                if self._nordic:
+                    words = [stem_nordic_token(word) for word in words]
+                total += weight * f" {'  '.join(words)} ".count(wanted)
+            if total:
+                counts[memory_id] = total
+        return counts
+
     def _search_fallback(
-        self, query_tokens: tuple[str, ...], limit: int
+        self, query_tokens: tuple[str, ...], phrases: Sequence[str], limit: int
     ) -> tuple[FTSMatch, ...]:
         """Pure-Python Okapi BM25 (k1=1.5, b=0.75) fallback."""
         k1 = 1.5
@@ -1458,20 +1538,26 @@ class ScopedFTSIndex:
             )
             for term in all_lookup_terms
         }
+        phrase_counts = [
+            self._fallback_phrase_counts(phrase, frozenset(query_tokens))
+            for phrase in phrases
+        ]
 
         scored: list[tuple[float, str]] = []
         for memory_id, counts in self._fallback_docs.items():
             dl = self._fallback_lengths[memory_id]
             bm25_val = 0.0
             matched_any = False
-            for term in unique_terms:
-                tf = counts.get(term, 0)
+            for tf, found_in in (
+                *((counts.get(term, 0), df[term]) for term in unique_terms),
+                *((found.get(memory_id, 0), len(found)) for found in phrase_counts),
+            ):
                 if tf <= 0:
                     continue
                 matched_any = True
                 # Standard Robertson-Sparck Jones IDF with +1 smoothing so
                 # single-document and universal terms stay strictly positive.
-                idf = math.log(1.0 + (n_docs - df[term] + 0.5) / (df[term] + 0.5))
+                idf = math.log(1.0 + (n_docs - found_in + 0.5) / (found_in + 0.5))
                 denom = tf + k1 * (1.0 - b + b * (dl / avg_dl))
                 bm25_val += idf * (tf * (k1 + 1.0)) / denom
 
@@ -1495,7 +1581,7 @@ class ScopedFTSIndex:
 
         def rank(item: tuple[float, str]) -> tuple[float, int, int, str, str]:
             score, mid = item
-            observed, created, content = self._fallback_arrival[mid]
+            observed, created, content, _ = self._fallback_arrival[mid]
             return (-score, -observed, -created, content, mid)
 
         scored.sort(key=rank)

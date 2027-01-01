@@ -2021,7 +2021,9 @@ def _query_hex_prefix_matches(
     """
     upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
     rows = connection.execute(
-        "SELECT id FROM memories WHERE scope_key = ? AND id >= ? AND id < ? "
+        # The unary plus keeps SQLite on the primary key. With the scope index it
+        # reads every row of the scope, and a search resolves many short ids.
+        "SELECT id FROM memories WHERE +scope_key = ? AND id >= ? AND id < ? "
         "ORDER BY id ASC LIMIT 2",
         (scope_key, prefix, upper),
     ).fetchall()

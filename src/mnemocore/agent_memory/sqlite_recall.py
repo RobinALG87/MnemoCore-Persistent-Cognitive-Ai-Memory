@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import sqlite3
 import unicodedata
@@ -40,6 +41,15 @@ _MIN_PREFIX_TERM_LENGTH = 4
 _ID_CHUNK_SIZE = 500
 _MATCH_WINDOW_FACTOR = 4
 _MAX_CANDIDATES = 1_000_000
+_MAX_CJK_SCAN_TERMS = 32
+#: A run of Japanese or Chinese, which has no spaces between its words.
+CJK_RE = re.compile(
+    "[\u3005-\u3007\u3041-\u3096\u309d-\u309f\u30a1-\u30fa\u30fc-\u30ff"
+    "\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f"
+    "\U00020000-\U0003ffff]+"
+)
+# The same characters, roughly, for SQLite to pass over other texts quickly.
+_CJK_GLOB = "*[\u3005-\u30ff\u31f0-\u31ff\u3400-\u9fff\uf900-\ufaff\uff66-\uff9f\U00020000-\U0003ffff]*"
 
 
 def _tie_order(table: str) -> str:
@@ -66,13 +76,18 @@ def _fts_match_query(query: str) -> str:
     return " OR ".join(f'"{token}"' for token in unique_tokens)
 
 
-def _candidate_match_query(terms: Sequence[str], prefixes: Sequence[str] = ()) -> str:
+def _candidate_match_query(
+    terms: Sequence[str],
+    prefixes: Sequence[str] = (),
+    phrases: Sequence[str] = (),
+) -> str:
     """Build a recall-oriented FTS5 expression: exact words plus word beginnings.
 
     ``invoices`` becomes ``"invoices" OR "invoice"*`` so candidates include close
     word forms. The exact word stays its own term, so BM25 weighs it by its own
     rarity: ``port`` is not crowded out by hundreds of ``portfolio``. *prefixes*
-    replaces the beginnings derived here. Ranking is left to the caller.
+    replaces the beginnings derived here. The words of each of *phrases* must
+    stand side by side. Ranking is left to the caller.
     """
     if not prefixes:
         prefixes = [
@@ -81,6 +96,7 @@ def _candidate_match_query(terms: Sequence[str], prefixes: Sequence[str] = ()) -
             if len(term) >= _MIN_PREFIX_TERM_LENGTH
         ]
     parts = [f'"{term}"' for term in terms] + [f'"{prefix}"*' for prefix in prefixes]
+    parts += [f'"{phrase}"' for phrase in phrases]
     return " OR ".join(dict.fromkeys(parts))
 
 
@@ -100,13 +116,19 @@ def _ranked_content_ids(
         "ORDER BY rank LIMIT ?",
         (match, window + 1),
     ).fetchall()
+    edge = ranked[window]["rank"] if len(ranked) > window else math.inf
+    # More rows may tie with the one after the window, so those wait for the join.
+    whole = [row for row in ranked if row["rank"] < edge]
     passing: list[str] = []
-    for start in range(0, min(len(ranked), window), _ID_CHUNK_SIZE):
-        end = min(start + _ID_CHUNK_SIZE, window)
-        # A tie across a chunk or window boundary needs the full join below.
-        if end < len(ranked) and ranked[end - 1]["rank"] == ranked[end]["rank"]:
+    start = 0
+    while start < len(whole):
+        end = min(start + _ID_CHUNK_SIZE, len(whole))
+        # Equal matches are ordered together, so a chunk never parts them.
+        while start < end < len(whole) and whole[end - 1]["rank"] == whole[end]["rank"]:
+            end -= 1
+        if end == start:
             break
-        scores = {row["memory_id"]: row["rank"] for row in ranked[start:end]}
+        scores = {row["memory_id"]: row["rank"] for row in whole[start:end]}
         placeholders = ", ".join("?" for _ in scores)
         # SQLite orders ties without sending potentially long texts to Python.
         chunk = [
@@ -121,23 +143,81 @@ def _ranked_content_ids(
         passing.extend(sorted(chunk, key=scores.__getitem__))
         if len(passing) >= limit:
             return passing[:limit]
+        start = end
     else:
-        if len(ranked) <= window:
+        if edge == math.inf:
             return passing
-    # A boundary tie or other scopes, statuses or kinds filled the window.
+    # A tie, or other scopes, statuses or kinds, filled the window. First only the
+    # rows up to the edge are joined: a common word matches thousands beyond it.
     # CROSS JOIN pins the join order: the FTS match drives, never a scan.
+    for bound in dict.fromkeys((edge, math.inf)):
+        passing = [
+            row["id"]
+            for row in connection.execute(
+                f"""
+                SELECT m.id FROM memory_fts CROSS JOIN memories AS m
+                    ON m.id = memory_fts.memory_id
+                WHERE memory_fts MATCH ? AND rank <= ? AND {filters}
+                ORDER BY rank ASC, {_tie_order("m")} LIMIT ?
+                """,
+                (match, bound, *filter_values, limit),
+            )
+        ]
+        if len(passing) == limit:
+            break
+    return passing
+
+
+def _ids_by_words_held(
+    connection: sqlite3.Connection,
+    column: str,
+    words: Sequence[str],
+    gate: str,
+    gate_values: Sequence[Any],
+    filters: str,
+    filter_values: Sequence[Any],
+    limit: int,
+) -> list[str]:
+    """Return the ids of rows whose *column* holds most of *words*, best first.
+
+    Reads every row that passes *filters*, so *gate* must be cheap to check.
+    """
+    held = " + ".join(f"(instr(m.{column}, ?) > 0)" for _ in words)
     return [
         row["id"]
         for row in connection.execute(
             f"""
-            SELECT m.id FROM memory_fts CROSS JOIN memories AS m
-                ON m.id = memory_fts.memory_id
-            WHERE memory_fts MATCH ? AND {filters}
-            ORDER BY bm25(memory_fts) ASC, {_tie_order("m")} LIMIT ?
+            SELECT id FROM (
+                SELECT m.id, m.observed_at, m.content,
+                       CASE WHEN {gate} THEN {held} ELSE 0 END AS hits
+                FROM memories AS m WHERE {filters}
+            ) AS matches
+            WHERE hits > 0
+            ORDER BY hits DESC, {_tie_order("matches")} LIMIT ?
             """,
-            (match, *filter_values, limit),
+            (*gate_values, *words, *filter_values, limit),
         )
     ]
+
+
+_HAS_KEYWORDS_SQL = "instr(m.metadata_json, ?) > 0"
+_KEYWORDS_JSON_KEY = f'"{RECALL_KEYWORDS_KEY}"'
+
+
+def _recall_keyword_ids(
+    path: Path, scope: MemoryScope, status: MemoryStatus, *, limit: int
+) -> list[str]:
+    """Return up to *limit* ids of the records with write-time recall keywords."""
+    try:
+        with _connection_scope(path) as connection:
+            rows = connection.execute(
+                "SELECT m.id FROM memories AS m WHERE m.scope_key = ? "
+                f"AND m.status = ? AND {_HAS_KEYWORDS_SQL} LIMIT ?",
+                (scope.scope_key, status.value, _KEYWORDS_JSON_KEY, limit),
+            ).fetchall()
+    except sqlite3.Error as error:
+        raise StorageError(f"Failed to search memories in {path}: {error}") from error
+    return [row[0] for row in rows]
 
 
 def _lexical_candidates(
@@ -149,12 +229,15 @@ def _lexical_candidates(
     kind: Optional[MemoryKind],
     limit: int,
     prefixes: Sequence[str] = (),
+    keyword_ids: Optional[Sequence[str]] = None,
 ) -> list[MemoryRecord]:
     """Return up to *limit* records per channel matching *terms*, scope-wide.
 
-    Searches the whole exact scope through the canonical FTS table, plus
-    write-time recall keywords, which that table does not index. Used to find
-    records that a bounded in-memory candidate pool left out.
+    Searches the whole exact scope through the canonical FTS table, plus two
+    things that table does not index: write-time recall keywords, and words inside
+    a run of Japanese or Chinese. Used to find records that a bounded in-memory
+    candidate pool left out. A term of several words is a phrase. *keyword_ids*
+    are the only records with recall keywords, when the caller knows them.
     """
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
         raise ValidationError("limit must be a positive integer")
@@ -167,6 +250,11 @@ def _lexical_candidates(
         ][:_MAX_FTS_TOKENS]
         for words in (terms, prefixes)
     )
+    phrases = [
+        term
+        for term in dict.fromkeys(terms)
+        if isinstance(term, str) and re.fullmatch(r"\w+(?: \w+)+", term)
+    ][:_MAX_FTS_TOKENS]
     if not unique_terms:
         return []
     # The unary plus keeps the planner on the primary key when ids are given. With
@@ -182,34 +270,47 @@ def _lexical_candidates(
         else "SELECT m.* FROM memories AS m"
     )
     keyword_terms = (beginnings or unique_terms)[:_MAX_KEYWORD_SCAN_TERMS]
-    keyword_hits = " + ".join("(instr(m.metadata_json, ?) > 0)" for _ in keyword_terms)
+    cjk_terms = [term for term in unique_terms if CJK_RE.fullmatch(term)]
+    every_row = filters.replace("+m.", "m.")
     try:
         with _connection_scope(path) as connection:
             connection.row_factory = sqlite3.Row
             content_ids = _ranked_content_ids(
                 connection,
-                _candidate_match_query(unique_terms, beginnings),
+                _candidate_match_query(unique_terms, beginnings, phrases),
                 filters,
                 filter_values,
                 limit,
             )
-            keyword_rows = connection.execute(
-                f"""
-                SELECT id FROM (
-                    SELECT m.id, m.observed_at, m.content,
-                           {keyword_hits} AS hits
-                    FROM memories AS m
-                    WHERE {filters.replace("+m.", "m.")}
-                      AND instr(m.metadata_json, ?) > 0
-                ) AS matches
-                WHERE hits > 0
-                ORDER BY hits DESC, {_tie_order("matches")} LIMIT ?
-                """,
-                (*keyword_terms, *filter_values, f'"{RECALL_KEYWORDS_KEY}"', limit),
-            ).fetchall()
-            ids = list(
-                dict.fromkeys((*content_ids, *(row["id"] for row in keyword_rows)))
+            cjk_ids = (
+                _ids_by_words_held(
+                    connection,
+                    "content",
+                    cjk_terms[:_MAX_CJK_SCAN_TERMS],
+                    "m.content GLOB ?",
+                    [_CJK_GLOB],
+                    every_row,
+                    filter_values,
+                    limit,
+                )
+                if cjk_terms
+                else []
             )
+            keyword_rows = every_row
+            if keyword_ids is not None:
+                marks = ", ".join("?" for _ in keyword_ids)
+                keyword_rows = f"{filters} AND m.id IN ({marks})"
+            keyword_hits = _ids_by_words_held(
+                connection,
+                "metadata_json",
+                keyword_terms,
+                _HAS_KEYWORDS_SQL,
+                [_KEYWORDS_JSON_KEY],
+                keyword_rows,
+                [*filter_values, *(keyword_ids or ())],
+                limit,
+            )
+            ids = list(dict.fromkeys((*content_ids, *cjk_ids, *keyword_hits)))
             rows: list[sqlite3.Row] = []
             for start in range(0, len(ids), _ID_CHUNK_SIZE):
                 chunk = ids[start : start + _ID_CHUNK_SIZE]
@@ -466,62 +567,24 @@ def _fts_candidate_provider(
         kind_clause = f" AND memories.kind IN ({kind_ph})"
         kind_params = [kind.value for kind in normalized_kinds]
 
-    full_sql = f"""
-        SELECT memories.*, bm25(memory_fts) AS bm25_raw,
-               lifecycle.status AS lifecycle_status,
-               {validity_from_value_sql} AS lifecycle_valid_from,
-               {validity_to_value_sql} AS lifecycle_valid_to,
-               lifecycle.event_id AS lifecycle_event_id
-        FROM memory_fts
-        JOIN memories ON memories.id = memory_fts.memory_id
-        JOIN memory_lifecycle AS lifecycle
-          ON lifecycle.memory_id = memories.id
-         AND lifecycle.scope_key = memories.scope_key
-        WHERE memory_fts MATCH ?
-          AND memories.scope_key IN ({scope_ph})
-          AND lifecycle.status IN (?, ?)
-          AND {known_from_sql} <= ?
-          AND (lifecycle.known_to IS NULL OR {known_to_sql} > ?)
-          AND ({validity_from_value_sql} IS NULL OR {valid_from_sql} <= ?)
-          AND ({validity_to_value_sql} IS NULL OR {valid_to_sql} > ?)
-          {kind_clause}
-        ORDER BY bm25(memory_fts) ASC, {_tie_order("memories")} LIMIT ?
+    # CROSS JOIN pins the join order: the FTS match drives, never a scan.
+    ordered_sql = f"""
+        SELECT memories.id AS memory_id, rank AS bm25_raw
+        FROM memory_fts CROSS JOIN memories ON memories.id = memory_fts.memory_id
+        WHERE memory_fts MATCH ? AND rank <= ?
+          AND +memories.scope_key IN ({scope_ph}){kind_clause}
+        ORDER BY rank ASC, {_tie_order("memories")} LIMIT ?
     """
-    full_parameters: list[Any] = [
-        match_query,
-        *scope_keys,
-        MemoryStatus.ACTIVE.value,
-        MemoryStatus.SUPERSEDED.value,
-        known_timestamp,
-        known_timestamp,
-        valid_timestamp,
-        valid_timestamp,
-        *kind_params,
-        fetch_limit,
-    ]
 
-    def _run_provider(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-        conn.row_factory = sqlite3.Row
-        # Two-stage FTS5 windowing: rank inside FTS5 via `ORDER BY rank` first
-        # (fast internal rank index without fetching content rows or joining all
-        # matches), then hydrate only the top window via primary-key lookups.
-        # Exact boundary check guarantees 100% bit-for-bit parity with the full
-        # join, falling back whenever ties or cross-scope rows fill the window.
-        window = fetch_limit * _MATCH_WINDOW_FACTOR
-        stage1 = conn.execute(
-            "SELECT memory_id, rank AS bm25_raw "
-            "FROM memory_fts WHERE memory_fts MATCH ? "
-            "ORDER BY rank LIMIT ?",
-            (match_query, window),
-        ).fetchall()
-        if not stage1:
-            return []
-
-        stage2_rows: list[sqlite3.Row] = []
+    def _hydrate(
+        conn: sqlite3.Connection, ranked: Sequence[sqlite3.Row]
+    ) -> list[sqlite3.Row]:
+        """Read the rows of *ranked* that pass every filter, best first."""
+        hydrated: list[sqlite3.Row] = []
         # Each VALUES pair binds 2 parameters; stay well below SQLite's 999 cap.
         pair_chunk_size = 400
-        for start in range(0, len(stage1), pair_chunk_size):
-            chunk = stage1[start : start + pair_chunk_size]
+        for start in range(0, len(ranked), pair_chunk_size):
+            chunk = ranked[start : start + pair_chunk_size]
             values_ph = ", ".join("(?, ?)" for _ in chunk)
             pair_params: list[Any] = []
             for item in chunk:
@@ -548,7 +611,7 @@ def _fts_candidate_provider(
                   AND ({validity_to_value_sql} IS NULL OR {valid_to_sql} > ?)
                   {kind_clause}
             """
-            stage2_rows.extend(
+            hydrated.extend(
                 conn.execute(
                     stage2_sql,
                     (
@@ -564,16 +627,45 @@ def _fts_candidate_provider(
                     ),
                 ).fetchall()
             )
-        cutoff = float(stage1[-1]["bm25_raw"])
-        strictly_better = sum(1 for r in stage2_rows if float(r["bm25_raw"]) < cutoff)
-        if strictly_better >= fetch_limit or len(stage1) < window:
-            # Stable sorts across all chunks, matching the full join's tie order.
-            stage2_rows.sort(key=lambda r: (r["content"], r["id"]))
-            stage2_rows.sort(key=lambda r: r["observed_sort"], reverse=True)
-            stage2_rows.sort(key=lambda r: r["bm25_raw"])
-            return stage2_rows[:fetch_limit]
+        # Stable sorts across all chunks, matching the tie order of the join.
+        hydrated.sort(key=lambda r: (r["content"], r["id"]))
+        hydrated.sort(key=lambda r: r["observed_sort"], reverse=True)
+        hydrated.sort(key=lambda r: r["bm25_raw"])
+        return hydrated
 
-        return conn.execute(full_sql, full_parameters).fetchall()
+    def _run_provider(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+        conn.row_factory = sqlite3.Row
+        # Rank inside FTS5 via `ORDER BY rank` first (without fetching content rows
+        # or joining all matches), then read only the top window by primary key.
+        window = fetch_limit * _MATCH_WINDOW_FACTOR
+        ranked = conn.execute(
+            "SELECT memory_id, rank AS bm25_raw "
+            "FROM memory_fts WHERE memory_fts MATCH ? "
+            "ORDER BY rank LIMIT ?",
+            (match_query, window),
+        ).fetchall()
+        rows = _hydrate(conn, ranked)
+        if len(ranked) < window:
+            return rows[:fetch_limit]
+        cutoff = float(ranked[-1]["bm25_raw"])
+        if sum(1 for row in rows if float(row["bm25_raw"]) < cutoff) >= fetch_limit:
+            return rows[:fetch_limit]
+        # Ties or other scopes filled the window. Let SQLite order the ids alone:
+        # a full row of every look-alike is far more to read and sort.
+        bound, wanted = cutoff, window
+        while True:
+            ranked = conn.execute(
+                ordered_sql, (match_query, bound, *scope_keys, *kind_params, wanted)
+            ).fetchall()
+            rows = _hydrate(conn, ranked)
+            if len(rows) >= fetch_limit:
+                return rows[:fetch_limit]
+            if len(ranked) == wanted:
+                wanted *= _MATCH_WINDOW_FACTOR
+            elif bound < math.inf:
+                bound = math.inf
+            else:
+                return rows
 
     try:
         if connection is not None:
