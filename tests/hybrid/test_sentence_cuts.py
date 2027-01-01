@@ -74,10 +74,12 @@ def test_a_longer_sentence_never_breaks_the_limit(budget: int) -> None:
 def test_cutting_takes_linear_time(unit: str) -> None:
     def seconds(size: int) -> float:
         text = unit * (size // len(unit))
-        begun = time.perf_counter()
-        share_passages([text, text], ["retry limit"], 2_000, guarantee_top=1)
-        split_sentences(text)
-        return time.perf_counter() - begun
+        taken = []
+        for _ in range(3):  # The machine can be busy with something else.
+            begun = time.perf_counter()
+            share_passages([text, text], ["retry limit"], 2_000, guarantee_top=1)
+            split_sentences(text)
+            taken.append(time.perf_counter() - begun)
+        return min(taken)
 
-    seconds(1_000)
     assert seconds(80_000) < 40 * max(seconds(8_000), 0.002)

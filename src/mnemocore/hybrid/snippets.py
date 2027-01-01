@@ -76,6 +76,9 @@ _STRETCH = 1.5
 _LINE_CHARS = 20
 #: A line of at least this length can be folded: its sentence goes on in the next.
 _FOLDED_CHARS = 60
+#: How far from such a line to look for the longest one of its paragraph.
+_FOLDED_REACH = 600
+_BLANK_LINE_RE = re.compile(r"\n\s*\n")
 #: The end of a sentence, with its closing quotes or marks, or line breaks.
 _STOP_RE = re.compile(
     "(?<![.!?\u2026])[.!?\u2026]+[\"'\u201d\u2019\u00bb)\\]*_`]*(?=[ \\t])"
@@ -461,14 +464,21 @@ def _snap(text: str, index: int, *, step: int, stop: int) -> int:
 def _is_folded(text: str, at: int, stop: int) -> bool:
     """Whether the line break ``text[at:stop]`` stands inside a sentence.
 
-    So it does in text with lines of equal length, as in commit messages.
+    So it does in text with lines of equal length, as in commit messages: the next
+    word had no room in the line. In a log or a list of settings it mostly had.
     """
     if at < _FOLDED_CHARS or "\n" in text[at - _FOLDED_CHARS : at]:
         return False
     if text.count("\n", at, stop) > 1 or text[at - 1] in ".!?:;":
         return False
-    goes_on = text[stop : stop + _FOLDED_CHARS].lstrip(" \t")
-    return goes_on[:1].islower()
+    above = _BLANK_LINE_RE.split(text[max(0, at - _FOLDED_REACH) : at])[-1]
+    below = _BLANK_LINE_RE.split(text[stop : stop + _FOLDED_REACH])[0]
+    word = below.split(None, 1)[:1]
+    if not word or not word[0][0].islower():
+        return False
+    lines = above.splitlines()
+    width = len(lines[-1]) + 1 + len(word[0])
+    return width >= max(map(len, lines + below.splitlines()))
 
 
 def _stops(text: str, start: int = 0, end: int | None = None) -> list[int]:
@@ -721,6 +731,8 @@ def _piece_end(
     for stop in stops[bisect_right(stops, start + line, hi=at) : at]:
         if text[stop - 1] == "\n":
             return stop
+    if len(text) - start <= size:
+        return len(text)
     before = stops[at - 1] if at else 0
     if before > start + size // 2:
         return before
@@ -743,13 +755,11 @@ def _pieces(text: str, size: int, most: int, *, line: int) -> list[Span]:
     pieces: list[Span] = []
     start = 0
     stops = _stops(text) if len(text) > size else []
-    while len(text) - start > size:
+    while start < len(text):
         end = _piece_end(text, stops, start, size, max(size, most), line)
         pieces.append((start, end))
         start = end
-    if start < len(text) or not pieces:
-        pieces.append((start, len(text)))
-    return pieces
+    return pieces or [(0, 0)]
 
 
 def page_end(text: str, start: int, size: int) -> int:
@@ -827,7 +837,6 @@ def _passage_worths(
     leads: Sequence[int],
     says: Mapping[str, float],
     asked: AbstractSet[str],
-    rank_weights: Sequence[float],
 ) -> list[float]:
     """Return how well each passage, with those next to it, answers *asked*.
 
@@ -847,8 +856,7 @@ def _passage_worths(
             # Less with each line in between, so that a list takes no room from others.
             before = max(before, own[leads[index]] / (index - leads[index]))
         after = own[index + 1] if index < last and ranks[index + 1] == rank else 0.0
-        gain += _NEIGHBOUR_WEIGHT * max(before, after)
-        worth.append(gain * rank_weights[rank])
+        worth.append(gain + _NEIGHBOUR_WEIGHT * max(before, after))
     return worth
 
 
@@ -856,10 +864,9 @@ def _newest_passages(
     texts: Sequence[str],
     spans: Sequence[Span],
     ranks: Sequence[int],
-    leads: Sequence[int],
     found: Sequence[AbstractSet[str]],
     asked: Sequence[Sequence[str]],
-    says: Mapping[str, float],
+    worths: Sequence[Sequence[float]],
     times: Sequence[float],
     *,
     language: str,
@@ -875,7 +882,6 @@ def _newest_passages(
     # Further down in one text is later. Of texts from the same moment neither is,
     # and the better match comes first.
     when = [(times[rank], -rank, index) for index, rank in enumerate(ranks)]
-    even = [1.0] * len(texts)
     spoken: dict[int, set[str]] = {}
 
     def words(index: int) -> set[str]:
@@ -885,8 +891,7 @@ def _newest_passages(
         return spoken[index]
 
     newest: set[int] = set()
-    for terms in map(set, asked):
-        worth = _passage_worths(found, ranks, leads, says, terms, even)
+    for terms, worth in zip(map(set, asked), worths):
         least = _NEWEST_SHARE * max(worth, default=0.0)
         if least <= 0:
             continue
@@ -895,6 +900,9 @@ def _newest_passages(
             key=when.__getitem__,
         )
         newest.add(last)
+        # What stands below the answer can name its subject again and no value.
+        same = [index for index, rank in enumerate(ranks) if rank == ranks[last]]
+        newest.add(max(same, key=lambda index: (worth[index], index)))
         near = sorted(
             (
                 index
@@ -994,7 +1002,11 @@ def share_passages(
     spread = Counter(word for words in found for word in words)
     says = {word: math.log(1 + len(found) / count) for word, count in spread.items()}
     leads = _leads(texts, spans, ranks)
-    overall = _passage_worths(found, ranks, leads, says, says.keys(), rank_weights)
+
+    def weighted(worth: Sequence[float]) -> list[float]:
+        return [gain * rank_weights[rank] for rank, gain in zip(ranks, worth)]
+
+    overall = weighted(_passage_worths(found, ranks, leads, says, says.keys()))
     best: dict[int, int] = {}
     for index, rank in enumerate(ranks):
         if rank not in best or 0 < overall[index] >= overall[best[rank]]:
@@ -1010,8 +1022,8 @@ def share_passages(
     # How close to the best answer to a query, and how many answers to it are
     # better. The second lets queries take turns between equally good passages.
     answers = [(0.0, 0)] * len(spans)
-    for terms in asked:
-        worth = _passage_worths(found, ranks, leads, says, set(terms), rank_weights)
+    worths = [_passage_worths(found, ranks, leads, says, set(t)) for t in asked]
+    for worth in map(weighted, worths):
         matching = [index for index in range(len(spans)) if worth[index] > 0]
         matching.sort(key=lambda k: (-worth[k], -overall[k]))
         for better, index in enumerate(matching):
@@ -1021,7 +1033,7 @@ def share_passages(
     newest: set[int] = set()
     if times is not None:
         newest = _newest_passages(
-            texts, spans, ranks, leads, found, asked, says, times, language=language
+            texts, spans, ranks, found, asked, worths, times, language=language
         )
 
     def order(index: int) -> tuple[int, float, int, float]:
@@ -1050,7 +1062,8 @@ def share_passages(
             piece = texts[rank][span[0] : span[1]].strip()
             if (
                 index not in of_texts
-                and len(piece) >= _MIN_PASSAGE_CHARS
+                and index not in newest
+                and len(piece) > _LINE_CHARS
                 and piece in seen
             ):
                 repeats.append(index)
@@ -1128,7 +1141,7 @@ def focus_passages(
     own = [math.fsum(says[word] for word in words) for words in found]
     ranks = [0] * len(spans)
     leads = _leads([text], spans, ranks)
-    worth = _passage_worths(found, ranks, leads, says, says.keys(), [1.0])
+    worth = _passage_worths(found, ranks, leads, says, says.keys())
     ranked = sorted(
         (index for index, gain in enumerate(worth) if gain > 0),
         key=lambda index: (-worth[index], -index),

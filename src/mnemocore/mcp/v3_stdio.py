@@ -353,8 +353,8 @@ RESPONSE_FORMATS = ("full", "compact")
 DEFAULT_RESPONSE_FORMAT = "compact"
 #: Content characters of one search response, shared by its results. 0: no limit.
 #: With ``DEFAULT_GUARANTEE_TOP``, the first search shows the newest value of a
-#: generated work log in 91.7% of cases and the answer to 77.6% of LongMemEval
-#: questions (94.5% and 80.4% with 6,000, for 38% more tokens).
+#: generated work log in 92.1% of cases and the answer to 77.6% of LongMemEval
+#: questions (94.7% and 80.4% with 6,000, for 38% more tokens).
 DEFAULT_MAX_TOTAL_CHARS = 3_600
 #: Upper bound on caller-supplied ``max_total_chars`` (including ``0`` for
 #: unlimited) when the server runs with a bounded budget <= this ceiling.

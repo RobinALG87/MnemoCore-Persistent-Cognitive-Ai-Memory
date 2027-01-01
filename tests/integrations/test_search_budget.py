@@ -31,9 +31,12 @@ CHAT = "We talked about the weather and had lunch in the garden today.\n"
 ASKED = ["pressure limit of the pump"]
 
 
-def _log(value: int, times: int) -> str:
-    line = f"Looked at the pump again, the pressure limit of the pump is {value} bar.\n"
-    return (line + CHAT) * times
+def _log(value: int, times: int, day: int = 0) -> str:
+    """No two lines about the pump are the same: those that are, are shown last."""
+    return "".join(
+        f"Round {day}-{n}: the pressure limit of the pump is {value} bar.\n{CHAT}"
+        for n in range(times)
+    )
 
 
 def _share(texts: list[str], total: int = 1_200, **options: Any) -> list[str]:
@@ -42,7 +45,7 @@ def _share(texts: list[str], total: int = 1_200, **options: Any) -> list[str]:
 
 def test_the_newest_answer_is_shown_when_old_ones_fill_the_budget() -> None:
     new = CHAT * 20 + "The pressure limit of the pump is now 45 bar.\n" + CHAT * 20
-    texts = [*(_log(30, 12) for _ in range(5)), new]
+    texts = [*(_log(30, 12, day) for day in range(5)), new]
     assert "45 bar" not in " ".join(_share(texts))
     assert "45 bar" in _share(texts, times=range(6))[5]
     # The order of the results is not the order in time.
@@ -51,19 +54,49 @@ def test_the_newest_answer_is_shown_when_old_ones_fill_the_budget() -> None:
 
 def test_updates_that_name_only_the_old_value_are_followed() -> None:
     new = CHAT * 9 + "pump: 30 -> 45\n" + CHAT * 9 + "pump: 45 -> 52\n" + CHAT * 9
-    texts = [*(_log(30, 12) for _ in range(5)), new]
+    texts = [*(_log(30, 12, day) for day in range(5)), new]
     assert "45 -> 52" not in " ".join(_share(texts))
     assert "45 -> 52" in _share(texts, times=range(6))[5]
 
 
+def test_a_value_that_was_set_back_is_shown_although_it_was_shown_before() -> None:
+    line = (
+        "The pressure limit of the pump is {} bar, as it also says on the sheet of "
+        "paper next to the door.\n"
+    )
+    checks = [
+        "".join(f"Round {n}-{m}: the pump has pressure.\n" for m in range(40))
+        for n in range(6)
+    ]
+    values = (30, 30, 30, 30, 30, 45)
+    texts = [c + line.format(value) + CHAT * 4 for c, value in zip(checks, values)]
+    texts.append(CHAT * 9 + line.format(30) + CHAT * 9)
+    assert "is 30 bar" in _share(texts, times=range(7))[6]
+
+
+@pytest.mark.parametrize("total", [1_200, 3_600])
+def test_short_lines_that_repeat_leave_room_for_others(total: int) -> None:
+    old = "The pressure limit of the pump is 30 bar.\n" + CHAT
+    new = "The pressure limit of the pump is 45 bar.\n"
+    texts = [*(old * 30 for _ in range(5)), CHAT * 9 + new + CHAT * 9]
+    assert "45 bar" in _share(texts, total)[5]
+
+
+def test_the_newest_answer_is_not_lost_to_a_remark_below_it() -> None:
+    new = "The pressure limit of the pump is 45 bar.\n"
+    remark = "Nobody asked about the pressure limit of it after that.\n"
+    texts = [*(_log(30, 40, day) for day in range(6)), CHAT * 9 + new + remark + CHAT]
+    assert "45 bar" in _share(texts, times=range(7))[6]
+
+
 def test_a_newer_text_about_something_else_does_not_take_the_place() -> None:
     other = CHAT * 9 + "The pump room was painted green.\n" + CHAT * 9
-    shown = _share([*(_log(30, 12) for _ in range(5)), other], times=range(6))
+    shown = _share([*(_log(30, 12, day) for day in range(5)), other], times=range(6))
     assert "painted" not in " ".join(shown)
 
 
 def test_texts_of_the_same_moment_are_not_newer_than_each_other() -> None:
-    texts = [_log(30, 12), *(_log(31, 12) for _ in range(5))]
+    texts = [_log(30, 12), *(_log(31, 12, day) for day in range(5))]
     assert _share(texts, times=[1.0] * 6) == _share(texts)
 
 
@@ -123,6 +156,30 @@ def test_a_line_that_is_folded_is_not_a_sentence_of_its_own() -> None:
     assert fact in _share([text], 500)[0] or fact in excerpt(text, ["importer"], 240)
     (shown,) = share_passages([text], ["importer started again"], 400)
     assert "only when the run before it" in shown
+
+
+def test_a_log_line_that_begins_with_a_small_letter_is_still_a_line() -> None:
+    log = "\n".join(
+        f"worker {n}: the job for station {n * 7} ended after a while and wrote "
+        + "one more file " * (n % 4)
+        + "to the disk"
+        for n in range(30)
+    )
+    (shown,) = share_passages([log], ["worker 17 job"], 500)
+    lines = log.split("\n")
+    assert all(
+        line in lines
+        for part in shown.strip("\u2026").split(" \u2026 ")
+        for line in part.split("\n")
+    )
+
+
+def test_the_last_lines_of_a_log_are_passages_of_their_own_too() -> None:
+    valve = "The valve in the east hall is set to 12 mm."
+    last = ["The lamp in the north hall is set to 40 lux.", valve, "The fan is off."]
+    log = CHAT * 9 + "\n".join(last)
+    shown = share_passages([log, _log(30, 40)], ["east valve", *ASKED], 400)[0]
+    assert shown.strip("\u2026").split("\n")[0] == valve
 
 
 @pytest.mark.parametrize("size", [200, 300, 400])
@@ -194,7 +251,8 @@ def test_a_search_shows_the_newest_value_of_a_long_history(tmp_path: Path) -> No
     with SyncAgentMemory.open(db, scope=scope) as memory:
         for day in range(9):
             memory.remember(
-                _log(30, 15), observed_at=(START + timedelta(days=day)).isoformat()
+                _log(30, 15, day),
+                observed_at=(START + timedelta(days=day)).isoformat(),
             )
         memory.remember(
             CHAT * 20 + "The pressure limit of the pump is now 45 bar.\n" + CHAT * 20,
