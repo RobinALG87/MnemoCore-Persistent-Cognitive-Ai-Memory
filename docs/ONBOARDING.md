@@ -126,7 +126,7 @@ JSON output shape:
 
 ```json
 {
-  "scope": {"tenant_id": "acme", "user_id": "u1", "agent_id": "ops-bot", "project_id": null, "session_id": null, "scope_key": "tenant=acme|user=u1|agent=ops-bot"},
+  "scope": {"tenant_id": "acme", "user_id": "u1", "agent_id": "ops-bot", "project_id": null, "session_id": null},
   "answers": {
     "schema_version": 1,
     "project_name": "Acme Billing",

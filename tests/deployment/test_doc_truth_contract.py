@@ -7,13 +7,18 @@ each other.
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
+import inspect
 import re
 import sys
 from pathlib import Path
 
 import mnemocore
 import mnemocore.experimental as experimental
+from mnemocore.cli.v3_cli import build_parser
+from mnemocore.hybrid.retrieval import DEFAULT_KIND_HALF_LIVES_DAYS
+from mnemocore.mcp import v3_stdio
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -133,6 +138,10 @@ def test_test_lanes_matches_ci_test_v3_selection() -> None:
             f"{mod} runs in ci.yml but is missing from docs/TEST_LANES.md"
         )
 
+    jobs = set(re.findall(r"^  ([a-z0-9-]+):$", ci.split("\njobs:\n")[1], re.MULTILINE))
+    assert {"lint", "test-v3", "build-status"} <= jobs
+    assert {job for job in jobs if f"(`{job}`)" not in lanes} == set()
+
     # Guard against stale pre-v7.1.0 count.
     assert "1,462" not in lanes
     assert "1,462" not in readme
@@ -168,3 +177,77 @@ def test_documented_synthetic_retrieval_table_matches_code() -> None:
     }
     assert _extract_retrieval_eval_rows(_read("README.md")) == actual
     assert _extract_retrieval_eval_rows(_read("docs/PERFORMANCE.md")) == actual
+
+
+def test_method_tables_name_every_parameter() -> None:
+    api = _read("docs/API.md")
+    table = api[api.index("| Category | Methods |") :].split("\n\n")[0]
+    documented = re.findall(r"`([a-z_]+)\((.*?)\)(?: ->[^`]*)?`", table)
+    assert len(documented) > 25
+    for name, arguments in documented:
+        # A comma inside brackets belongs to a default value.
+        parts = re.split(r",(?![^(]*\))", arguments)
+        names = [re.split(r"[=:]", part.strip())[0] for part in parts]
+        names = [part for part in names if part not in ("", "*")]
+        for owner in (mnemocore.AgentMemory, mnemocore.SyncAgentMemory):
+            signature = inspect.signature(getattr(owner, name))
+            actual = [part for part in signature.parameters if part != "self"]
+            assert names == actual, f"{owner.__name__}.{name}"
+
+
+def test_option_tables_of_the_cli_are_complete() -> None:
+    root = build_parser()
+    commands = next(
+        action.choices
+        for action in root._actions
+        if isinstance(action, argparse._SubParsersAction)
+    )
+    shared = {option for action in root._actions for option in action.option_strings}
+    checked = 0
+    for section in re.split(r"^##+ ", _read("docs/CLI.md"), flags=re.MULTILINE):
+        heading = re.match(r"`([a-z-]+)`\n", section)
+        # The options of the server stand in the generated command table.
+        if heading is None or "| Option |" not in section or heading[1] == "mcp":
+            continue
+        for action in commands[heading[1]]._actions:
+            if action.option_strings and not shared & set(action.option_strings):
+                checked += 1
+                assert action.option_strings[0] in section, heading[1]
+    assert checked > 30
+
+
+def test_every_environment_variable_is_documented() -> None:
+    page = _read("docs/CONFIGURATION.md")
+    names: set[str] = set()
+    for source in (ROOT / "src").rglob("*.py"):
+        names.update(
+            re.findall(
+                r'"(MNEMOCORE_[A-Z_]*[A-Z])"', source.read_text(encoding="utf-8")
+            )
+        )
+    assert {"MNEMOCORE_DB", "MNEMOCORE_TIMEZONE"} <= names
+    assert {name for name in names if f"| `{name}` |" not in page} == set()
+
+
+def test_documented_limits_match_the_code() -> None:
+    api = _read("docs/API.md")
+    low, high = v3_stdio.MIN_TOTAL_CHARS, v3_stdio.MAX_CALLER_TOTAL_CHARS
+    assert f"(default {v3_stdio.DEFAULT_MAX_TOTAL_CHARS:,}; {low:,} to {high:,})" in api
+
+    table = _read("docs/V3_HYBRID_RUNTIME.md")
+    for kind, days in DEFAULT_KIND_HALF_LIVES_DAYS.items():
+        if days is not None:
+            assert f"| `{kind}` | `{days}` days |" in table, kind
+
+
+def test_commands_in_the_readme_can_be_typed() -> None:
+    """A shortened id ends in an ellipsis, which no command accepts."""
+    commands = re.findall(r"^\$ .+$", _read("README.md"), re.MULTILINE)
+    assert len(commands) >= 5
+    assert [command for command in commands if "…" in command] == []
+
+
+def test_http_example_does_not_teach_a_token_that_can_be_guessed() -> None:
+    guide = _read("docs/AGENT_MEMORY_INTEGRATIONS.md")
+    assert "StaticTokenScopeAuthorizer(" in guide
+    assert "tenant_id}:{" not in guide

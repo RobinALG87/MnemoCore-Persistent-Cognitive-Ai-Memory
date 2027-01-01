@@ -34,7 +34,7 @@ MnemoCore integrates cleanly with coding agents and web services through a **zer
 
 ### Safety Invariants in MCP
 - **Read-only by default**: Without `--allow-write` or `--allow-export`, only read-only tools are advertised and dispatchable.
-- **Untrusted content framing**: Every response with stored text carries `"trust": "untrusted-stored-content"`, or is framed text between `<<<UNTRUSTED_STORED_CONTENT:...>>>` and `<<<END_UNTRUSTED_STORED_CONTENT>>>` (compact `memory_search` and `memory_get`); single records, history entries, review items and the hits of a `full` search response carry it as well (and delimiter-wrapped `framed_text` in assisted review).
+- **Untrusted content framing**: In the default format, `compact`, stored text stands between `<<<UNTRUSTED_STORED_CONTENT:...>>>` and `<<<END_UNTRUSTED_STORED_CONTENT>>>` in the answer of every tool except `memory_export`, which answers with JSON in which every `<` is `\u003c`. With `--response-format full`, each record, history entry and hit carries `"trust": "untrusted-stored-content"`. Notes in assisted review have a frame of their own, `framed_text`. See [What a model is shown](API.md#what-a-model-is-shown).
 - **Source-revision markers without writes**: `memory_search` and `memory_get` return `source_revised_since_derivation`, `stale_source_ids` and `revalidated` (`compact` responses only where they differ from their default, and `source_revision_checked: false` if a memory was not checked), and `memory_compile_cache_context` marks stale derived records `[SOURCE REVISED SINCE DERIVATION]` and reports budget drops in `skipped_count` / `skipped_ids` (capped at 100). These verdicts are computed on read, so they work in the default read-only mode. Clearing one with `memory_revalidate` is a write tool, served only with `--allow-write` and never in `--memory-review assisted` mode.
 - **Online-only MCP outcomes**: `memory_record_outcome` accepts only `source="online"` (explicitly rejecting `counterfactual` or `verified_check` without recording) so untrusted MCP calls can never manipulate utility rankings, hiding, or retirement.
 - **Isolated assisted review mode (`--memory-review assisted`)**:
@@ -55,7 +55,7 @@ The repository holds a plugin for each of these clients. It starts the MCP serve
 | Gemini CLI | `gemini extensions install https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory` | with each prompt |
 | Cursor | the plugin is in [`plugins/cursor/`](../plugins/cursor/mcp.json) | when the agent searches; Cursor gives a prompt hook no way to add text |
 
-The Claude Code and Codex plugins were installed and listed with the real programs. The Gemini CLI and Cursor files follow their documentation and have not been run.
+The Claude Code and Codex plugins were installed and run with the real programs, with a stand-in for the download of the package. The Gemini CLI and Cursor files follow their documentation and have not been run.
 
 - **One memory:** every plugin uses the database and the scope of the command line, `~/.mnemocore/memory.db` unless `MNEMOCORE_DB` names another, from every folder. See [Which database](CLI.md#which-database).
 - **Read-only until you change it.** In Claude Code, turn on `allow_write` with `/plugin configure mnemocore@mnemocore`. Codex passes no settings to a server; an entry of your own with the same name takes the place of the plugin's:
@@ -99,9 +99,9 @@ This server only reads, so a new database stays empty until you fill it with the
 
 ### Automatic recall (experimental, opt-in)
 
-With the MCP server alone, the agent decides when to search. [`mnemocore recall-hook`](CLI.md#recall-hook) searches for each sentence of a prompt, leaves out pasted code and logs, and prints framed compact text lines (`[1]`, `[L1->1]`, matching compact `memory_search`) before the model starts. It works in Claude Code, Codex and Gemini CLI, changes no memory, and is **experimental and off** unless you install a plugin or add it to the client's configuration. It needs MnemoCore 8.0.0: with an older version, the client rejects every prompt.
+With the MCP server alone, the agent decides when to search. [`mnemocore recall-hook`](CLI.md#recall-hook) searches for each sentence of a prompt, leaves out pasted code and logs, and prints framed compact text lines (`[1]`, `[L1->1]`, matching compact `memory_search`) before the model starts. It works in Claude Code, Codex and Gemini CLI, changes no memory, and is **experimental and off** unless you install a plugin or add it to the client's configuration. It needs MnemoCore 8.0.0 or later. End its command with `; exit 0`, as the examples do: an older version, or a program that is missing, would otherwise make the client reject every prompt.
 
-- **Cost:** at most 2,500 characters for each prompt (`--max-chars`), about 600 to 700 tokens, which stay in the conversation, and about a second before the model starts. In Claude Code a memory is printed once in a session and then only named.
+- **Cost:** at most 2,500 characters for each prompt (`--max-chars`), about 600 to 700 tokens of English and up to about 900 of code, which stay in the conversation, and about a second before the model starts. In Claude Code a memory is printed once in a session and then only named.
 - **It pays only when it replaces searches.** An agent that gets its answer from the hook saves a tool call. One that searches anyway, or seldom needs its memory, only pays for it.
 - **It is silent** when no memory has enough in common with a sentence of the prompt. Silence does not mean that nothing is stored. It is not always silent when it should be: words are compared, not meaning, so in a large database of conversations a short order like "try again" can bring up memories that do not help.
 - **Trust:** stored text reaches the model without the agent asking for it. It is marked as untrusted data, but do not use the hook with a scope that untrusted sources write to.
@@ -156,7 +156,7 @@ Using `uvx` (no global install needed) or a local `mnemocore-mcp` binary:
 If you already installed `mnemocore` into your environment, use `"command": "mnemocore-mcp"` and keep only `"--admission=strict"` in `args`.
 
 - **One memory:** without `--db` and scope options, the server uses the database and the scope of the CLI, the hooks and the other clients. Scopes are exact: with `--agent cursor` here, Cursor has a memory of its own. If you name a file, use an absolute path, so that a start from a subfolder does not open another one. On Windows, use forward slashes (or escaped `\\`) in JSON.
-- **Read-only by default:** Without `--allow-write`, the agent can search, inspect history, and verify commitments, but cannot mutate or delete stored memories.
+- **Read-only by default:** Without `--allow-write`, the agent can search, read memories and see their history, but cannot change or delete them.
 - **Opt-in writes:** Append `"--allow-write"` to `args` only when you want the agent to persist new memories with pre-write secret/noise filtering and deduplication enabled.
 - **For Windsurf:** Use the same `mcpServers` block in `~/.codeium/windsurf/mcp_config.json`.
 
@@ -167,20 +167,20 @@ If you already installed `mnemocore` into your environment, use `"command": "mne
 For deployments that need a scoped HTTP API rather than local stdio MCP, install `pip install "mnemocore[server]"` and wire `create_v3_app` with an explicit `ScopeAuthorizer`:
 
 ```python
-from fastapi import Request
-from mnemocore.agent_memory import MemoryScope
-from mnemocore.api.scope_authorization import ScopeAuthorizer
-from mnemocore.api.v3_app import create_v3_app
+import os
 
+from mnemocore import MemoryScope
+from mnemocore.api import create_v3_app
+from mnemocore.api.scope_authorization import StaticTokenScopeAuthorizer
 
-class StaticTokenAuthorizer(ScopeAuthorizer):
-    async def authorize(self, request: Request, scope: MemoryScope) -> bool:
-        token = request.headers.get("X-Scope-Token")
-        return token == f"{scope.tenant_id}:{scope.user_id}"
-
-
-app = create_v3_app("memory.db", scope_authorizer=StaticTokenAuthorizer())
+# One secret token for each exact scope, sent as "Authorization: Bearer <token>".
+authorizer = StaticTokenScopeAuthorizer(
+    {os.environ["SHOP_TOKEN"]: MemoryScope(tenant_id="acme", user_id="alice", agent_id="shop")}
+)
+app = create_v3_app("memory.db", scope_authorizer=authorizer)
 ```
+
+For logins of your own, write a class with the same `authorize(request, scope)` method. It must return `True` only if the caller may use exactly that scope.
 
 Without a configured `scope_authorizer`, all `/v3/memories` routes fail closed with `HTTP 503 Service Unavailable`. See [API Reference](API.md) for route schemas.
 

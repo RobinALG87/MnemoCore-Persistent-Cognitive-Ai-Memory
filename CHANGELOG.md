@@ -103,7 +103,7 @@ In the default format, `compact`, this is also different:
 - **The recall hook shows a memory once in a session** with Claude Code, and after that only its id. `--no-session-filter` turns this off.
 - **Less waiting:** a hook that has nothing to search does not load the search engine, `import mnemocore` loads only what is used, and searches in large stores read less. With 30,000 memories, a search took about a third of the processor time in a local test. The database has no new index.
 - **Saving a fact through the MCP server takes longer,** because it looks for an earlier value. In a local test that was 25 to 40 ms of processor time with 5,000 memories and 65 to 80 ms with 20,000.
-- **The HTTP API keeps the search index of the latest 8 scopes in memory,** so later searches do not build it again. One scope of 5,000 memories takes about 29 MB. `create_v3_app(max_warm_scopes=0)` turns this off.
+- **The HTTP API keeps the search index of the latest 8 scopes in memory,** so later searches do not build it again. One scope of 5,000 memories takes about 29 MB. The database stays open for five to six minutes after the last search, and on Windows it cannot be moved or deleted until then. `create_v3_app(max_warm_scopes=0)` turns this off.
 - **The server tells the model more:** whether the memory is empty, whether it can save, and how to write a memory that can be found again.
 - **Errors say what helps:** which argument was meant, and whether the database is in use, damaged or on a full disk.
 - **The Smithery configuration** starts the server with `--admission=strict`. The MCP Registry entry no longer lists `--tenant`, `--user` and `--agent`; they still work.

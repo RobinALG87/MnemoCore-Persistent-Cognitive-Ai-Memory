@@ -9,7 +9,7 @@ This runbook documents verified operational procedures for single-machine local/
 | Platform | Python versions | SQLite / FTS5 | Verification status |
 | --- | --- | --- | --- |
 | **Linux (`ubuntu-latest`)** | 3.10, 3.11, 3.12, 3.13 | System SQLite with FTS5 | Verified in GitHub Actions CI (`lint`, `test-v3`, `packaging-smoke`, `security`). **Latency baseline on Linux remains open** (see [ROADMAP.md](ROADMAP.md)). |
-| **Windows 11 (`AMD64`)** | 3.12.10 | SQLite 3.49.1 with FTS5 | Verified locally (full CI test selection, clean wheel/sdist build, latency & offline retrieval-only baselines in [PERFORMANCE.md](PERFORMANCE.md); 1 POSIX-only `chmod` test skips on Windows). |
+| **Windows 11 (`AMD64`)** | 3.12 | SQLite 3.49.1 with FTS5 | The CI job `windows-storage` checks exports, long paths and WAL cleanup. Everything else is verified locally (full CI test selection, clean wheel/sdist build, latency & offline retrieval-only baselines in [PERFORMANCE.md](PERFORMANCE.md); 1 POSIX-only `chmod` test skips on Windows). |
 | **macOS** | 3.10–3.13 | System SQLite with FTS5 | POSIX-compatible code paths (`fcntl.flock`, `0600` permissions), **not yet CI-verified on a macOS runner**. |
 
 ### FTS5 Requirement & Fallback
@@ -61,7 +61,7 @@ mnemocore --db ./memory.db export \
    mnemocore --db ./memory.db verify
    mnemocore --db ./memory.db manifest --json
    ```
-   Both commands must exit `0` with `chain.valid = true` and `commitments.valid = true`. If you use a keyed audit chain (`hmac_key`), verify with the same key and compare `head_seq`/`head_hash` against your external anchor to detect tail truncation.
+   All three must exit `0`, and `verify` must report `chain.valid = true` and `commitments.valid = true`. If you use a keyed audit chain (`hmac_key`), verify with the same key and compare `head_seq`/`head_hash` against your external anchor to detect tail truncation.
 
 ### Repairing a Damaged Search Index
 If `doctor` says that only the search index is damaged, no backup is needed:

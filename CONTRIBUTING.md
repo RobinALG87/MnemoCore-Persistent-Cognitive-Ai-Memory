@@ -23,11 +23,8 @@ pip install -e ".[dev]"
 ## Running Tests
 
 ```bash
-# Full v3 suite (the same paths as the CI test-v3 job; see docs/TEST_LANES.md)
-PYTHONPATH=src python -m pytest tests/agent_memory tests/hybrid tests/integrations tests/api tests/deployment tests/test_version_contract.py tests/test_binary_hdv_properties.py benchmarks/test_agent_memory_baseline.py benchmarks/test_public_eval_harness.py -q
-
-# Include the offline LongMemEval/LoCoMo harness tests too
-PYTHONPATH=src python -m pytest tests/agent_memory tests/hybrid tests/integrations tests/api tests/deployment benchmarks tests/test_version_contract.py tests/test_binary_hdv_properties.py -q
+# All tests. CI runs them by path; see docs/TEST_LANES.md
+PYTHONPATH=src python -m pytest tests benchmarks -q
 
 # Run with coverage (settings live in [tool.coverage.*] in pyproject.toml, fail_under = 80)
 PYTHONPATH=src python -m pytest tests/agent_memory tests/hybrid --cov=src/mnemocore --cov-report=html
