@@ -47,6 +47,23 @@ def test_canonical_docs_match_package_version() -> None:
     assert f"## Current Status (`v{version}`)" in roadmap
 
 
+def test_install_lines_name_this_version_and_no_database_in_the_project() -> None:
+    """People copy these lines: an old pin reads another database than the plugins."""
+    pages = (
+        "README.md",
+        "spaces/hf_demo/README.md",
+        "spaces/hf_demo/app.py",
+        "spaces/hf_static/README.md",
+        "spaces/hf_static/index.html",
+    )
+    for page in pages:
+        text = _read(page)
+        pins = set(re.findall(r"mnemocore==([\w.]+)", text))
+        assert pins == {mnemocore.__version__}, page
+        assert "./memory.db" not in text, page
+        assert "mnemocore_v3.db" not in text, page
+
+
 def test_export_surface_counts_match_code() -> None:
     stable_count = len(mnemocore.__all__)
     exp_count = len(experimental.__all__)
