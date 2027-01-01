@@ -40,6 +40,24 @@ def test_excerpt_of_removed_call_includes_its_replacement(line_break: str) -> No
     assert sum(end - start for start, end in spans) <= 174
 
 
+def test_replacement_at_end_is_not_confused_with_a_later_revert() -> None:
+    removed = "- route(job, retry=3)\n+ route(job)"
+    restored = "- route(job)\n+ route(job, retry=1)"
+    log = f"@@ -10 +10 @@\n{removed}\n{_FILLER}\n@@ -12 +12 @@\n{restored}"
+    spans, _ = focus_passages(log, "route job retry", 180)
+    evidence = [log[start:end] for start, end in spans]
+    assert any(removed in part for part in evidence)
+    assert any(restored in part for part in evidence)
+
+
+@pytest.mark.parametrize("lines", ["- a\n- b\n+ c", "- a\n+ b\n+ c", "- a\n+ " + _FILLER])
+def test_no_single_replacement_for_partial_or_oversized_hunks(lines: str) -> None:
+    from mnemocore.hybrid.snippets import _replacements
+
+    assert not list(_replacements("@@ -1,2 +1,2 @@\n" + lines, 95))
+    assert not list(_replacements("- plain list\n+ more text", 95))
+
+
 @pytest.mark.parametrize("before, after", [(1, 9), (5, 5), (9, 1)])
 def test_the_match_is_kept_wherever_it_stands(before: int, after: int) -> None:
     fact = "The staging database listens on port 54321 behind the proxy. "
