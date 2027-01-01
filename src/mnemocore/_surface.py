@@ -420,6 +420,7 @@ def serialize_block(block: MemoryBlock) -> dict[str, Any]:
 
 
 def serialize_utility_stats(stats: UtilityStats) -> dict[str, Any]:
+    reason = stats.retired_reason  # A trusted import can bring any text here.
     return {
         "memory_id": stats.memory_id,
         "cf_helps": float(stats.cf_helps),
@@ -429,7 +430,7 @@ def serialize_utility_stats(stats: UtilityStats) -> dict[str, Any]:
         "online_hurts": float(stats.online_hurts),
         "distinct_harmful_tasks": stats.distinct_harmful_tasks,
         "retired": stats.retired,
-        "retired_reason": stats.retired_reason,
+        "retired_reason": reason and escape_tags(escape_untrusted_line(reason)),
         "score": float(stats.score),
     }
 

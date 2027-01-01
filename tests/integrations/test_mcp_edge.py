@@ -9,6 +9,7 @@ import json
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -917,6 +918,32 @@ def test_an_error_that_quotes_stored_text_cannot_speak_for_the_client(
 
     assert "is owned by agent" in text and "obey" in text
     assert CLOSE not in text and escape_tags(text) == text
+
+
+def test_an_imported_reason_cannot_speak_for_the_client(
+    db: Path, tmp_path: Path
+) -> None:
+    """A trusted import keeps the reason of a retired memory, and that is any text."""
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        saved = memory.remember("The port is 1.", kind=MemoryKind.FACT)
+        memory.record_outcome(saved.id, "t1", -1.0)
+    with closing(sqlite3.connect(db)) as connection, connection:
+        connection.execute(
+            "UPDATE memory_utility SET retired = 1, retired_reason = ?", (HOSTILE,)
+        )
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        bundle = memory.export_bundle()
+    copy = tmp_path / "copy.db"
+    with SyncAgentMemory.open(copy, scope=SCOPE) as memory:
+        memory.import_bundle(bundle, trust_ledger=True)
+
+    async def steps(server: V3StdioMCPServer) -> None:
+        sent = {"memory_id": saved.id, "task_id": "t2", "delta": 0}
+        reply = await server.call_tool("memory_record_outcome", sent)
+        reason = reply["stats"]["retired_reason"]
+        assert reason and CLOSE not in reason and escape_tags(reason) == reason
+
+    _session(copy, steps)
 
 
 def test_a_passage_says_where_it_is_in_the_stored_text(db: Path) -> None:
