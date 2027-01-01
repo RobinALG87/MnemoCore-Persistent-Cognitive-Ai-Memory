@@ -29,7 +29,7 @@ python -m mnemocore.cli.v3_cli --help
 | --- | --- | --- |
 | `mnemocore remember` | `<content>` `--kind` `--confidence` `--metadata` `--idempotency-key` `--source` `--keyword` `--valid-from` `--valid-to` | Persist a new memory. |
 | `mnemocore suggest-update` | `<content>` `--previous-id` | Preview a possible correction in this scope without changing the database. |
-| `mnemocore supersede` | `<memory_id>` `<content>` `--effective-at` `--reason` `--confidence` `--metadata` `--idempotency-key` | Replace an active memory (all kinds except episode) with a new value, keeping the old one in history. |
+| `mnemocore supersede` | `<memory_id>` `<content>` `--replacement-id` `--effective-at` `--reason` `--confidence` `--metadata` `--idempotency-key` | Replace an active memory (all kinds except episode) with a new value, keeping the old one in history. |
 | `mnemocore get` | `<memory_id>` | Show one memory record by ID. |
 | `mnemocore forget` | `<memory_id>` `--reason` | Soft-forget an active or superseded memory: hidden from recall, text stays in SQLite. |
 | `mnemocore erase` | `<memory_ids>` `--cascade` `--erase-blocks` `--dry-run` `--yes` | Physically erase memories from SQLite and the hybrid sidecar (dry-run by default). |
@@ -77,9 +77,21 @@ mnemocore --db team.db --workspace iris suggest-update "The cache limit is 600 M
 mnemocore --db team.db --workspace iris suggest-update "The cache limit is 600 MB." --previous-id FULL_ID
 ```
 
-- `doctor --deep` checks active index coverage, duplicate groups, source revisions and possible conflicts. It reports counts and sample IDs without printing memory text. Conflict checks cover up to 64 recent eligible records of at most 2,048 characters each. Check the reported coverage and omitted counts before drawing conclusions.
+- `doctor --deep` checks active index coverage, duplicate groups, source revisions and possible conflicts: a newer memory that gives the same thing another value (`different_value`), or that says no where an older one says yes (`polarity_inversion`). It reports counts and sample IDs without printing memory text. Conflict checks cover up to 64 recent eligible records of at most 2,048 characters each. Check the reported coverage and omitted counts before drawing conclusions.
 - `session-brief` reads pinned blocks, current rules and their source status in one SQLite snapshot. Future and expired entries stay out even with `--include-all`. Custom stores can provide weaker consistency.
-- `suggest-update` previews a change. If it cannot identify one current candidate, supply the full ID from the same scope. Treat the displayed text as untrusted. Check the old value and sources, then use a separate `supersede` command with a complete statement only if approved. The preview reserves nothing.
+- `suggest-update` previews a change, found in the same two ways. If it cannot identify one current candidate, supply the full ID from the same scope. Treat the displayed text as untrusted. Check the old value and sources, then use a separate `supersede` command with a complete statement only if approved. The preview reserves nothing.
+
+### Replacing a value that changed
+
+`remember` prints an older memory that gives the same thing another value, if it finds one. It changes nothing by itself. If the new memory replaces it, merge the two:
+
+```bash
+mnemocore remember "The api port of Zephyr is 9443." --kind fact
+# Possible earlier value EARLIER_ID (2026-05-04): The api port of Zephyr is 8080.
+mnemocore supersede EARLIER_ID --replacement-id NEW_ID
+```
+
+One active memory with the new value is left, and the old value stays in the history. `supersede` takes either a new text or `--replacement-id`; the named memory brings its own confidence and metadata. With `--json`, the hint is in `possible_earlier`.
 
 ### Reading search results
 
@@ -501,11 +513,11 @@ The options column of the generated command table above lists the forwarded flag
 | `--allow-write` | `false` | Enable write tools (`memory_remember`, `memory_supersede`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`, `memory_relation_add`, `memory_relation_invalidate`, `memory_relation_supersede`). |
 | `--allow-export` | `false` | Enable `memory_export`. |
 | `--model ID` | *(none)* | Pin caller model ID for per-model utility hiding (`hidden_for`). |
-| `--admission MODE` | off | Screen `memory_remember` writes with the `AdmissionFilter` (`content` or `strict`). |
+| `--admission MODE` | off | Screen `memory_remember` writes with the `AdmissionFilter` (`content` or `strict`). `strict` also answers with the stored memory instead of storing the same text twice. |
 | `--memory-review assisted` | off | Expose only the isolated, proposals-only review endpoint (`memory_maintenance_status`, `memory_review_next`, `memory_review_submit`). |
 | `--candidate-budget N` | `5000` | Newest active records kept ready in memory for ranking. Older records are looked up in the database, so they are still found. |
 | `--language NAME` | `default` | Search profile: `default`, `en`, `nordic`, `sv` or `no`. The last three are the same profile and link Swedish and Norwegian word forms. |
 | `--tools {core,all}` | `core` | Tools listed to the client. `core`: `memory_search`, `memory_get`, `memory_history`, and with `--allow-write` also `memory_remember`, `memory_supersede`, `memory_forget`, `memory_revalidate`, with `--allow-export` also `memory_export`. `all` adds the tools for operators and integrations, and the options that `core` leaves out of the list. The flag shortens the list and is no access control: an unlisted tool can still be called if the other flags permit it, and an unlisted option is still accepted. |
-| `--response-format {full,compact}` | `compact` | Default `memory_search` payload. `compact` leaves out values at their default, component scores and metadata other than provenance. |
+| `--response-format {full,compact}` | `compact` | Default payload of `memory_search`, `memory_remember`, `memory_supersede` and `memory_forget`. `compact` leaves out values at their default, component scores and metadata other than provenance, and writes answer with a short receipt. |
 | `--max-total-chars N` | `6000` | Characters of stored text in one `memory_search` response, shared by its results. Longer texts are cut to the passages that match best. `0`: no limit. |
 | `--later-related N` | `2` | Per-question cap (`0` to `5`) on indirect newer-update hints in `later_related` (plus up to one newer direct answer per question, capped at `8` total across multi-part queries), on top of `--max-total-chars` (at most 240 characters each). |

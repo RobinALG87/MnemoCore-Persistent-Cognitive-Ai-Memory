@@ -35,7 +35,7 @@ Open via `await AgentMemory.open(path, scope=scope)` or `SyncAgentMemory.open(pa
 ### Provenance & Admission (`provenance.py`, `admission.py`)
 - `SourceTrust`: <!-- BEGIN GENERATED: source-trust-order -->`EXTERNAL_UNTRUSTED` < `TOOL_OUTPUT` = `DERIVED_SUMMARY` < `VERIFIED_CODE` < `USER_DIRECT`<!-- END GENERATED: source-trust-order -->.
 - `Provenance`, `derive_provenance`, `extract_provenance`, `extract_trust`, `compute_blast_radius`.
-- `AdmissionConfig`, `AdmissionFilter`, `AdmissionDecision`, `AdmissionResult`, `admit_or_skip(memory, scope, content, *, kind=OBSERVATION, metadata=None, idempotency_key=None, confidence=1.0, observed_at=None, valid_from=None, valid_to=None, admission_filter=None, config=None) -> AdmissionResult`. `AdmissionConfig` also carries the opt-in write-time contradiction fields `detect_contradictions`, `auto_supersede`, `contradiction_candidate_limit`, `contradiction_min_confidence` (experimental, off by default and not enabled by any shipped surface; see [CONFIGURATION.md](CONFIGURATION.md)); results surface them as `AdmissionDecision.contradiction_ids` / `superseded_ids`.
+- `AdmissionConfig`, `AdmissionFilter`, `AdmissionDecision`, `AdmissionResult`, `admit_or_skip(memory, scope, content, *, kind=OBSERVATION, metadata=None, idempotency_key=None, confidence=1.0, observed_at=None, valid_from=None, valid_to=None, admission_filter=None, config=None) -> AdmissionResult`. `AdmissionConfig` also carries the opt-in write-time contradiction fields `detect_contradictions`, `auto_supersede`, `contradiction_candidate_limit`, `contradiction_min_confidence` (experimental, off by default and not enabled by any shipped surface; see [CONFIGURATION.md](CONFIGURATION.md)); results surface them as `AdmissionDecision.contradiction_ids` / `superseded_ids`. A text like one that is stored already is refused as `near_duplicate`, unless a newer memory says something else about the same thing: then the old value has come back, and is stored.
 
 ### Source-revision staleness
 
@@ -131,8 +131,8 @@ The short list also leaves out four options of `memory_search` (`max_total_chars
 | **Read-only** | `memory_relation_timeline` | Query paginated bitemporal relations (`memory_id`, `relation_type`, `valid_at`, `limit`, `offset`) within the bound scope. |
 | **Read-only** | `memory_verify` | Verify the scope's `audit_journal` hash chain and that stored contents still match their commitments. `valid` needs both; `chain_valid` and `commitments` give the parts. |
 | **Read-only** | `memory_manifest` | Return content-free self-hashing `StoreManifest` (`mnemocore-manifest-1`). |
-| **`--allow-write`** | `memory_remember` | Persist a new memory (screened when `--admission content\|strict`). Optional `keywords` (up to 8) are indexed for search only; see [Recall keywords](#recall-keywords). |
-| **`--allow-write`** | `memory_supersede` | Replace an active memory (any kind except `episode`) whose value changed: the old one leaves current recall when the change takes effect, but stays in the history. Optional `effective_at` (default: now), `reason`, `metadata`, `keywords`, `confidence`, `idempotency_key`; screened like `memory_remember`. `affected_downstream_ids` names up to 5 active memories that were derived from this value or an earlier one and should be reviewed, and `affected_downstream_total` counts them all. |
+| **`--allow-write`** | `memory_remember` | Persist a new memory (screened when `--admission content\|strict`). Optional `keywords` (up to 8) are indexed for search only; see [Recall keywords](#recall-keywords). The answer can name an older value in `possible_earlier`; see [Write responses](#write-responses). |
+| **`--allow-write`** | `memory_supersede` | Replace an active memory (any kind except `episode`) whose value changed: the old one leaves current recall when the change takes effect, but stays in the history. Optional `effective_at` (default: now), `reason`, `metadata`, `keywords`, `confidence`, `idempotency_key`; screened like `memory_remember`. Instead of `content`, `replacement_id` names an active memory of the same scope that holds the new statement already: see [Write responses](#write-responses). `affected_downstream_ids` names up to 5 active memories that were derived from this value or an earlier one and should be reviewed, and `affected_downstream_total` counts them all. |
 | **`--allow-write`** | `memory_forget` | Soft-forget an active or superseded memory record. Names affected memories as `memory_supersede` does. |
 | **`--allow-write`** | `memory_quarantine` | Quarantine an active memory record (removes from search/list/export/review). Names affected memories as `memory_supersede` does. |
 | **`--allow-write`** | `memory_restore` | Restore a quarantined memory back to active status. |
@@ -150,11 +150,34 @@ The short list also leaves out four options of `memory_search` (`max_total_chars
 
 ---
 
+### Write responses
+
+With `response_format` at `compact`, the writes answer with a short receipt: `id`, `kind` and `status` of the new or forgotten memory, `superseded_id` after `memory_supersede`, and the affected memories if there are any. `mnemocore-mcp --response-format full` gives the whole record instead.
+
+`memory_remember` compares a new fact, preference, decision, procedure or summary with the memories that search finds for it. If an active, older one gives the same thing another value, the receipt names it:
+
+```json
+{
+  "id": "e177ac4748db48d48aa4628e6c3a83d0", "kind": "fact", "status": "active",
+  "possible_earlier": {
+    "id": "4d929889", "date": "2026-05-04",
+    "content": "The staging port is 8080.", "trust": "untrusted-stored-content"
+  },
+  "next": "If this replaces possible_earlier, call memory_supersede with its id as memory_id and this id as replacement_id. If both hold, do nothing."
+}
+```
+
+It is a hint. Nothing is replaced or refused because of it, a wrong one costs nothing but the reading, and its absence does not mean that no older value is stored. It reads values that are stated: numbers, dates and other typed values, and the one or two words that end a clause after "is", "=", ":" or an arrow, in texts of up to 600 characters. No model is called. Observations and episodes get no hint.
+
+`memory_supersede` with `replacement_id` replaces the old memory with the content, keywords, metadata and confidence of the named one, and forgets that one with the reason `merged into <id>`, in one transaction. One active copy is left, with a new id. `content`, `keywords`, `metadata` and `confidence` cannot be given at the same time. The call is refused if the two ids are the same, if either memory is not active or is an episode, or if the replacement is not in this scope. Erasing any of the three with `cascade=True` erases them all.
+
+With `--admission strict`, a memory that is stored already is not stored again: the answer is `{"id": "<the stored one>", "already_stored": true}`. A value that comes back after another one is a change and is stored. Secrets, dumps and other refused texts are still errors.
+
 ### Search responses
 
 `memory_search` answers in one of two forms, chosen with `response_format` or, for the whole server, `--response-format`.
 
-- **`compact`** (default) leaves out what is at its default, so what is there says something. A missing `status` means `active`, a missing `confidence` 1.0, a missing `kind` `observation`, and a missing source-revision key that the check found nothing. A memory that was not checked says `source_revision_checked: false`. `valid_from` is given where it differs from `observed_at`, and `created_at` where several results have the same `observed_at`. Metadata other than `provenance` is read with `memory_get`. The trust tag stands once, on the response. The MCP text content (`content[0].text`) is rendered as plain text inside `<<<UNTRUSTED_STORED_CONTENT:SEARCH>>>` / `<<<END_UNTRUSTED_STORED_CONTENT>>>` frames: original characters are preserved (e.g. `10²` stays `10²`), invisible characters are removed, and spoofed frames are replaced. That text is not loss-free, and it is the whole answer: there is no `structuredContent`, because some clients show the model that instead of the framed text.
+- **`compact`** (default) leaves out what is at its default, so what is there says something. A missing `status` means `active`, a missing `confidence` 1.0, a missing `kind` `observation`, and a missing source-revision key that the check found nothing. A memory that was not checked says `source_revision_checked: false`. `valid_from` is given where it differs from `observed_at`, and `created_at` where several results have the same `observed_at`. `provenance` holds only what differs from the default: a missing `source_trust` means `external_untrusted`, a missing `attested` `false`, and missing `caveats`, `origin` and `derived_from` that there are none. `derived_from` gives short ids, the first 16 at most. Other metadata is read with `memory_get`. The trust tag stands once, on the response. The MCP text content (`content[0].text`) is rendered as plain text inside `<<<UNTRUSTED_STORED_CONTENT:SEARCH>>>` / `<<<END_UNTRUSTED_STORED_CONTENT>>>` frames: original characters are preserved (e.g. `10²` stays `10²`), invisible characters are removed, and spoofed frames are replaced. That text is not loss-free, and it is the whole answer: there is no `structuredContent`, because some clients show the model that instead of the framed text.
 - **`full`** has every field of every result, the scope and the `observability` block, as exact JSON in both the text content and `structuredContent`. Use it from programs.
 
 A period in a question, such as "last week", limits the search to it: to observations and episodes noted then, and to facts, decisions, procedures, preferences and summaries that were valid then. If nothing is found, all dates are searched for the other words of the question, and the answer says so: `time_window` in `compact`, `observability.time_window_dropped` in `full`. Records whose own dates say that they did not hold in the period stay out of the results.

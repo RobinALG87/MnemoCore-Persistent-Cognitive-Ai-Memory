@@ -62,10 +62,10 @@ Read-only by default, so a new database stays empty until something else fills i
 | `memory_relation_add` | write | `--tools all` and `--allow-write` | Idempotently add a bitemporal directed relation between two memories in the bound scope. |
 | `memory_relation_invalidate` | write | `--tools all` and `--allow-write` | Close an active bitemporal relation at half-open boundary effective_at. |
 | `memory_relation_supersede` | write | `--tools all` and `--allow-write` | Atomically close an active relation at effective_at and open its replacement. |
-| `memory_remember` | write | `--allow-write` | Save a memory in the bound scope. |
+| `memory_remember` | write | `--allow-write` | Save one statement per memory. |
 | `memory_restore` | write | `--tools all` and `--allow-write` | Restore a previously quarantined memory record back to active status. |
 | `memory_revalidate` | write | `--allow-write` | Re-affirm one derived memory against its current source revisions, clearing source_revised_since_derivation without changing trust or attestation. |
-| `memory_supersede` | write | `--allow-write` | Replace an active memory (except 'episode') when a value changes; keeps history, returns new record with 'superseded_id' and any affected_downstream_ids. |
+| `memory_supersede` | write | `--allow-write` | Replace an active memory (except 'episode') when a value changes; keeps history, returns 'superseded_id' and any affected_downstream_ids. |
 | `memory_export` | export | `--allow-export` | Export a portable hash-verified JSON memory bundle for the bound scope. |
 | `memory_maintenance_status` | review (proposals only) | `--memory-review assisted` (requires `--workspace`) | Return metadata-only assisted memory review eligibility, pending approved count, and session budget limits without exposing any stored note text. |
 | `memory_review_next` | review (proposals only) | `--memory-review assisted` (requires `--workspace`) | Fetch the next bounded, expiring batch of explicitly approved memories for proposals-only review. |
@@ -91,7 +91,7 @@ mnemocore --db ./memory.db --tenant local --user default --agent default stats -
 | --- | --- | --- |
 | `mnemocore remember` | `<content>` `--kind` `--confidence` `--metadata` `--idempotency-key` `--source` `--keyword` `--valid-from` `--valid-to` | Persist a new memory. |
 | `mnemocore suggest-update` | `<content>` `--previous-id` | Preview a possible correction in this scope without changing the database. |
-| `mnemocore supersede` | `<memory_id>` `<content>` `--effective-at` `--reason` `--confidence` `--metadata` `--idempotency-key` | Replace an active memory (all kinds except episode) with a new value, keeping the old one in history. |
+| `mnemocore supersede` | `<memory_id>` `<content>` `--replacement-id` `--effective-at` `--reason` `--confidence` `--metadata` `--idempotency-key` | Replace an active memory (all kinds except episode) with a new value, keeping the old one in history. |
 | `mnemocore get` | `<memory_id>` | Show one memory record by ID. |
 | `mnemocore forget` | `<memory_id>` `--reason` | Soft-forget an active or superseded memory: hidden from recall, text stays in SQLite. |
 | `mnemocore erase` | `<memory_ids>` `--cascade` `--erase-blocks` `--dry-run` `--yes` | Physically erase memories from SQLite and the hybrid sidecar (dry-run by default). |
