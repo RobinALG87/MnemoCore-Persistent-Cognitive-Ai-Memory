@@ -46,7 +46,7 @@ Read-only by default, so a new database stays empty until something else fills i
 | `memory_manifest` | read-only | `--tools all` | Return the content-free self-hashing store manifest for the bound scope. |
 | `memory_observe_inputs` | read-only | `--tools all` | Read-only snapshot observation of one or more memory IDs and their transitive derivation inputs in the bound exact scope. |
 | `memory_relation_timeline` | read-only | `--tools all` | Query paginated bitemporal relations within the bound exact scope. |
-| `memory_search` | read-only | none (default) | Search this scope for gaps or conflicts. |
+| `memory_search` | read-only | none (default) | Batch related questions. |
 | `memory_stats` | read-only | `--tools all` | Return record counts by status and kind for the bound scope. |
 | `memory_trace_downstream` | read-only | `--tools all` | Trace all memories in the bound scope transitively derived from a root memory ID. |
 | `memory_verify` | read-only | `--tools all` | Verify the bound scope: the hash-chained audit journal and that stored contents still match their commitments. |

@@ -688,6 +688,64 @@ def _merge_per_query(
     )
 
 
+_CHANGE = re.compile(
+    r"(?<![\w.])(\d{1,12})([a-zA-Z]{0,5})[ \t]*(?:→|->)[ \t]*"
+    r"(\d{1,12})([a-zA-Z]{1,5})(?!\w)"
+)
+
+
+def _short_change(
+    index: ScopedFTSIndex,
+    asked: set[str],
+    shown: Sequence[MemoryRecord],
+    pool: Sequence[MemoryRecord],
+    eligible: Callable[[MemoryRecord], bool],
+) -> LaterRelated | None:
+    """Find a short, explicit change to a quantity in a longer result.
+
+    The latest broad match may discuss another aspect of the same subject.
+    Compare against the result containing the old measurement instead.
+    """
+    subjects = {w for w in asked if w.isalpha() and len(w) >= 3}
+    if not subjects:
+        return None
+    ids = {r.id for r in shown}
+    earliest = min(map(_moment, shown))
+    candidates = [
+        r
+        for r in pool
+        if r.id not in ids
+        and len(r.content) <= 240
+        and ("→" in r.content or "->" in r.content)
+        and _moment(r) > earliest
+        and eligible(r)
+    ]
+    for update in sorted(candidates, key=_order, reverse=True)[:_MAX_CHECKED]:
+        change = _CHANGE.search(update.content)
+        if not change or _CHANGE.search(update.content, change.end()):
+            continue
+        old, before, new, unit = change.groups()
+        if old == new or (before and before != unit):
+            continue
+        topic = subjects.intersection(
+            index.informative_terms(
+                update.content[: change.start()].rsplit("\n", 1)[-1]
+            )
+        )
+        if not topic:
+            continue
+        value = old + unit
+        for hit in shown:
+            if _moment(hit) >= _moment(update) or value not in hit.content:
+                continue
+            for match in re.finditer(r"(?<![\w.])" + value + r"(?!\w)", hit.content):
+                nearby = hit.content[max(0, match.start() - 180) : match.end() + 100]
+                shared = topic.intersection(index.informative_terms(nearby))
+                if shared:
+                    return LaterRelated(update, hit.id, (*sorted(shared), value))
+    return None
+
+
 def find_later_related(
     index: ScopedFTSIndex,
     questions: Sequence[str],
@@ -741,6 +799,11 @@ def find_later_related(
             )
         )
     ]
+
+    if not per_query and active:
+        change = _short_change(index, set(weight), shown, pool, eligible)
+        if change:
+            return (change,)
 
     # One more than *limit* has room for the newest answer itself. Questions do not
     # share one small limit: each keeps its own hints.

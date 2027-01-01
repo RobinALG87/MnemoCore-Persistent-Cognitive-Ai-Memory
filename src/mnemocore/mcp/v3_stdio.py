@@ -1391,10 +1391,10 @@ def _tool_definitions(
         {
             "name": "memory_search",
             "description": (
-                "Search this scope for gaps or conflicts. Compare dates. "
+                "Batch related questions. Compare dates and check corrections. "
                 "[L1->2] (later_related) may update [2]. Absence proves nothing. "
                 "weak_match means low support. omitted_tail counts hidden hits. "
-                "For excerpts (content_length), check missing conditions or derived_from "
+                "For excerpts (content_length), get missing conditions or derived_from "
                 "with memory_get. Use memory_history for old values. "
                 "source_revised_since_derivation, stale_source_ids, unavailable_source_ids and "
                 "eligibility_changed_since_review warn of changed sources. "
@@ -1459,9 +1459,9 @@ def _tool_definitions(
         {
             "name": "memory_get",
             "description": (
-                "Read by id or unique 8+ hex prefix. Use query for relevant passages "
+                "Read by id or unique 8+ hex prefix. Prefer query for missing details "
                 "at @offset (more_matches: how many strong ones were left out). "
-                "Without query, page via next_offset to offset. "
+                "Omit query for full pages via next_offset to offset. "
                 f"{_UNTRUSTED_NOTE}"
             ),
             "inputSchema": {

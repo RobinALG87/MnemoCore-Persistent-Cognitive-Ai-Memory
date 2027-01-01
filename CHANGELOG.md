@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 One database for every client, plugins that work after installation, shorter answers for the agent, and hints when a stored value may be out of date.
 
+- **Short corrections.** Search can point from a longer record to a later change such as “Rotor 1200 → 1350rpm” when the question and both records share a subject and the original record includes the old measurement. A pointer is a reason to check the source. It does not replace the record.
 - **Quieter recall.** In larger stores the prompt hook checks whether the matches support a specific topic before adding context. It still recognizes its previous messages in ongoing sessions. Compact search can print a shared observation date once, keeping each time and the full excerpt.
 - **Your memories stay as they are.** The database schema is still version 3, so there is nothing to convert. 8.4.0 can open a database that 9.0 wrote; only erasing needs care, see [Going back to 8.4.0](docs/MIGRATING_TO_9.md#going-back-to-840).
 - **How to change over, step by step:** [Migrating to MnemoCore 9](docs/MIGRATING_TO_9.md).
