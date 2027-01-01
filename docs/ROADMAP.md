@@ -1,6 +1,6 @@
 # MnemoCore Roadmap
 
-**Local-first, zero-dependency, bitemporal SQLite memory engine for AI agents**
+**Long-term memory for coding agents, in one SQLite file on your machine**
 
 Version: 9.0.0 · License: MIT · **This file is the single canonical roadmap.**
 
@@ -8,59 +8,68 @@ Version: 9.0.0 · License: MIT · **This file is the single canonical roadmap.**
 
 ## Vision
 
-MnemoCore provides durable, exact-scope, auditable memory for AI agents in a
-single local SQLite database — zero runtime pip dependencies, zero external
-servers required for the core engine, and mathematically grounded hybrid
-retrieval, abstention, and graph reasoning.
+MnemoCore gives an agent a memory that lasts, that can be checked, and that
+stays on the machine: one SQLite database, a strict scope for each memory, no
+packages to install for the core and no server to run.
 
 ---
 
 ## Current Status (`v9.0.0`)
 
-`v8.4.0` (2026-12-30) adds `doctor --deep` (content-free index coverage, duplicate, stale-derived, and bounded contradiction review suggestions), `suggest-update` (read-only correction previews), opt-in CLI/MCP `--semantic` local ONNX search, `weak_match` low-evidence flags across MCP/CLI/REST, REST source-revision warnings, and `V3StdioMCPServer.render_compact_search()`. `later_related` / `find_later()` reject competing-attribute collisions structurally, detect implicit typed-value and corpus-derived categorical updates, support abbreviation-aware sentence splitting (`t.ex.`, `kl.`, `e.g.`, `v2.4.1`), and search overflow records beyond `candidate_budget`; `recall-hook` emits framed compact plain-text lines; `session-brief` runs in a single SQLite snapshot (153.52 ms -> 7.33 ms median at 10,000 observations); `snapshot_timeline_query()` resolves same-tick `restore`/`recall`/`explain` races; and tied candidates break by stable content before random IDs. On LongMemEval-S as shipped (`n=500`, `turn`), retrieval is 500/500 identical to `v8.3.0` (`86.8%` R@1, `96.0%` R@5, `76.8%` `turn@5`). Live MemROI `v9-season1` results (`sl4m3/memroi` `39e2fe1`, 2026-12-31, `semantic-judge-v2`, `24` probes / `5` repeats) are measured on `v8.4.0`: MemROI Index **52.65** (`#1/17` `k=1`, `#2/15` memory arms at `k=10`, up `+16.2%` from `v8.1.0`: `45.31`), Judged **108.6/110** (`#1/15` memory arms; `108–109` per repeat, `W=1.4`, `U=0.0`, `0` tool errors, `0` clamps), Literal **101.6/110**, simulated agent cost **`$0.0282`** (`agent×=2.75`, down from `$0.0350` / `3.41×`), build `$0`, and tool-result tokens `~118–132k` (down from `~198–230k`). See [SEARCH_EVALUATION.md](SEARCH_EVALUATION.md) for offline search replays.
+**9.0.0 is not released yet.** The published version is 8.4.0. What 9.0 changes, in short:
 
-Prior `v8.3.0` (2026-12-29) added `session-brief`, `doctor`, `list` and `history` to the CLI, `memory_history` to MCP, and `--workspace auto`. `supersede`, `forget` and `quarantine` name the memories that were derived from the changed value. English plurals and singulars find each other, the age of a memory counts more evenly, dated searches are faster, compact search output is shorter, and `recall-hook` needs a better match before it prints anything. On LongMemEval-S as shipped, `turn@5` rose to 76.8% (`v8.2.0`: 75.0%).
+- **One database for every client,** `~/.mnemocore/memory.db`. Until now each way to start MnemoCore had a default of its own. `mnemocore adopt` copies older files there.
+- **Plugins** for Claude Code, Codex, Gemini CLI and Cursor. The first three show the model matching memories with each prompt.
+- **Shorter answers for the agent.** `memory_get` returns the passages that answer a question, and saving returns a short receipt.
+- **A hint when a saved value changes.** Saving a fact names an older memory that seems to give the same thing another value.
+- **A warm HTTP API,** and one command, `mnemocore`.
 
-Prior `v8.2.0` (2026-12-26) added Swedish temporal query support (`idag`/`i dag`, `igår`/`i går`, `förra veckan`, `sedan`/`sen`/`efter`/`före`/`innan`/`till`/`fram till`/`till och med`), primary-period inheritance across multi-query reformulations (`inherit_primary_period=True` default in MCP, opt-in in Python), future-dated correction visibility fixes (`replaced_after`, `holds_now`, `find_later`), lock-free CAS cache refresh with atomic churn fallback, value/operator/negation-aware context packing and dream verification, erased relation-reason scrubbing, interval-overlap admission dedup, Unicode `ß`/NFC recall fixes, and database-side `memory_stats` / revision-check speedups. LongMemEval-S retrieval parity is identical to `v8.1.0` on 500/500 questions.
+Everything is in the [changelog](../CHANGELOG.md), and what you have to change is in [Migrating to MnemoCore 9](MIGRATING_TO_9.md).
 
-Prior `v8.1.0` (2026-12-25) consolidated repaired search defaults (`min_factor=0.9`, `enable_ppr=False`, compact MCP omitting `structuredContent`, `drop_empty_time_window=True`), `#93` MemROI `v8.0.0` results & onboarding docs, `#94` recall-hook/framing hardening, server-enforced `max_total_chars` ceiling (`12,000`), erasure tombstones blocking bundle-import resurrection, CLI `mnemocore erase`, non-`episode` supersession + `forget()` on `superseded` records, and optional `source_ids` on MCP `memory_remember`.
+<!-- LEAD: add one line each for the parallel parts after the merge: search budget, arguments and framing, search and large stores, repair command, recall hook. -->
 
-**Breaking MCP default changes in `v8.0.0`:** use `--tools all --response-format full --max-total-chars 0 --later-related 0` to restore whole texts, all fields, and the full tool list (`max_chars: 0` returns whole texts from `memory_get`).
+### Settings of earlier versions
 
-### What changed in `v8.0.0`
+- **Short answers** have been the default of the MCP server since `v8.0.0`. To get whole texts, all fields and the full tool list, start it with `--tools all --response-format full --max-total-chars 0 --later-related 0`.
+- **Since `v9.0.0`**, `memory_get` shows about 4,000 characters at a time and answers in framed text. A program that reads the answer as JSON needs `--response-format full`, and `max_chars: 0` gives a whole text.
 
-- **Short search answers by default.** `memory_search` limits stored text to `max_total_chars=6_000`, shared across results, with the first five results always showing a passage in `compact` mode; `response_format="full"` reserves a minimum passage for every matched result, so responses with many hits can exceed `max_total_chars` (`v8.1.0` adds a server-enforced `12,000` caller ceiling). Validated on independent LongMemEval data (170+170 questions): with a 6,000-character budget and the first five results always showing a passage, **93.5%** of answers are visible in whole conversations and **85.8%** in individual messages, vs 94.1% / 85.8% at 8,000 (8,000 adds only +0.6 pp).
-- **Plain-text `render_search_text()`** for compact responses — frame-protected, original characters preserved (e.g. `"10²"` stays `"10²"`), spoofed frames recognised even with fullwidth, combining, and invisible characters. Not loss-free; `response_format="full"` is exact JSON.
-- **Fail-closed `omitted_tail`** — budget-emptied tail hits are omitted only when every key is in the `_SAFE_OMIT_HIT_KEYS` allowlist; any warning, revision flag, quarantine, provenance, confidence, expiry, `later_related` target, or unknown key keeps the hit. `content=None` is never treated as an empty omittable hit.
-- **Compact response format is the default** — default-valued fields, component scores, and repeated trust tags are omitted; every deviation is preserved.
-- **Reduced tool surface by default** — only the tools a model needs are listed; `--tools all` restores the full list.
-- **`later_related` per sub-query** — each sub-query in `queries` selects its own anchor independently with fair level-wise merge. **If any question in the search is dated, no references are given at all** (simple rule preventing future-dated leaks).
-- **Recall-hook hardening** — `is_ready()` check is read-only (zero byte changes across 1,749 damaged/unusual databases; normal opening afterwards can still change journal mode), `_TAG_START` hardened against `<|…`, `invoke`, and mixed ASCII/fullwidth tags, bounded `stdin`, and a locked database reports "database is locked".
-- **Snippet extraction hardened** — `share_passages()` fixes (`ZeroDivisionError`, infinite loop), Indian vowel mark handling, grouped numbers (`1 250 000`) kept whole except when attached to a very long word (over 64 characters) or a URL, `scores` with `inf`/`nan`/negatives/`bool` produce no errors, and character folding is linear.
-- **Zero dependencies** (`dependencies = []`) and **schema v3** (`SCHEMA_VERSION == 3`) preserved.
-- **MemROI benchmark (`v8.4.0`, `v9-season1`, 2026-12-31 `39e2fe1`):** Under the same `semantic-judge-v2` prompt digest, MnemoCore `v8.4.0` ([`sl4m3/memroi` `39e2fe1`](https://github.com/sl4m3/memroi/commit/39e2fe1), [leaderboard](https://huggingface.co/spaces/memroi/memroi-leaderboard), [dataset](https://huggingface.co/datasets/memroi/memroi-benchmark/tree/v9-season1)) scores MemROI Index **52.65** (`k=1` **`#1/17`**; `k=10` **`#2/15`** memory arms / **`#2/17`** overall, up `+16.2%` from `v8.1.0`: `45.31`), Judged **108.6/110** (`98.7%`, `108–109` per repeat, **`#1/15`** memory arms, `W=1.4`, `U=0.0`, `0` tool errors, `0` clamps), and Literal **101.6/110** (`92.4%`, **`#1/15`** memory arms, zero LLM judge), with simulated agent cost **`$0.0282`** (`agent×=2.75`, down from `$0.0350` / `3.41×`), `build×=0.00` (`$0`), and tool-result tokens `~118–132k` (down from `~198–230k`). Up from `v8.1.0` ([PR #34](https://github.com/sl4m3/memroi/pull/34), `45.31`, `k=1` `#1/17`, `k=10` `#3/17`, `P=108.2`, `W=1.8`, `agent×=3.41`), `v8.0.0` ([PR #33](https://github.com/sl4m3/memroi/pull/33), `40.27`, `k=1` `#2/17`, `k=10` `#5/17`, `P=107.6`, `W=2.4`, `agent×=3.77`), and `v7.5.0` (`23.56`, `agent×=10.01`, `stale=1.0`). At `k=10`, `ledgermind 5.10.0` leads (`56.83`, `44.18` `k=1`) and `claude_mem` is `#3` (`47.79`). `24` probes, `5` repeats/arm, `λ=10`, `R=323/24`.
+<!-- LEAD: check this command against the new search budget. -->
 
-### Release channel status (`v8.4.0`)
+### Measured on 8.4.0
 
-| Channel | Status | Notes |
+9.0 has not been measured on either of these.
+
+- **MemROI `v9-season1`** ([`39e2fe1`](https://github.com/sl4m3/memroi/commit/39e2fe1), 2026-12-31, [leaderboard](https://huggingface.co/spaces/memroi/memroi-leaderboard)): 108.6 of 110 fields correct, the highest of the 15 memory systems. The index is 52.65 at every k, because MnemoCore uses no model to build its memory. That is first at k = 1 (LedgerMind 5.10.0: 44.18) and second at k = 10 (LedgerMind 5.10.0: 56.83). k is the price of the agent model divided by the price of the memory model. 24 tasks, five runs for each system. Earlier versions of MnemoCore had 45.31 (8.1.0), 40.27 (8.0.0) and 23.56 (7.5.0).
+- **LongMemEval-S, retrieval only, not QA accuracy** (500 questions, one memory for each message, default settings): the right conversation first for 86.8% and among the first five for 96.0%. The message with the answer is among the first five for 76.8%. See [PERFORMANCE.md](PERFORMANCE.md) and [SEARCH_EVALUATION.md](SEARCH_EVALUATION.md).
+
+### Release channel status
+
+Every channel still has 8.4.0. This table changes when 9.0.0 is out.
+
+| Channel | Published version | Notes |
 | --- | --- | --- |
-| GitHub `main` | `8.4.0` | CI green on Python 3.10–3.13 |
 | GitHub Release | `v8.4.0` | Starts `release-publish.yml` |
 | PyPI (`mnemocore`) | `8.4.0` | `Development Status :: 5 - Production/Stable` |
-| Hugging Face Model (`Granis87/MnemoCore`) | `8.4.0` | Synced via `hf-sync.yml` (`_version.py` == `8.4.0`) |
+| Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`) | `8.4.0` | Published by `release-publish.yml` via GitHub OIDC (`mcp-registry-publish.yml` is the manual fallback) |
+| Hugging Face Model (`Granis87/MnemoCore`) | `8.4.0` | Synced via `hf-sync.yml`, started by hand |
 | Hugging Face Space (`Granis87/MnemoCore-Demo`) | `8.4.0` | `sdk: static`, synced via `hf-sync.yml` |
-| Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`) | `8.4.0` | Published automatically by `release-publish.yml` via GitHub OIDC (`mcp-registry-publish.yml` is manual fallback only) |
+| Plugins (Claude Code, Codex, Gemini CLI, Cursor) | new in 9.0 | Installed straight from the default branch on GitHub |
 
-### Planned for a future release
+**Order of the 9.0.0 release:** the plugins name the exact version on PyPI, `mnemocore==9.0.0`, and clients read them from the default branch. So **9.0.0 must be on PyPI before the plugin files reach the default branch.** Otherwise a new installation cannot start, and the hooks stay silent. The same holds for the install lines in the [README](../README.md) and for the Space.
 
-- **Alternative experimental retriever and projections**: removed in `v9.0.0` (`DeterministicHybridRetriever`, `MemoryTier`, `TierProjection`, `GraphProjection`, `rebuild_tier_projection`, `rebuild_graph_projection`).
+### Planned after 9.0
 
-Evidence: `v8.4.0` `test-v3` selection collects **3,272 offline tests** (Windows CPython 3.12; Linux CI Python 3.10–3.13 plus `lint`, `security`, and `packaging-smoke`). Prior baseline evidence on `v8.3.0` (`51e31f6`: `3,130` collected / `3,128 passed, 2 skipped` Windows), `v8.2.0` (`a905fb85`: `3,034` collected), `v8.1.0` (`0a9727dc`: `2,838` collected / `2,833 passed, 5 skipped` Linux CI), `v8.0.0` (`c69b1b77`: `2,750` collected / `2,745 passed, 5 skipped` Linux CI; `2,748 passed, 2 skipped` Windows), `v7.5.0` (`ed7af5e`), and `v7.1.0` (`2b63d0e`) is recorded in [TEST_LANES.md](TEST_LANES.md) and [PERFORMANCE.md](PERFORMANCE.md).
+Nothing here has a date. Each item needs its own test before it is switched on.
 
-See [`CHANGELOG.md`](../CHANGELOG.md) for the per-release record,
-[`PERFORMANCE.md`](PERFORMANCE.md) for the single source of benchmark and latency
-evidence, and [`docs/status/2026-12-15-v6.2.0-status.md`](status/2026-12-15-v6.2.0-status.md)
-for the historical v6.2.0/v7.0 snapshot.
+- **Memories tied to a file.** `remember --anchor PATH` would save the path and a checksum with the memory, and a search would say when the file has changed since. Only files inside the workspace are read. A later step could show such memories when the agent opens the file.
+- **What changed since last time.** A command for agents, such as `mnemocore diff --since`, that lists new, replaced and ended memories from a position in the journal. Text that has been quarantined or forgotten stays hidden.
+- **Import of old sessions.** Transcripts of Claude Code and Codex, only when you ask for it and with a trial run first. Text is saved as it stands, and anything that looks like a secret is skipped. It will never run by itself.
+- **Smaller files.** `mcp/v3_stdio.py` has over 3,600 lines and `cli/v3_cli.py` over 2,700. They will be split after the parallel work on 9.0 is merged, without a change in behavior.
+- **A decision on code without a caller.** The proposal queue, source ingestion and generation publication are used by no shipped command. Each gets one or goes.
+
+Left out on purpose: a sync between machines, because in the version we tried an unsigned change from the other side could erase memories, and saving every session by itself.
+
+Test counts and how to run the tests are in [TEST_LANES.md](TEST_LANES.md). The record of each release is in the [changelog](../CHANGELOG.md), and the numbers behind it are in [PERFORMANCE.md](PERFORMANCE.md).
 
 | Component | Status |
 | --- | --- |
@@ -90,11 +99,14 @@ for the historical v6.2.0/v7.0 snapshot.
 | Consistent-Snapshot `verify_commitments()` & Erasure Cascade (v6.2.0) | ✅ Stable |
 | Source-Revision Staleness (`source_revisions`, `revalidate`, non-silent `skipped_ids`) (v7.1.0) | ✅ Stable |
 | Compact MCP Search, Plain-Text `render_search_text()`, Fail-Closed `omitted_tail` (v8.0.0) | ✅ Stable |
-| Automatic `recall-hook` (`UserPromptSubmit`, opt-in, read-only) (v8.0.0) | 🧪 Experimental (opt-in CLI) |
+| Automatic `recall-hook` (read-only; on in the plugins for Claude Code, Codex and Gemini CLI) (v8.0.0) | 🧪 Experimental |
 | Swedish Temporal Queries & Primary-Period Inheritance (`inherit_primary_period`) (v8.2.0) | ✅ Stable |
 | Session Brief (`session-brief`), `doctor`, Value History (`history` / `memory_history`) & `--workspace auto` (v8.3.0) | ✅ Stable |
 | `doctor --deep`, `suggest-update`, CLI/MCP `--semantic`, `weak_match` & REST source revisions (v8.4.0) | ✅ Stable |
-| Optional FastAPI v3 REST API (`create_v3_app`, lifespan-initialised) | ✅ Stable |
+| One database for every client, `mnemocore adopt`, `memory_get` with `query`, `possible_earlier`, `replacement_id` (v9.0.0) | ✅ Stable, unreleased |
+| Plugins for Claude Code and Codex (v9.0.0) | ✅ Installed and run with the real programs, unreleased |
+| Plugins for Gemini CLI and Cursor (v9.0.0) | 🧪 Written from the documentation, not run |
+| Optional FastAPI v3 REST API (`create_v3_app`, lifespan-initialised, warm scopes since v9.0.0) | ✅ Stable |
 | Packaging Smoke CI (wheel+sdist, clean venv, entry points, py.typed) | ✅ Active |
 | Public MIT Distribution (GitHub & PyPI) | ✅ Active |
 
@@ -157,7 +169,7 @@ v7.0.0 (2026-12-15) was the consolidation and evidence release; v7.0.1–v7.0.2 
 | --- | --- | --- |
 | 1. Baseline & truth alignment | Reproducible v7.1.0 baseline (tests, latency, scale, offline retrieval-only LongMemEval-S & zero-overlap with pinned dataset/haystack SHAs) and consistent docs | Done for Windows (CPython 3.12.10, `v7.1.0` `2b63d0e`): [PERFORMANCE.md](PERFORMANCE.md). Open: a Linux and CI-runner latency/operations baseline |
 | 2. Public end-to-end QA benchmarks | LLM-judged LongMemEval QA accuracy from a real run, with verified official prompts and exact cost/model reporting | Offline retrieval-only replays exist for LongMemEval-S and zero-overlap (**retrieval-only, not QA accuracy**). End-to-end QA harnesses (`benchmarks/longmemeval_eval.py`, `benchmarks/locomo_eval.py`) remain offline-verified only. Open: compare judge/answer prompts against official repos, run a budget-guarded pilot, then full run (paid runs require explicit budget approval). LoCoMo is handled under its dataset license and not published as open data. |
-| 3. Consolidation | One implementation per concern, smaller files, wire-or-remove decision per experimental group | Done: `tx.py`, `_surface.py`, thin `SyncHybridMemoryRuntime`, `mnemocore.experimental`, ruff-only tooling. **Open: wire-or-remove review of all 6 experimental groups (36 names) and file-size consolidation (19 of 80 source files under `src/mnemocore/` exceed 800 lines; largest is `agent_memory/portable.py` at 2,111 lines)** |
+| 3. Consolidation | One implementation per concern, smaller files, wire-or-remove decision per experimental group | Done: `tx.py`, `_surface.py`, thin `SyncHybridMemoryRuntime`, `mnemocore.experimental`, ruff-only tooling. **Open: wire-or-remove review of the experimental groups (30 names) and file-size consolidation (28 of 101 source files under `src/mnemocore/` exceed 800 lines; the largest is `mcp/v3_stdio.py`)** |
 | 4. Docs generated from code | Facts that live in code are not copied by hand | Done: `scripts/docs/gen_reference.py` generates MCP tools, CLI commands, constants, and schema tables; `tests/deployment/test_doc_truth_contract.py` enforces version, surface, stability, test-lane, and synthetic benchmark alignment |
 | 5. Swedish and Norwegian tokenization and stopwords | Retrieval that treats Swedish and Norwegian text correctly | Done as an opt-in profile (`language="nordic"`): word forms, Nordic stopwords and distinct `å/ä/ö/æ/ø`, selectable in Python, CLI, MCP and REST. Test corpora: `benchmarks/nordic_tokenization_eval.py` and `benchmarks/nordic_word_forms.py`. Open: a corpus written by someone else, compounds, and vowel changes (`hand` / `händer`) |
 | 6. Independent security & robustness tests | Tests that do not share the author's assumptions | Open: mutation testing of core packages; fuzzing MCP stdio JSON-RPC framing/arguments and `verify_bundle`/`import_bundle`; running OWASP ASI06 55-case benchmark on exact release; expanding Hypothesis property tests beyond `BinaryHDV` (`tests/test_binary_hdv_properties.py`) |
@@ -168,16 +180,16 @@ v7.0.0 (2026-12-15) was the consolidation and evidence release; v7.0.1–v7.0.2 
 - **One-machine baseline.** All latency numbers come from a single Windows machine.
 - **Full LongMemEval-S `+MQ` and `bm25` comparisons remain open.** See [PERFORMANCE.md](PERFORMANCE.md) section 6. The [48-case zero-overlap replay](SEARCH_EVALUATION.md#local-regression-checks) now includes the cached rewrites and has been rerun without write-time keywords.
 - **Repeat the two-database LongMemEval-S check.** `v8.4.0` orders tied candidates using stable content before random IDs in core recall, full-text selection, semantic pre-screening and context packing. Identical texts can still tie. The earlier test changed the order for 13 of 500 questions and a quality figure for 2.
-- **REST builds its search index for every recall request.** The CLI does too, but it is a new process each time. Only the MCP server and long-lived Python runtimes stay warm.
+- **The CLI builds its search index for every recall,** because it is a new process each time. The MCP server, the HTTP API and long-lived Python runtimes stay warm.
+- **Hints about changed values miss some changes.** About one change in three gets no hint in our test, and some hints are wrong. See `benchmarks/earlier_value_eval.py`.
 
 ## After v7 (parking list)
 
 Parked, not scheduled. All future additions preserve the **zero-dependency stdlib core** (`dependencies = []`); heavier accelerators or neural components remain strictly opt-in extras.
 
 - **Measure optional semantic search and weak evidence on independent corpora.** [`v8.4.0`](CLI.md#reviewing-memories-and-searches) supports both CLI and MCP. See [search evaluation](SEARCH_EVALUATION.md) for what has been measured.
-- **Warm runtime for REST**: keep one runtime per scope between requests, bounded in number and closed on erase.
 - **Dreamer wiring**: connect the `gate=` hook to the deterministic `run_sleep_cycle()` judge in a shipped entry point and expose dream tools over MCP (see [`specs/2026-12-14-bounded-dreamer.md`](specs/2026-12-14-bounded-dreamer.md) §5). Today the CLI `dream` command is plan-only.
-- **Adapter ecosystem**: additional lightweight framework adapters built strictly on top of `AgentMemory` and `HybridMemoryRuntime`; LangGraph and CrewAI adapters already exist in `src/mnemocore/integrations/`, remaining are PydanticAI and coding-agent ecosystems.
+- **Adapter ecosystem**: additional lightweight framework adapters built strictly on top of `AgentMemory` and `HybridMemoryRuntime`; LangGraph and CrewAI adapters already exist in `src/mnemocore/integrations/`. Pydantic AI and the OpenAI Agents SDK can use the [MCP server](AGENT_MEMORY_INTEGRATIONS.md) instead, so no adapter is planned for them.
 - **Multi-agent conformal calibration**: online calibration-drift diagnostics and benchmark suites across larger multilingual corpora.
 - **Optional HTTP deployment tooling**: expanded `ScopeAuthorizer` reference implementations for production REST deployments.
 - **Quantization**: RaBitQ-style quantization for corpora above 10k records (the 1-bit sidecar shipped in v6.2.0).
@@ -195,7 +207,7 @@ Parked, not scheduled. All future additions preserve the **zero-dependency stdli
 MnemoCore is open source under the **MIT License**.
 
 - **GitHub:** https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory
-- **Install from PyPI:** `pip install "mnemocore>=8.4.0"`
+- **Install from PyPI:** `pip install mnemocore`
 - **Install from Source:** `pip install -e .`
 - **Issues & PRs:** welcome via GitHub Issues and Pull Requests
 
