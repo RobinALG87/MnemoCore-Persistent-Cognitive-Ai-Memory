@@ -67,6 +67,24 @@ def _cleanup_temp_db_files(tmp_path: Path) -> None:
             pass
 
 
+def _without_length_limit(path: Path) -> Path:
+    """Name *path* so that Windows accepts more than 260 characters.
+
+    The temporary copies have longer names than the database, so a database that
+    opens could be one that cannot be erased from.
+    """
+    full = os.path.abspath(path)
+    if os.name != "nt" or full.startswith("\\\\"):
+        return path
+    return Path(f"\\\\?\\{full}")
+
+
+def _temporary_copy_path(path: Path) -> Path:
+    return _without_length_limit(
+        path.with_name(f".{path.name}.erase-{uuid4().hex}.tmp")
+    )
+
+
 _STALE_ERASURE_FILE_RE = re.compile(
     r"\.erase-(?:proposals-)?[0-9a-f]{32}\.tmp(?:-wal|-shm|-journal)?"
 )
@@ -81,7 +99,7 @@ def remove_stale_erasure_files(path: Path) -> None:
     """
     prefixes = (f".{path.name}", f".{path.name}.hybrid.db")
     try:
-        with os.scandir(path.parent) as entries:
+        with os.scandir(_without_length_limit(path.parent)) as entries:
             leftovers = [
                 entry.path
                 for entry in entries
@@ -213,9 +231,7 @@ def _prepare_hybrid_sidecar_scrub(
 
     close_sidecar_connections(sidecar_path)
     params = tuple(sorted(erased))
-    tmp_sidecar = sidecar_path.with_name(
-        f".{sidecar_path.name}.erase-{uuid4().hex}.tmp"
-    )
+    tmp_sidecar = _temporary_copy_path(sidecar_path)
     try:
         with closing(sqlite3.connect(sidecar_path, timeout=10)) as source:
             ckpt = source.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
@@ -615,7 +631,7 @@ def physically_erase(
     ):
         raise ValidationError("memory_ids must contain at least one non-empty id")
     remove_stale_erasure_files(path)
-    temporary = path.with_name(f".{path.name}.erase-{uuid4().hex}.tmp")
+    temporary = _temporary_copy_path(path)
     prepared_sidecar: tuple[Path, Path] | None = None
     try:
         # Flush WAL before hashing so source_sha256 reflects all committed bytes
@@ -999,9 +1015,7 @@ def physically_erase_proposals(
     and atomic ``os.replace()``.
     """
     remove_stale_erasure_files(path)
-    # Share the regular erasure naming scheme so SQLite has room for its
-    # -journal suffix on Windows. Cleanup still recognizes older proposal files.
-    temporary = path.with_name(f".{path.name}.erase-{uuid4().hex}.tmp")
+    temporary = _temporary_copy_path(path)
     try:
         with closing(sqlite3.connect(path, timeout=10)) as checkpoint_conn:
             checkpoint = checkpoint_conn.execute(
