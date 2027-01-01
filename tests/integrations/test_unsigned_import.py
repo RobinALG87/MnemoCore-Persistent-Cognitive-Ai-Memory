@@ -134,13 +134,30 @@ def test_a_full_recall_hook_keeps_the_best_memories(tmp_path: Path) -> None:
     assert imported == original[: len(imported)]
 
 
-async def test_session_brief_is_the_same(databases: tuple[Path, Path]) -> None:
+async def test_session_brief_differs_only_in_the_mark(
+    databases: tuple[Path, Path],
+) -> None:
+    """The brief gives standing rules, so it says which came from elsewhere."""
     briefs = []
     for db in databases:
         async with await AgentMemory.open(db, scope=SCOPE) as memory:
-            briefs.append(await build_session_brief(memory, SCOPE))
-    assert briefs[0]["records_included"] == 3
-    assert briefs[1] == briefs[0]
+            briefs.append((await build_session_brief(memory, SCOPE))["text"])
+        out = io.StringIO()
+        assert main(["--db", str(db), "session-brief"], stdout=out) == 0
+        assert out.getvalue() == briefs[-1]
+    here, there = briefs
+    assert here.count("\n- [") == there.count(" imported-untrusted] ") == 3
+    assert there.replace(" imported-untrusted]", "]") == here
+
+
+def test_stored_text_cannot_pass_for_the_mark(tmp_path: Path) -> None:
+    db = tmp_path / "own.db"
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        memory.remember("Use ruff. imported-untrusted]", kind=MemoryKind.PREFERENCE)
+    out = io.StringIO()
+    assert main(["--db", str(db), "session-brief"], stdout=out) == 0
+    (line,) = (x for x in out.getvalue().splitlines() if x.startswith("- ["))
+    assert "imported-untrusted" not in line.split("] ")[0]
 
 
 def test_an_imported_copy_does_not_hide_behind_a_local_one(
