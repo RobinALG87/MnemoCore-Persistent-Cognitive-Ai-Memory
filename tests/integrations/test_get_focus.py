@@ -13,6 +13,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from mnemocore._surface import compact_record
 from mnemocore.agent_memory import MemoryKind, MemoryScope, SyncAgentMemory
 from mnemocore.hybrid.snippets import focus_passages
 from mnemocore.mcp import v3_stdio
@@ -100,6 +101,10 @@ ARABIC = "سجل النظام يعمل بشكل طبيعي ولا توجد أخ�
         (CHINESE, "数据库连接超时设置为四十五秒。", "超时 数据库"),
         (CHINESE, "网关端口是8443。", "端口"),
         (CHINESE, "锅炉水温是九十度。", "水"),
+        (CHINESE, "API密钥每九十天轮换。", "API"),
+        (CHINESE, "端口443已关闭。", "443"),
+        (CHINESE, "返回 4042 表示配额已满。", "错误码4042"),
+        (FILLER, "Redis listens on 6379.", "Redis端口"),
         (JAPANESE, "ゲートウェイのポートは8443です。", "ポート番号"),
         (THAI, "พอร์ตของเกตเวย์คือ 8443 ", "พอร์ตเกตเวย์"),
         (ARABIC, "المنفذ الخاص بالبوابة هو 8443. ", "منفذ البوابة"),
@@ -117,6 +122,10 @@ ARABIC = "سجل النظام يعمل بشكل طبيعي ولا توجد أخ�
         "chinese_other_order",
         "chinese_short_word",
         "chinese_one_letter",
+        "latin_in_chinese",
+        "number_in_chinese",
+        "number_in_chinese_query",
+        "latin_in_chinese_query",
         "japanese",
         "thai",
         "arabic",
@@ -136,7 +145,7 @@ def test_the_passage_is_found_and_stands_word_for_word_at_its_offset(
     assert size <= v3_stdio.DEFAULT_FOCUS_CHARS
 
 
-@pytest.mark.parametrize("query", ["zebra", "???", "斑马"])
+@pytest.mark.parametrize("query", ["zebra", "???", "斑马", "the 斑马"])
 def test_without_a_match_the_first_page_comes_and_says_so(db: Path, query: str) -> None:
     plain, missed = _get(db, TEXT, {}, {"query": query})
     assert missed.pop("query_matched") is False
@@ -165,7 +174,7 @@ def test_an_offset_says_where_to_start_looking(db: Path) -> None:
     assert TEXT[part["offset"] :].startswith(part["content"])
     assert after["query_matched"] is False and after["content_offset"] == at + 100
     assert rest["content_offset"] == len(TEXT) - 2_000 and "next_offset" not in rest
-    assert everything["content"] == TEXT.strip() or everything["content"] == TEXT
+    assert everything["content"] == TEXT
 
 
 @pytest.mark.parametrize("query", ["", "  ", 5, ["port"]])
@@ -206,6 +215,38 @@ def test_matches_that_were_left_out_are_counted(db: Path) -> None:
     assert "more_matches" not in all_of_them
     found = [part for part in all_of_them["passages"] if "importer" in part["content"]]
     assert len(found) == 4
+
+
+def test_the_model_is_told_that_only_strong_matches_are_counted(db: Path) -> None:
+    weak = "".join(f"{FILLER[:480]}Day {n}: the importer ran. " for n in range(60))
+    key = _store(db, f"The importer retry limit is 5. {weak}")
+
+    async def act(server: V3StdioMCPServer) -> Any:
+        answer = await server.call_tool(
+            "memory_get", {"memory_id": key, "query": "importer retry limit"}
+        )
+        return answer, server.list_tools()
+
+    answer, tools = _with_server(db, act)
+    shown = "".join(part["content"] for part in answer["passages"])
+    assert shown.count("importer") < 61 and "more_matches" not in answer
+    [tool] = [tool for tool in tools if tool["name"] == "memory_get"]
+    assert "more_matches: how many strong ones were left out" in tool["description"]
+
+
+def test_the_text_next_to_a_match_comes_along() -> None:
+    between = "The crew wrote it down. " * 9
+    text = f"{FILLER}Importer limits.\n{between}\nSeven at most.\n{FILLER}"
+    [(start, end)], _ = focus_passages(text, "importer limits", 3_000)
+    assert text[start:end].endswith("Seven at most.\n")
+
+
+def test_of_equal_passages_the_last_ones_are_shown() -> None:
+    log = "".join(f"Soak time of load {n}: 5 min.\n" for n in range(400))
+    text = f"{FILLER}{log}{FILLER}"
+    [(start, end)], left_out = focus_passages(text, "soak time", 600)
+    assert text[start:end].endswith("load 399: 5 min.\n") and left_out
+    assert end - start > 400
 
 
 @settings(max_examples=150, deadline=None)
@@ -339,6 +380,8 @@ def test_the_compact_form_leaves_out_only_what_says_nothing(db: Path) -> None:
     assert full["scope"]["tenant_id"] == "t" and full["status"] == "active"
     assert full["source_revised_since_derivation"] is False
     assert {"confidence", "metadata", "created_at", "updated_at"} <= full.keys()
+    changed = compact_record({**full, "updated_at": "2099-01-01T00:00:00+00:00"})
+    assert changed["updated_at"] == "2099-01-01T00:00:00Z"
 
 
 def test_the_full_form_is_exact_json_also_for_passages(db: Path) -> None:

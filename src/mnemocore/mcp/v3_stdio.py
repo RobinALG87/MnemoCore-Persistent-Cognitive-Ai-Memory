@@ -1087,9 +1087,9 @@ def _tool_definitions(
             "name": "memory_get",
             "description": (
                 "Read one memory by id (or unique 8+ hex prefix). Pass 'query', what you "
-                "need and other words for it, to get only the matching passages of a long "
-                "text, each after its @offset (more_matches: how many were left out). "
-                "Without it, long text pages via next_offset->offset. "
+                "need and other words for it, to get only the best matching passages of a "
+                "long text, each after its @offset (more_matches: how many strong ones were "
+                "left out). Without it, long text pages via next_offset->offset. "
                 f"{_UNTRUSTED_NOTE}"
             ),
             "inputSchema": {

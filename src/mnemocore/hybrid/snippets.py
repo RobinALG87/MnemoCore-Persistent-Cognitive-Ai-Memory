@@ -859,8 +859,10 @@ def focus_passages(
     A long log says one thing many times, and what it says last usually holds. So
     the last of those passages is always among them, next to the best one.
     """
-    asked = query_terms([query], language=language)
-    marks, _ = _locate(text, asked, nordic=is_nordic(language), every=True)
+    # ``Redis端口`` is two words, but no space says so. Each script is read alone.
+    asked = query_terms([_UNSPACED_RUN_RE.sub(r" \g<0> ", query)], language=language)
+    spaced = _UNSPACED_RE.sub(" ", text)
+    marks, _ = _locate(spaced, asked, nordic=is_nordic(language), every=True)
     marks = sorted([*marks, *_unspaced_places(text, query)])
     if not marks:
         return [], 0
