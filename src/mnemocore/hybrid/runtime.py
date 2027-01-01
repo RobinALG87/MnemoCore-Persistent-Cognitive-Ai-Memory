@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import heapq
 import math
-import sqlite3
 import statistics
 import unicodedata
 from collections import OrderedDict, defaultdict
@@ -19,7 +18,6 @@ from typing import Any
 from mnemocore._surface import list_all, split_corrections
 from mnemocore.agent_memory import (
     AgentMemory,
-    MemoryEventType,
     MemoryKind,
     MemoryRecord,
     MemoryScope,
@@ -29,8 +27,6 @@ from mnemocore.agent_memory import (
     utc_now,
 )
 from mnemocore.agent_memory.sqlite_store import SQLiteMemoryStore, store_read
-from mnemocore.agent_memory.sqlite_writes import _connection_scope
-from mnemocore.agent_memory.tx import write_tx
 
 from .associative import AssociativeHit, bitemporal_ppr
 from .contracts import (
@@ -61,7 +57,6 @@ from .planner import (
 from .plans import (
     MINIMUM_APPLY_CONFIDENCE,
     CognitivePlan,
-    ProposedMemory,
     ValidatedPlan,
     validate_plan,
 )
@@ -170,6 +165,7 @@ def _plan_writes(validated_plan: ValidatedPlan) -> tuple[MemoryWrite, ...]:
     return tuple(
         MemoryWrite(
             content=proposal.content,
+            derived_from=tuple(dict.fromkeys(proposal.source_memory_ids)),
             kind=proposal.kind,
             confidence=proposal.confidence,
             metadata={
@@ -207,70 +203,6 @@ def _plan_source_ids(validated_plan: ValidatedPlan) -> tuple[str, ...]:
             for source_id in proposal.source_memory_ids
         )
     )
-
-
-def _persist_plan_derived_relations(
-    path: Path,
-    scope: MemoryScope,
-    records: Sequence[MemoryRecord],
-    proposals: Sequence[ProposedMemory],
-) -> None:
-    """Persist ``derived_from`` lineage relations for plan proposals with sources."""
-    with _connection_scope(path) as connection:
-        connection.row_factory = sqlite3.Row
-        # `write_tx` commits on an idle connection and switches to a savepoint
-        # when one is already open; a raw BEGIN IMMEDIATE would raise "cannot
-        # start a transaction within a transaction" in that case.
-        with write_tx(connection, "mnemocore_plan_lineage"):
-            for record, proposal in zip(records, proposals, strict=True):
-                if not proposal.source_memory_ids:
-                    continue
-                ev_row = connection.execute(
-                    "SELECT id, created_at FROM memory_events "
-                    "WHERE scope_key = ? AND memory_id = ? AND event_type = ? "
-                    "ORDER BY created_at ASC, id ASC LIMIT 1",
-                    (scope.scope_key, record.id, MemoryEventType.REMEMBERED.value),
-                ).fetchone()
-                if ev_row is None:
-                    continue
-                event_id = str(ev_row["id"])
-                created_ts = str(ev_row["created_at"])
-                for source_id in dict.fromkeys(proposal.source_memory_ids):
-                    relation_id = f"{record.id}:derived_from:{source_id}"
-                    connection.execute(
-                        """
-                        INSERT OR IGNORE INTO memory_relations (
-                            id, scope_key, source_id, target_id, relation_type,
-                            valid_from, valid_to, confidence, event_id, created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            relation_id,
-                            scope.scope_key,
-                            record.id,
-                            source_id,
-                            "derived_from",
-                            None,
-                            None,
-                            record.confidence,
-                            event_id,
-                            created_ts,
-                        ),
-                    )
-
-
-async def _record_plan_lineage_async(
-    memory: AgentMemory,
-    scope: MemoryScope,
-    records: Sequence[MemoryRecord],
-    proposals: Sequence[ProposedMemory],
-) -> None:
-    if not any(proposal.source_memory_ids for proposal in proposals):
-        return
-    store = getattr(memory, "_store", None)
-    run_op = getattr(store, "_run", None)
-    if callable(run_op) and getattr(store, "_path", None) is not None:
-        await run_op(_persist_plan_derived_relations, scope, records, proposals)
 
 
 def _require_client_scope(memory: AgentMemory, scope: MemoryScope) -> None:
@@ -2142,23 +2074,11 @@ class HybridMemoryRuntime:
         return record
 
     async def apply(self, plan: CognitivePlan | ValidatedPlan) -> PlanApplyReceipt:
-        """Freshly validate and apply a remember-only cognitive plan.
-
-        The memories are written in one store transaction; the ``derived_from``
-        lineage edges for proposals that name sources are then written in a
-        second, short transaction (the store API has no "write memories and
-        relations" primitive). A lineage failure therefore raises after the
-        memories committed: the receipt is not returned, and a retry with the
-        same plan inserts the proposals again because they carry no idempotency
-        key. Re-validate against the store before retrying.
-        """
+        """Write proposals and their lineage together with the active-source check."""
         validated_plan = _freshly_validate(self._scope, plan)
         records = await self._memory.remember_many_with_active_sources(
             _plan_writes(validated_plan),
             source_memory_ids=_plan_source_ids(validated_plan),
-        )
-        await _record_plan_lineage_async(
-            self._memory, self._scope, records, validated_plan.plan.proposals
         )
         self._invalidate_projections()
         return PlanApplyReceipt(

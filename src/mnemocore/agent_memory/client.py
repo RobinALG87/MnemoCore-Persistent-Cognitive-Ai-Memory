@@ -1673,6 +1673,7 @@ class MemorySession:
         self.goal = goal
         self.session_id = scope.session_id
         self._finished = False
+        self._finish_lock = asyncio.Lock()
         self._final_episode: Optional[MemoryRecord] = None
 
     def _ensure_open(self) -> None:
@@ -1885,6 +1886,12 @@ class MemorySession:
 
         The EPISODE is stored in the *session* scope.
         """
+        async with self._finish_lock:
+            return await self._finish_once(outcome, reward, notes)
+
+    async def _finish_once(
+        self, outcome: str, reward: float, notes: Optional[str]
+    ) -> MemoryRecord:
         self._ensure_open()
         if self._final_episode is not None:
             return self._final_episode

@@ -11,6 +11,14 @@ DB_PATH_ENV = "MNEMOCORE_DB"
 OLD_DEFAULT_DB_PATH = "mnemocore_v3.db"
 
 
+def sqlite_file_uri(path: Path, *, writable: bool = False) -> str:
+    """Open an existing SQLite file, including UNC paths with an empty authority."""
+    from urllib.parse import quote
+
+    encoded = quote(path.resolve().as_posix())
+    return f"file://{'' if encoded.startswith('/') else '/'}{encoded}?mode={'rw' if writable else 'ro'}"
+
+
 def _named_db_path(option: str | None) -> str | None:
     return option if option is not None else os.environ.get(DB_PATH_ENV) or None
 

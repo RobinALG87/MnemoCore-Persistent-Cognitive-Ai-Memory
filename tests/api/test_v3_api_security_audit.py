@@ -213,6 +213,23 @@ def test_authorize_fails_closed_on_truthy_non_bool(
     assert resp.json()["detail"] == "scope is not authorized"
 
 
+def test_raw_database_error_is_a_sanitized_503(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mnemocore.hybrid import HybridMemoryRuntime
+
+    async def unavailable(*args: Any, **kwargs: Any) -> None:
+        raise sqlite3.OperationalError("private storage details")
+
+    monkeypatch.setattr(HybridMemoryRuntime, "remember", unavailable)
+    with TestClient(
+        create_v3_app(tmp_path / "store.db", scope_authorizer=_AllowAllAuthorizer())
+    ) as client:
+        response = client.post("/v3/memories", json={**_scope(), "content": "test"})
+    assert response.status_code == 503
+    assert response.json() == {"detail": "storage backend unavailable"}
+
+
 def test_storage_error_sanitizes_paths_and_logs_server_side(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

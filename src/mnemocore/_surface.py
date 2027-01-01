@@ -667,6 +667,14 @@ async def supersede_memory(
     Two replacements within one clock tick would get the same boundary, so the
     default steps just past a boundary that was set less than a second ago.
     """
+    if effective_at is None and idempotency_key is not None:
+        from .agent_memory.admission import earlier_write
+
+        previous = await earlier_write(
+            memory, memory._scope, idempotency_key, superseding=True
+        )
+        if previous is not None and previous.valid_from is not None:
+            effective_at = previous.valid_from.isoformat()
     if effective_at is None:
         boundary = utc_now()
         current = await memory.get(memory_id)
@@ -848,13 +856,11 @@ async def compile_context(
         raise ValueError(f"language must be one of {sorted(SEARCH_LANGUAGES)}")
     depth = validate_max_lineage_depth(max_depth, "max_depth")
     if runtime is not None:
-        cached_active = await runtime.active_records_snapshot()
-        if len(cached_active) < runtime._candidate_budget:
-            active_records = list(cached_active)
-        else:
-            active_records = await list_all(memory)
+        active_records = list(await runtime.active_records_snapshot())
     else:
-        active_records = await list_all(memory)
+        from mnemocore.hybrid.runtime import DEFAULT_CANDIDATE_BUDGET
+
+        active_records = await list_all(memory, max_records=DEFAULT_CANDIDATE_BUDGET)
     active_records = await _records_that_hold(memory, scope, active_records)
     blocks = await memory.list_blocks()
     hidden_ids = await memory.hidden_for(model_id) if model_id else None

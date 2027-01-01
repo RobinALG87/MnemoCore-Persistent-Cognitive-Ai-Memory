@@ -700,6 +700,33 @@ def _compute_bundle_hmac(body: Mapping[str, Any], signing_key: bytes | str) -> s
     return hmac.new(key_bytes, canonical_body, hashlib.sha256).hexdigest()
 
 
+def _check_source_ids(
+    conn: sqlite3.Connection,
+    scope_key: str,
+    declared: Mapping[str, set[str]],
+    included: set[str],
+) -> None:
+    """Justify the ID exemption in the recursive secret scan."""
+    unresolved: set[str] = set()
+    for child, parents in declared.items():
+        for parent in parents:
+            if not _is_hex_32_id(parent):
+                continue
+            if parent == child:
+                raise BundleError("bundle rejected: unverifiable provenance source id")
+            if parent not in included:
+                unresolved.add(parent)
+    if unresolved:
+        unresolved.difference_update(
+            row[0]
+            for row in conn.execute(
+                "SELECT id FROM memories WHERE scope_key = ?", (scope_key,)
+            )
+        )
+        if unresolved:
+            raise BundleError("bundle rejected: unverifiable provenance source id")
+
+
 def _scan_memory_secrets(
     memories: Sequence[Mapping[str, Any]],
     decoded_metadata_by_id: Mapping[str, Mapping[str, Any]],
@@ -792,6 +819,15 @@ def export_bundle(
             )
             for mem in memories
         }
+        _check_source_ids(
+            conn,
+            scope.scope_key,
+            {
+                key: set(_provenance_sources(meta))
+                for key, meta in decoded_metadata_by_id.items()
+            },
+            exported_ids,
+        )
         _scan_exported_bundle_secrets(
             memories,
             decoded_metadata_by_id,
@@ -836,7 +872,14 @@ def export_jsonl_records(
     """Export the same memories as a bundle, keeping ordinary JSON numbers."""
     memories = _load_exportable_memories(conn, scope.scope_key)
     if not allow_secrets:
-        _scan_memory_secrets(memories, {m["id"]: m["metadata"] for m in memories})
+        metadata = {m["id"]: m["metadata"] for m in memories}
+        _check_source_ids(
+            conn,
+            scope.scope_key,
+            {key: set(_provenance_sources(meta)) for key, meta in metadata.items()},
+            set(metadata),
+        )
+        _scan_memory_secrets(memories, metadata)
     for record in memories:
         record["scope"] = _scope_payload(scope)
     return memories
@@ -1568,6 +1611,10 @@ def import_bundle(
         )
 
     bundle_memory_ids = {rec.id for rec, *_ in prepared_memories}
+    declared_sources = {
+        rec.id: set(_provenance_sources(metadata))
+        for rec, metadata, *_ in prepared_memories
+    }
     now_str = _timestamp_to_storage(utc_now())
     imported = 0
     skipped_existing = 0
@@ -1618,6 +1665,21 @@ def import_bundle(
                 existing_scope_memory_ids.add(rec.id)
                 if str(existing_row[1]) != MemoryStatus.ACTIVE.value:
                     skipped_inactive_memory_ids.add(rec.id)
+
+        # A trusted exporter can attest to an omitted (e.g. superseded)
+        # ancestor. Unsigned imports must resolve exempt IDs locally.
+        if not allow_secrets and not bundle_attested:
+            _check_source_ids(
+                conn,
+                scope.scope_key,
+                {
+                    key: sources
+                    for key, sources in declared_sources.items()
+                    if key not in skipped_erased_memory_ids
+                    and key not in existing_scope_memory_ids
+                },
+                bundle_memory_ids - skipped_erased_memory_ids,
+            )
 
         skipped_erased_relation_ids: set[str] = set()
         for rel_id, source_id, target_id, *_ in prepared_relations:
@@ -1822,11 +1884,20 @@ def import_bundle(
             # Only the write that made a memory says what it came from or replaced. A
             # bundle that adds that to a memory from before could have it erased:
             # erase takes along what such a relation ties to the erased memory.
-            if relation_type in _SYSTEM_RELATION_TYPES and (
-                source_id not in memory_event_ids
-                or (relation_type == "supersedes" and target_id not in memory_event_ids)
-            ):
-                continue
+            if relation_type in _SYSTEM_RELATION_TYPES:
+                # Only active snapshots travel in a bundle. Two active rows
+                # cannot be a supersession. An unsigned edge alone must never
+                # assert lineage, even between two freshly imported rows.
+                if (
+                    relation_type != "derived_from"
+                    or source_id == target_id
+                    or source_id not in memory_event_ids
+                    or (
+                        not bundle_attested
+                        and target_id not in declared_sources[source_id]
+                    )
+                ):
+                    continue
             existing_rel = conn.execute(
                 "SELECT 1 FROM memory_relations WHERE id = ?",
                 (rel_id,),

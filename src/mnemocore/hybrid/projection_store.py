@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from mnemocore._paths import sqlite_file_uri
 from mnemocore.agent_memory import MemoryScope
 from mnemocore.agent_memory.erasure import (
     _restrict_file_permissions,
@@ -205,7 +206,7 @@ class _SidecarConnHolder:
         if self.read_only:
             if not fs_path.exists():
                 return None
-            uri = f"{fs_path.resolve().as_uri()}?mode=ro"
+            uri = sqlite_file_uri(fs_path)
             conn = sqlite3.connect(uri, uri=True, timeout=10, check_same_thread=False)
             self.conn = conn
             return conn

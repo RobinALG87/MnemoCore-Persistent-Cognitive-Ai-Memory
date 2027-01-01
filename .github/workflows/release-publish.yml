@@ -38,6 +38,9 @@ jobs:
           test "${GITHUB_REF_NAME}" = "v${version}"
           echo "value=${version}" >> "$GITHUB_OUTPUT"
 
+      - name: Require SQLite FTS5 for retrieval tests
+        run: python -c "import sqlite3; sqlite3.connect(':memory:').execute('CREATE VIRTUAL TABLE probe USING fts5(content)')"
+
       - name: Prepare tokenizer vocabulary before offline tests
         run: python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
 

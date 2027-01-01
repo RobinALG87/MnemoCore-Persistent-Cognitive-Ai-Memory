@@ -47,7 +47,30 @@ def test_cli_remember_recall_history_stats_json_and_text(tmp_path: Path) -> None
     assert created["confidence"] == 0.95
     assert created["metadata"] == {"env": "prod"}
 
-    # Idempotent repeat returns the same ID
+    # Dropping the original confidence or metadata changes the request.
+    err_dup = io.StringIO()
+    assert (
+        main(
+            [
+                "--db",
+                str(db_path),
+                "--workspace",
+                "dev",
+                "remember",
+                "Redis cache eviction uses allkeys-lru.",
+                "--kind",
+                "fact",
+                "--idempotency-key",
+                "redis-lru-1",
+            ],
+            stdout=io.StringIO(),
+            stderr=err_dup,
+        )
+        == 1
+    )
+    assert "idempotency" in err_dup.getvalue()
+
+    # An identical request returns the same ID.
     out_dup = io.StringIO()
     assert (
         main(
@@ -61,6 +84,10 @@ def test_cli_remember_recall_history_stats_json_and_text(tmp_path: Path) -> None
                 "--json",
                 "--kind",
                 "fact",
+                "--confidence",
+                "0.95",
+                "--metadata",
+                '{"env":"prod"}',
                 "--idempotency-key",
                 "redis-lru-1",
             ],

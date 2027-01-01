@@ -112,6 +112,10 @@ New in version 9: `mnemocore repair` builds a damaged search index again, `mnemo
 
 ## What the MCP server answers
 
+The read-only server rejects `include_forgotten` and `include_quarantined` on `memory_get`. It also refuses `memory_history` for a hidden target. For operator review, use the Python client with an explicit inclusion flag. Keep the agent read-only.
+
+The shared context builder now uses the runtime candidate limit (5,000 by default). Older active records beyond this pool can be absent from context.
+
 Agents need no change: they read the new answers as they read the old ones. If a program of yours reads the answers, or you want the old form, start the server with `--response-format full`. Then every tool answers with JSON and every field. The lengths, `already_stored`, `possible_earlier`, `serverInfo.name` and the error texts in this table are new in both formats.
 
 | Call | Version 8 | Version 9 |
@@ -142,6 +146,10 @@ Agents need no change: they read the new answers as they read the old ones. If a
 
 ## Export and import
 
+Unsigned imports must resolve 32-character hexadecimal source IDs in the bundle or destination scope. A superseded source may be absent from an active-only export. In that case, sign the original export and verify it on import with the same key. Verify the source before trusting it. A signature does not restore missing history. A later export from a database still missing that source can fail secret screening.
+
+An unsigned `derived_from` edge must agree with the new record's provenance. Active-only transfers cannot assert `supersedes` links. A file cannot attach system lineage to a record already in the destination.
+
 | Version 8 | Version 9 |
 | --- | --- |
 | A memory from a file without a signature was marked only if the file said something about its source | every memory from such a file is marked `imported-untrusted` |
@@ -158,6 +166,12 @@ On Windows, an exported file now loses the access that other users had to a file
 ---
 
 ## Python
+
+Use the same content, kind, confidence, metadata and time inputs when retrying a write. Reusing an idempotency key with a different payload can now raise `MemoryConflictError`. New keyed derived writes also remember the requested trust, origin and caveats for comparison.
+
+`verify_commitments()` reports `projection_mismatched_ids` and `projection_check_failed`. It compares records and lifecycle intervals to event replay in a single read snapshot. This costs time and memory proportional to scope history. Run `mnemocore verify --strict` to also fail on missing journal anchors, including legitimate imports and older databases. Normal verification reports those separately.
+
+Replay checks internal consistency. Coordinated edits to events and projections, other tables, backups and copies outside the database are outside its guarantee. Use an independently retained journal head for rollback detection.
 
 `import mnemocore` loads a module when you first use a name from it. Names, types, `from mnemocore import *` and pickled objects are as before.
 

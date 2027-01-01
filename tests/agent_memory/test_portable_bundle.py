@@ -1322,6 +1322,40 @@ def test_erasing_what_was_imported_never_takes_an_older_memory_along(
         assert memory.get(mine.id).content == mine.content
 
 
+@pytest.mark.parametrize("kind", ["derived_from", "supersedes"])
+def test_unsigned_edge_cannot_connect_two_independent_imports(
+    tmp_path: Path, kind: str
+) -> None:
+    scope = _scope()
+    with SyncAgentMemory.open(tmp_path / "source.db", scope=scope) as memory:
+        first, second = (
+            memory.remember("A separate note."),
+            memory.remember("Another note."),
+        )
+        memory.add_relation(first.id, second.id, "about")
+        bundle = memory.export_bundle()
+    bundle["body"]["relations"][0]["relation_type"] = kind
+    bundle["body_sha256"] = canonical_sha256(bundle["body"])
+    with SyncAgentMemory.open(tmp_path / "target.db", scope=scope) as memory:
+        memory.import_bundle(bundle)
+        assert memory.erase([second.id], cascade=True).memory_ids == (second.id,)
+        assert memory.get(first.id).content == first.content
+
+
+def test_unresolved_hex_source_is_not_exempt(tmp_path: Path) -> None:
+    scope = _scope()
+    bundle = _provenance_bundle(scope, {})
+    bundle["body"]["memories"][0]["metadata"]["provenance"] = {
+        "source_trust": "derived_summary",
+        "derived_from": ["0123456789abcdef" * 2],
+    }
+    bundle["body_sha256"] = canonical_sha256(bundle["body"])
+    with SyncAgentMemory.open(tmp_path / "target.db", scope=scope) as memory:
+        with pytest.raises(BundleError, match="unverifiable provenance"):
+            memory.import_bundle(bundle)
+        assert not memory.list()
+
+
 def test_identical_block_reimport_is_not_counted_as_skipped(tmp_path: Path) -> None:
     scope = _scope()
     bundle = _persona_bundle(tmp_path, scope, "same text")

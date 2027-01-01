@@ -755,10 +755,10 @@ async def test_revalidation_does_not_survive_export_import(tmp_path: Path):
         fact, _, checklist = await _chain(memory, "Atlas", 47319)
         await _aba(memory, fact, away=51842)
         await memory.revalidate(checklist.id)
-        bundle = await memory.export_bundle()
+        bundle = await memory.export_bundle(signing_key=b"bundle-key")
 
     async with await AgentMemory.open(tmp_path / "b.db", scope=SCOPE) as imported:
-        await imported.import_bundle(bundle)
+        await imported.import_bundle(bundle, signing_key=b"bundle-key")
         verdict = (await imported.source_revisions([checklist.id]))[checklist.id]
         assert verdict.revalidated is False
         assert (await imported.verify_chain()).valid
@@ -963,11 +963,11 @@ async def test_revalidate_accepts_absent_ancestor_until_it_reappears(tmp_path: P
             "Atlas service listens on port 51842",
             effective_at=FIRST_REVISION_AT,
         )
-        bundle = await memory.export_bundle()
+        bundle = await memory.export_bundle(signing_key=b"bundle-key")
 
     target_db = tmp_path / "target.db"
     async with await AgentMemory.open(target_db, scope=SCOPE) as imported:
-        await imported.import_bundle(bundle)
+        await imported.import_bundle(bundle, signing_key=b"bundle-key")
         # The superseded source was not exported: fail closed.
         verdicts = await imported.source_revisions([handoff.id, checklist.id])
         assert verdicts[handoff.id] == _removed(handoff.id, fact.id)
@@ -1042,7 +1042,7 @@ async def test_export_rewrites_revision_edges_and_import_reads_clean(tmp_path: P
             "Fresh handoff from the current fact", source_memory_ids=[current.id]
         )
         root, _summary, revised, derived_check = await _derived_fact_revised(memory)
-        bundle = await memory.export_bundle()
+        bundle = await memory.export_bundle(signing_key=b"bundle-key")
 
     # A plain replacement exports with no derivation edge to its predecessor;
     # a replacement of a derived fact exports with that fact's sources.
@@ -1053,7 +1053,7 @@ async def test_export_rewrites_revision_edges_and_import_reads_clean(tmp_path: P
     assert _exported_sources(bundle, fresh.id) == [current.id]
 
     async with await AgentMemory.open(tmp_path / "b.db", scope=SCOPE) as imported:
-        await imported.import_bundle(bundle)
+        await imported.import_bundle(bundle, signing_key=b"bundle-key")
         verdicts = await imported.source_revisions(
             [
                 current.id,

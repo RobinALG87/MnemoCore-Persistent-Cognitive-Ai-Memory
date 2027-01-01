@@ -49,8 +49,15 @@ class MemoryWrite:
     observed_at: Optional[str] = None
     valid_from: Optional[str] = None
     valid_to: Optional[str] = None
+    # Each parent must also be an active-source precondition of this batch.
+    derived_from: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        if not isinstance(self.derived_from, tuple) or any(
+            not isinstance(source, str) or not source.strip()
+            for source in self.derived_from
+        ):
+            raise ValidationError("derived_from must be a tuple of memory ids")
         if not isinstance(self.content, str) or not self.content.strip():
             raise ValidationError("content must not be blank")
         _reject_surrogates(self.content, "content")

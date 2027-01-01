@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from ._util import format_utc_micro, key_to_bytes
 from .canonical import canonical_dumps, canonical_loads, canonical_sha256
-from .errors import ValidationError
+from .errors import AgentMemoryError, ValidationError
 from .models import utc_now
 
 GENESIS = "0" * 64
@@ -163,6 +163,8 @@ class CommitmentVerificationResult:
     block_unanchored_labels: tuple[str, ...] = ()
     revalidation_checked_count: int = 0
     revalidation_mismatched_ids: tuple[str, ...] = ()
+    projection_mismatched_ids: tuple[str, ...] = ()
+    projection_check_failed: bool = False
 
 
 def _safe_commitment_matches(salt: Any, text: Any, expected: Any) -> bool:
@@ -429,7 +431,7 @@ def _verify_commitments_snapshot(
     ).fetchall()
     anchors = _commitment_anchors(conn, scope_key)
     mismatched: list[str] = []
-    missing: list[str] = []
+    missing: list[str] = list(anchors.keys() - {row[0] for row in rows})
     unanchored: list[str] = []
     for (
         memory_id,
@@ -476,15 +478,29 @@ def _verify_commitments_snapshot(
             or _parse_revalidation_payload(payload_json) is None
         ):
             revalidation_mismatched.append(memory_id)
+    # Import here because the write ledger appends journal entries.
+    from .sqlite_rebuild import projection_drift
+
+    projection_failed = False
+    try:
+        drift = projection_drift(conn, scope_key)
+    except (AgentMemoryError, ValueError, TypeError, KeyError, OverflowError):
+        # A corrupt event may prevent replay. Never turn that into a clean bill.
+        drift = ()
+        projection_failed = True
     return CommitmentVerificationResult(
         scope_key=scope_key,
         valid=(
             not mismatched
+            and not drift
+            and not projection_failed
             and not missing
             and not block_mismatched
             and not revalidation_mismatched
         ),
         checked_count=len(rows),
+        projection_mismatched_ids=drift,
+        projection_check_failed=projection_failed,
         mismatched_ids=tuple(sorted(mismatched)),
         missing_ids=tuple(sorted(missing)),
         unanchored_ids=tuple(sorted(unanchored)),

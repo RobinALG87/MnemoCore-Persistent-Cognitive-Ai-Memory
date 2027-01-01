@@ -14,6 +14,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
+from mnemocore._paths import sqlite_file_uri
 from mnemocore._surface import (
     fetch_source_revisions,
     serialize_record,
@@ -35,7 +36,7 @@ from mnemocore.agent_memory.models import (
     MAX_IDENTIFIER_LENGTH,
     MEMORY_ID_PATTERN,
 )
-from mnemocore.agent_memory.schema import SCHEMA_VERSION
+from mnemocore.agent_memory.schema import SCHEMA_VERSION, _is_up_to_date
 from mnemocore.agent_memory.sqlite_store import SQLiteMemoryStore
 from mnemocore.api.runtime_pool import WarmRuntimePool
 from mnemocore.api.scope_authorization import ScopeAuthorizer
@@ -190,17 +191,19 @@ async def _authorize(request: Request, scope: MemoryScope) -> None:
 
 
 def _validate_ready_schema(path: Path) -> None:
-    """Cheap read-only schema-version check for pre-initialised DB paths.
+    """Read-only schema check for pre-initialised DB paths.
 
     Runs under the cooperative database operation lock in read-only URI mode
     so a missing file never creates a 0-byte database and concurrent erasure
     or migration operations cannot race with schema validation.
     """
-    uri = f"{path.as_uri()}?mode=ro"
+    uri = sqlite_file_uri(path)
     with database_operation_lock(path):
         try:
             with closing(sqlite3.connect(uri, uri=True, timeout=10)) as connection:
                 row = connection.execute("PRAGMA user_version").fetchone()
+                if row and row[0] == SCHEMA_VERSION and not _is_up_to_date(connection):
+                    raise StorageError("incomplete memory schema")
         except sqlite3.Error as error:
             raise StorageError(f"schema check failed for {path}: {error}") from error
     if row is None:

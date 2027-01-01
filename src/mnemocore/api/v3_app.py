@@ -6,6 +6,7 @@ import asyncio
 import logging
 import math
 import re
+import sqlite3
 import threading
 import time
 from collections import deque
@@ -448,6 +449,14 @@ def create_v3_app(
             _RateLimitMiddleware, max_requests_per_minute=rate_limit_per_minute
         )
     app.add_middleware(_SecurityHeadersMiddleware)
+
+    @app.exception_handler(sqlite3.Error)
+    async def handle_database_error(
+        _request: Request, _exc: sqlite3.Error
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=503, content={"detail": "storage backend unavailable"}
+        )
 
     @app.exception_handler(AgentMemoryError)
     async def handle_agent_memory_error(

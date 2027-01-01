@@ -100,7 +100,7 @@ mnemocore stats --json
 | `mnemocore stats` | - | Count the memories by status and kind. |
 | `mnemocore setup` | `<client>` | Print the lines that connect a coding client; changes nothing. |
 | `mnemocore mcp` | `--allow-write` `--allow-export` `--model` `--admission` `--memory-review` `--review-approved-ids` `--review-approved-file` `--review-max-notes` `--review-max-input-tokens` `--review-max-output-tokens` `--review-max-per-session` `--semantic` `--semantic-model` `--semantic-weight` `--candidate-budget` `--language` `--timezone` `--tools` `--response-format` `--max-total-chars` `--later-related` `--max-payload-bytes` | Run the MCP server that a coding client starts (stdio). |
-| `mnemocore verify` | - | Check the memories against their audit journal. |
+| `mnemocore verify` | `--strict` | Check the memories against their audit journal. |
 | `mnemocore repair` | `--dry-run` `--keep-copy` | Build a damaged search index again from the memories. |
 | `mnemocore manifest` | - | Emit the content-free self-hashing store manifest. |
 | `mnemocore dream` | `--similarity` `--batch-size` `--max-clusters` `--max-usd` `--model` `--include-superseded` | Plan a bounded, offline memory-dreaming pass (no model calls). |

@@ -710,6 +710,11 @@ def build_parser() -> argparse.ArgumentParser:
         "verify", help="Check the memories against their audit journal."
     )
     _add_common_options(p_verify, suppress_defaults=True)
+    p_verify.add_argument(
+        "--strict",
+        action="store_true",
+        help="Also fail if a memory or block has no journal anchor.",
+    )
 
     p_repair = subparsers.add_parser(
         "repair",
@@ -2363,9 +2368,21 @@ def main(
             with SyncAgentMemory.open(db_path, scope=scope) as memory:
                 verification = memory.verify_chain()
                 commitments = memory.verify_commitments()
+            strict_failure = args.strict and bool(
+                commitments.unanchored_ids or commitments.block_unanchored_labels
+            )
             payload = {
                 "chain": asdict(verification),
                 "commitments": asdict(commitments),
+                **(
+                    {
+                        "strict_valid": verification.valid
+                        and commitments.valid
+                        and not strict_failure
+                    }
+                    if args.strict
+                    else {}
+                ),
             }
             lines = [
                 f"Chain valid={verification.valid} entries={verification.entry_count} "
@@ -2380,12 +2397,20 @@ def main(
                 f"checked={commitments.checked_count} "
                 f"mismatched={len(commitments.mismatched_ids)} "
                 f"missing={len(commitments.missing_ids)} "
+                f"projection_mismatches={len(commitments.projection_mismatched_ids)} "
+                f"replay_failed={commitments.projection_check_failed} "
                 f"unanchored={len(commitments.unanchored_ids)} "
                 f"blocks_checked={commitments.block_checked_count} "
                 f"blocks_mismatched={len(commitments.block_mismatched_labels)}"
             )
+            if strict_failure:
+                lines.append("Strict check failed: unanchored memories or blocks.")
             _emit(out, payload, as_json=as_json, text_lines=lines)
-            return 0 if verification.valid and commitments.valid else 1
+            return (
+                0
+                if verification.valid and commitments.valid and not strict_failure
+                else 1
+            )
 
         if args.command == "repair":
             repaired = repair.repair(

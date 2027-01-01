@@ -1467,8 +1467,17 @@ def _tool_definitions(
                             f"{MIN_RESULT_CHARS}, or 0 for all."
                         ),
                     },
-                    "include_forgotten": {"type": "boolean", "default": False},
-                    "include_quarantined": {"type": "boolean", "default": False},
+                    **(
+                        {
+                            "include_forgotten": {"type": "boolean", "default": False},
+                            "include_quarantined": {
+                                "type": "boolean",
+                                "default": False,
+                            },
+                        }
+                        if allow_write
+                        else {}
+                    ),
                     "max_depth": {
                         "type": "integer",
                         "minimum": 1,
@@ -2755,6 +2764,12 @@ class V3StdioMCPServer:
     ) -> dict[str, Any]:
         """Return *arguments* as the schema of the tool has them, or refuse a name."""
         properties = _TOOL_PROPERTIES[tool_name]
+        if tool_name == "memory_get" and not self._allow_write:
+            properties = {
+                key: value
+                for key, value in properties.items()
+                if key not in {"include_forgotten", "include_quarantined"}
+            }
         unknown = sorted(arguments.keys() - properties.keys())
         if unknown:
             listed = {tool["name"]: tool["inputSchema"] for tool in self.list_tools()}
@@ -3009,6 +3024,9 @@ class V3StdioMCPServer:
             if not isinstance(memory_id, str) or not memory_id.strip():
                 raise ValueError("'memory_id' must be a non-empty string")
             resolved_id = await self._resolve_memory_id(memory_id)
+            if not self._allow_write:
+                # The history can contain free-form reasons as well as redacted nodes.
+                await self._memory.get(resolved_id)
             entries = await self._memory.history(resolved_id)
             revision_chain = await collect_revision_chain(self._memory, resolved_id)
             return {

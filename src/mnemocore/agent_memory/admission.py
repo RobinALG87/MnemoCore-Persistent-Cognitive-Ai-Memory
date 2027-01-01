@@ -1234,6 +1234,8 @@ class AdmissionFilter:
             return AdmissionDecision(admitted=False, reason="exceeds_max_length")
 
         sanitized = _sanitize_for_secret_scan(stripped).strip()
+        if len(sanitized) > self._config.max_length:
+            return AdmissionDecision(admitted=False, reason="exceeds_max_length")
         if not sanitized:
             return AdmissionDecision(admitted=False, reason="empty_or_too_short")
 
@@ -1433,6 +1435,30 @@ async def admit_or_skip(
         superseding=active_filter.config.auto_supersede,
     )
     if written is not None:
+        # Repeat ordinary writes through the store so the original time inputs
+        # and request payload are checked before accepting a duplicate.
+        if not active_filter.config.auto_supersede:
+            written = await memory.remember(
+                content,
+                kind=kind,
+                metadata=metadata,
+                confidence=confidence,
+                idempotency_key=idempotency_key,
+                observed_at=observed_at,
+                valid_from=valid_from,
+                valid_to=valid_to,
+            )
+        else:
+            from .sqlite_writes import _check_retry
+
+            _check_retry(
+                written,
+                content,
+                kind,
+                confidence,
+                metadata,
+                minted="provenance" in written.metadata,
+            )
         return AdmissionResult(
             decision=AdmissionDecision(admitted=True, reason="admitted"),
             record=written,

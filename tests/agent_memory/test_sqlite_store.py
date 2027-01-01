@@ -11,6 +11,7 @@ import pytest
 
 from mnemocore.agent_memory import (
     AgentMemoryError,
+    MemoryConflictError,
     MemoryKind,
     MemoryNotFoundError,
     MemoryScope,
@@ -346,7 +347,8 @@ async def test_remember_returns_same_canonical_metadata_on_create_retry_and_reop
     )
     retried = await store.remember(
         scope,
-        "Ignored retry payload",
+        "Canonical return value",
+        metadata=metadata,
         idempotency_key="canonical-return",
     )
     await store.close()
@@ -941,7 +943,7 @@ async def test_remember_rejects_noncanonical_json_without_writes(
 
 
 @pytest.mark.asyncio
-async def test_idempotent_retry_precedes_new_payload_validation(tmp_path, scope):
+async def test_idempotent_retry_rejects_changed_payload(tmp_path, scope):
     path = tmp_path / "memory.db"
     store = await SQLiteMemoryStore.open(path)
     original = await store.remember(
@@ -950,15 +952,11 @@ async def test_idempotent_retry_precedes_new_payload_validation(tmp_path, scope)
         idempotency_key="retry-before-validation",
     )
 
-    retried = await store.remember(
-        scope,
-        " ",
-        metadata={1: float("nan")},
-        observed_at="not-a-timestamp",
-        idempotency_key="retry-before-validation",
-    )
-
-    assert retried == original
+    with pytest.raises(MemoryConflictError):
+        await store.remember(
+            scope, "Another payload", idempotency_key="retry-before-validation"
+        )
+    assert await store.get(scope, original.id) == original
     await store.close()
     with closing(sqlite3.connect(path)) as conn:
         assert conn.execute("SELECT count(*) FROM memory_events").fetchone()[0] == 1

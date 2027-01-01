@@ -2760,6 +2760,7 @@ def test_memory_get_can_read_a_quarantined_record_for_review(tmp_path: Path) -> 
                 str(db_path),
                 "--workspace",
                 "proj-quarantined",
+                "--allow-write",
             ],
             stdin=io.BytesIO(_encode_ndjson(requests)),
             stdout=out_buf,

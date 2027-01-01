@@ -489,6 +489,31 @@ def _validate_idempotency_key(value: Any) -> Optional[str]:
     return normalized
 
 
+def _check_retry(
+    record: MemoryRecord,
+    content: str,
+    kind: MemoryKind,
+    confidence: float,
+    metadata: Mapping[str, Any] | None,
+    *,
+    minted: bool = False,
+) -> None:
+    """Compare caller fields, excluding provenance minted by a derived write."""
+    stored = dict(record.metadata)
+    if minted:
+        stored.pop("provenance", None)
+    if (
+        record.content != content
+        or record.kind != kind
+        or record.confidence != confidence
+        or isinstance(confidence, bool)
+        or _canonical_json(stored) != _canonical_json(metadata or {})
+    ):
+        raise MemoryConflictError(
+            "idempotency_key already used with a different payload"
+        )
+
+
 def _remember_on_conn(
     connection: sqlite3.Connection,
     path: Path,
@@ -503,6 +528,7 @@ def _remember_on_conn(
     valid_from: Optional[str],
     valid_to: Optional[str],
     minted_provenance: Optional[Mapping[str, Any]] = None,
+    derived_options_digest: str | None = None,
     hmac_key: bytes | str | None = None,
 ) -> MemoryRecord:
     """Insert one REMEMBERED event and its projections on an open transaction.
@@ -528,7 +554,7 @@ def _remember_on_conn(
     if normalized_idempotency_key is not None:
         existing = connection.execute(
             """
-            SELECT memory_id, event_type
+            SELECT memory_id, event_type, payload_json
             FROM memory_events
             WHERE scope_key = ? AND idempotency_key = ?
             """,
@@ -547,7 +573,24 @@ def _remember_on_conn(
                 raise StorageError(
                     "Idempotency event refers to a missing memory projection"
                 )
-            return _row_to_record(path, existing_record)
+            saved = _row_to_record(path, existing_record)
+            _check_retry(saved, content, kind, confidence, metadata_dict)
+            # A later supersession may have closed the projection's interval.
+            original = json.loads(existing["payload_json"])["observation"]
+            for name, value in (
+                ("observed_at", observed_at),
+                ("valid_from", valid_from),
+                ("valid_to", valid_to),
+            ):
+                if name == "observed_at" and value is None:
+                    continue
+                requested = _timestamp_from_input(value, name)
+                previous = _timestamp_from_input(original.get(name), name)
+                if requested != previous:
+                    raise MemoryConflictError(
+                        f"idempotency_key already used with different {name}"
+                    )
+            return saved
 
     try:
         normalized_kind = MemoryKind(kind)
@@ -575,7 +618,14 @@ def _remember_on_conn(
         memory_id=memory_id,
         scope=scope,
         event_type=MemoryEventType.REMEMBERED,
-        payload=_record_observation_payload(record),
+        payload={
+            **_record_observation_payload(record),
+            **(
+                {"derived_options_digest": derived_options_digest}
+                if derived_options_digest is not None
+                else {}
+            ),
+        },
         idempotency_key=normalized_idempotency_key,
         occurred_at=now,
         created_at=now,
@@ -768,6 +818,9 @@ def _remember_many(
     ):
         raise ValidationError("source_memory_ids must be a sequence of strings")
     source_ids = tuple(dict.fromkeys(active_source_ids))
+    for write in writes:
+        if not set(write.derived_from).issubset(source_ids):
+            raise ValidationError("derived_from requires active source preconditions")
     if any(
         not isinstance(memory_id, str) or not memory_id.strip()
         for memory_id in source_ids
@@ -814,12 +867,17 @@ def _remember_many(
                         created_at=now,
                         updated_at=now,
                     )
+                    payload = _record_observation_payload(record)
+                    if write.derived_from:
+                        payload["derived_from"] = tuple(
+                            dict.fromkeys(write.derived_from)
+                        )
                     event = MemoryEvent(
                         id=uuid4().hex,
                         memory_id=memory_id,
                         scope=scope,
                         event_type=MemoryEventType.REMEMBERED,
-                        payload=_record_observation_payload(record),
+                        payload=payload,
                         occurred_at=now,
                         created_at=now,
                     )
@@ -939,6 +997,23 @@ def _remember_many(
                         created_at=timestamp,
                         hmac_key=hmac_key,
                     )
+                    for parent in dict.fromkeys(write.derived_from):
+                        connection.execute(
+                            """INSERT INTO memory_relations (
+                                id, scope_key, source_id, target_id, relation_type,
+                                valid_from, valid_to, confidence, event_id, created_at
+                            ) VALUES (?, ?, ?, ?, 'derived_from', ?, NULL, ?, ?, ?)""",
+                            (
+                                f"{memory_id}:derived_from:{parent}",
+                                scope.scope_key,
+                                memory_id,
+                                parent,
+                                valid_from_timestamp,
+                                record.confidence,
+                                event.id,
+                                timestamp,
+                            ),
+                        )
                     records.append(record)
                 return records
     except sqlite3.Error as error:
@@ -1291,8 +1366,8 @@ def _supersede(
         with _connection_scope(path) as connection:
             connection.row_factory = sqlite3.Row
             with write_tx(connection, allow_nested=False):
-                # A well-formed retry key is deliberately consulted before any
-                # validation of the new payload or source id.
+                # Compare the original event, even when a later correction has
+                # changed the replacement's projected validity.
                 if isinstance(idempotency_key, str):
                     existing_event_row = connection.execute(
                         """
@@ -1308,6 +1383,42 @@ def _supersede(
                                 "idempotency_key is already used by another memory event"
                             )
                         replay = parse_superseded_payload(existing_event, path=path)
+                        if replay.source.id != memory_id or replay.reason != (
+                            (reason or "").strip() or None
+                        ):
+                            raise MemoryConflictError(
+                                "idempotency_key already used with another source or reason"
+                            )
+                        if merge_id is None:
+                            _check_retry(
+                                replay.replacement,
+                                content,
+                                replay.replacement.kind,
+                                confidence,
+                                validate_recall_keywords_metadata(metadata),
+                                minted=True,
+                            )
+                        else:
+                            prior_merge = connection.execute(
+                                "SELECT payload_json FROM memory_events WHERE scope_key=? "
+                                "AND memory_id=? AND event_type='forgotten'",
+                                (scope.scope_key, merge_id),
+                            ).fetchone()
+                            if (
+                                prior_merge is None
+                                or json.loads(prior_merge[0]).get("merged_into")
+                                != replay.replacement.id
+                            ):
+                                raise MemoryConflictError(
+                                    "idempotency_key already used with another replacement"
+                                )
+                        if (merge_id is None or effective_at is not None) and (
+                            _timestamp_from_input(effective_at, "effective_at")
+                            != replay.effective_at
+                        ):
+                            raise MemoryConflictError(
+                                "idempotency_key already used with another effective_at"
+                            )
                         replacement_row = connection.execute(
                             "SELECT * FROM memories WHERE scope_key = ? AND id = ?",
                             (scope.scope_key, replay.replacement.id),
