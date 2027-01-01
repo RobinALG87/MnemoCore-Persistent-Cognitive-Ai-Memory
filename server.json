@@ -6,18 +6,18 @@
     "url": "https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory",
     "source": "github"
   },
-  "version": "8.4.0",
+  "version": "9.0.0",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "mnemocore",
-      "version": "8.4.0",
+      "version": "9.0.0",
       "runtimeHint": "uvx",
       "runtimeArguments": [
         {
           "type": "named",
           "name": "--from",
-          "value": "mnemocore==8.4.0"
+          "value": "mnemocore==9.0.0"
         },
         {
           "type": "positional",
@@ -31,41 +31,16 @@
         {
           "type": "named",
           "name": "--db",
-          "description": "Path to the local SQLite memory database file.",
+          "description": "SQLite database file. Leave empty for the one that the mnemocore command and the hooks use.",
           "format": "filepath",
-          "isRequired": false,
-          "default": "./memory.db"
-        },
-        {
-          "type": "named",
-          "name": "--workspace",
-          "description": "Optional project or workspace scope identifier.",
-          "format": "string",
           "isRequired": false
         },
         {
           "type": "named",
-          "name": "--tenant",
-          "description": "Exact tenant scope identifier.",
+          "name": "--workspace",
+          "description": "Optional project or workspace scope. Leave empty to share one memory between projects.",
           "format": "string",
-          "isRequired": false,
-          "default": "local"
-        },
-        {
-          "type": "named",
-          "name": "--user",
-          "description": "Exact user scope identifier.",
-          "format": "string",
-          "isRequired": false,
-          "default": "default"
-        },
-        {
-          "type": "named",
-          "name": "--agent",
-          "description": "Exact agent scope identifier.",
-          "format": "string",
-          "isRequired": false,
-          "default": "default"
+          "isRequired": false
         }
       ]
     }

@@ -503,17 +503,12 @@ def test_the_example_configuration_is_valid(client: str) -> None:
     (hook,) = entry["hooks"]
     assert hook["type"] == "command"
     assert hook["timeout"] <= 30
-    if "args" in hook:
-        command, arguments = hook["command"], hook["args"]
-    else:
-        command, *arguments = hook["command"].split()
-    assert command == "mnemocore-v3"
+    assert "args" not in hook
+    command, *arguments = hook["command"].removesuffix("; exit 0").split()
+    assert command == "mnemocore"
     parsed = build_parser().parse_args(arguments)
     assert parsed.command == "recall-hook"
-    server = json.loads(
-        (ROOT / "integrations/claude_code/mcp_config.json").read_text(encoding="utf-8")
-    )["mcpServers"]["mnemocore"]["args"]
-    assert f"--db={parsed.db.replace('${CLAUDE_PROJECT_DIR}', '.')}" in server
+    assert parsed.db is None, "the server and the command line name no database either"
 
 
 def _run_process(

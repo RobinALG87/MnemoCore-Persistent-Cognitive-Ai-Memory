@@ -12,10 +12,10 @@ MnemoCore integrates cleanly with coding agents and web services through a **zer
 
 | Flag | Default | Purpose |
 | --- | --- | --- |
-| `--db <path>` | `$MNEMOCORE_DB` or `~/.mnemocore/memory.db` | Local SQLite database file (rejects directories cleanly). |
+| `--db <path>` | `$MNEMOCORE_DB` or `~/.mnemocore/memory.db` | Local SQLite database file (rejects directories cleanly). A read-only server does not create it, and answers as from an empty one until it exists. |
 | `--tenant`, `--user`, `--agent` | `local`, `default`, `default` | Fixed server-side `MemoryScope` identity. |
 | `--workspace <id>` | `None` | Project/workspace scope ID (required for `--memory-review assisted`). |
-| `--allow-write` | off | Enables write tools (`memory_remember`, `memory_supersede`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`, `memory_relation_add`, `memory_relation_invalidate`, `memory_relation_supersede`). |
+| `--allow-write[=BOOL]` | off | Also takes `true` or `false`, for clients that pass a setting. Enables write tools (`memory_remember`, `memory_supersede`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`, `memory_relation_add`, `memory_relation_invalidate`, `memory_relation_supersede`). |
 | `--allow-export` | off | Enables `memory_export` (portable bundle export). |
 | `--admission off\|content\|strict` | `off` | Pre-write `AdmissionFilter` secret/noise gate (`strict` also deduplicates). |
 | `--model <id>` | `None` | Pins caller model ID for per-model `hidden_for` filtering (falls back to MCP `clientInfo.name`). |
@@ -43,7 +43,32 @@ MnemoCore integrates cleanly with coding agents and web services through a **zer
 
 ---
 
-## 2. Claude Code Integration
+## 2. Plugins
+
+The repository holds a plugin for each of these clients. It starts the MCP server with [`uvx`](https://docs.astral.sh/uv/), which has to be installed, and, where the client can do that, gives the model the matching memories before it reads your prompt.
+
+| Client | Install | Memories come in |
+| --- | --- | --- |
+| Claude Code | `claude plugin marketplace add RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory`, then `claude plugin install mnemocore@mnemocore` | at session start and with each prompt |
+| Codex | `codex plugin marketplace add RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory`, then `codex plugin add mnemocore@mnemocore`; trust the hooks with `/hooks`, Codex skips them until you do | at session start and with each prompt |
+| Gemini CLI | `gemini extensions install https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory` | with each prompt |
+| Cursor | the plugin is in [`plugins/cursor/`](../plugins/cursor/mcp.json) | when the agent searches; Cursor gives a prompt hook no way to add text |
+
+The Claude Code and Codex plugins were installed and listed with the real programs. The Gemini CLI and Cursor files follow their documentation and have not been run.
+
+- **One memory:** every plugin uses the database and the scope of the command line, `~/.mnemocore/memory.db` unless `MNEMOCORE_DB` names another, from every folder. See [Which database](CLI.md#which-database).
+- **Read-only until you change it.** In Claude Code, turn on `allow_write` with `/plugin configure mnemocore@mnemocore`. Codex passes no settings to a server; an entry of your own with the same name takes the place of the plugin's:
+
+  ```bash
+  codex mcp add mnemocore -- uvx --from mnemocore==9.0.0 python -I -m mnemocore mcp --allow-write --admission=strict
+  ```
+
+- **A hook cannot stop a prompt.** Its command ends with `; exit 0`, and it never downloads anything (`--offline`): until `uvx` has fetched the package for the server, or if that fails, the prompt is sent without memories. That ending works in `sh`, `bash` and PowerShell, not in Windows' `cmd.exe`.
+- **Only the installed package runs.** `python -I` keeps a folder named `mnemocore` in the open project from being loaded in its place.
+
+---
+
+## 3. Claude Code Integration
 
 Project-scoped Claude Code templates live in [`integrations/claude_code/`](../integrations/claude_code/README.md):
 
@@ -52,6 +77,7 @@ Project-scoped Claude Code templates live in [`integrations/claude_code/`](../in
 - **Dedicated Assisted-Review MCP config**: [`integrations/claude_code/mcp.review.example.json`](../integrations/claude_code/mcp.review.example.json)
 - **Project-scoped reviewer subagent**: [`integrations/claude_code/memory-reviewer.md`](../integrations/claude_code/memory-reviewer.md)
 - **Automatic recall for each prompt (opt-in)**: [`integrations/claude_code/recall-hook.example.json`](../integrations/claude_code/recall-hook.example.json)
+- **Pinned blocks and standing rules at session start (opt-in)**: [`integrations/claude_code/session-brief-hook.example.json`](../integrations/claude_code/session-brief-hook.example.json)
 
 Minimal read-only `.mcp.json` example:
 
@@ -60,35 +86,29 @@ Minimal read-only `.mcp.json` example:
   "mcpServers": {
     "mnemocore": {
       "command": "mnemocore-mcp",
-      "args": [
-        "--db", "${CLAUDE_PROJECT_DIR}/.mnemocore/memory.db",
-        "--tenant", "local",
-        "--user", "default",
-        "--agent", "default",
-        "--workspace", "my-project"
-      ]
+      "args": ["--admission=strict"]
     }
   }
 }
 ```
 
-This server only reads, so a new database stays empty until you fill it with the CLI or Python, using the same `--agent` and `--workspace`. Using `${CLAUDE_PROJECT_DIR}` inside `.mcp.json` (JSON config only — **never** inside a shell `claude mcp add` command, where bash/PowerShell expands it to an empty string and writes `/memory.db`) resolves the database relative to the project root instead of whatever working directory a session starts in (on Windows, an absolute path with forward slashes such as `"<project-root>/.mnemocore/memory.db"` avoids backslash-escaping issues in JSON). Add `--allow-write --admission strict` to let the agent save memories itself; the [README](../README.md#mcp-client-claude-code-codex-cursor-windsurf) has that setup as one command. For explicit, on-demand, proposals-only review, use a **separate** MCP entry pointing at `mnemocore-mcp --memory-review assisted --workspace my-project --review-approved-file "${CLAUDE_PROJECT_DIR}/.mnemocore/review-approved-ids.txt"`.
+This server only reads, so a new database stays empty until you fill it with the CLI or Python. Add `--allow-write` to let the agent save memories itself. Without `--db` it uses the same database as the command line and the hooks. To keep the memories of a project apart, add `"--workspace", "my-project"` here and to the other commands. For explicit, on-demand, proposals-only review, use a **separate** MCP entry as in the assisted-review config above, which needs a `--workspace` and a list of approved memories.
 
 ### Automatic recall (experimental, opt-in)
 
-With the MCP server alone, the agent decides when to search. [`mnemocore recall-hook`](CLI.md#recall-hook) searches for every prompt (and each part of a multi-question prompt separately) and prints framed compact text lines (`[1]`, `[L1->1]`, matching compact `memory_search`) before the model starts. It works in Claude Code and Codex, changes no memory, and is **experimental and off** unless you add it to the client's configuration. It needs MnemoCore 8.0.0: with an older version, the client rejects every prompt.
+With the MCP server alone, the agent decides when to search. [`mnemocore recall-hook`](CLI.md#recall-hook) searches for every prompt (and each part of a multi-question prompt separately) and prints framed compact text lines (`[1]`, `[L1->1]`, matching compact `memory_search`) before the model starts. It works in Claude Code, Codex and Gemini CLI, changes no memory, and is **experimental and off** unless you install a plugin or add it to the client's configuration. It needs MnemoCore 8.0.0: with an older version, the client rejects every prompt.
 
-It costs up to about 800 tokens for each prompt (CLI `--max-chars` default: `2500`), and stored text reaches the model without the agent asking for it. The text is marked as untrusted data, but do not use the hook with a scope that untrusted sources write to. On Windows, direct execution requires `mnemocore-v3.exe` (installed by `pip`, not a `.cmd`/`.bat` wrapper); `uvx --from mnemocore mnemocore recall-hook ...` works if `mnemocore` is not on `PATH` but adds cold-start overhead inside the hook `timeout`.
+It costs up to about 800 tokens for each prompt (CLI `--max-chars` default: `2500`), and stored text reaches the model without the agent asking for it. The text is marked as untrusted data, but do not use the hook with a scope that untrusted sources write to. The [plugins](#2-plugins) turn it on; the examples here are for an installation with `pip`.
 
 ---
 
-## 3. OpenAI Codex Integration
+## 4. OpenAI Codex Integration
 
 Project-scoped OpenAI Codex templates live in [`integrations/codex/`](../integrations/codex/README.md):
 
 - **Setup & Host Tool-Inheritance Notes**: [`integrations/codex/README.md`](../integrations/codex/README.md)
 - **Subagent & MCP TOML example**: [`integrations/codex/memory-reviewer.toml`](../integrations/codex/memory-reviewer.toml)
-- **Automatic recall for each prompt (experimental, opt-in)**: [`integrations/codex/recall-hook.example.json`](../integrations/codex/recall-hook.example.json) (uses `--max-chars 6000` instead of the CLI default `2500`, which still stays under Codex's ~2,500-token preview cap; use an absolute `--db` path, quote paths with spaces on Windows, and note that `uvx --from mnemocore mnemocore` adds startup latency inside `timeout` compared to a `pip`-installed `mnemocore` / `mnemocore-v3.exe`)
+- **Automatic recall for each prompt (experimental, opt-in)**: [`integrations/codex/recall-hook.example.json`](../integrations/codex/recall-hook.example.json)
 
 Because some hosts inherit parent MCP server tools into subagents, keep the assisted-review server on a dedicated `--memory-review assisted` endpoint and follow the isolation checklist in [`integrations/codex/README.md`](../integrations/codex/README.md).
 
@@ -100,13 +120,13 @@ PYTHONPATH=src python examples/assisted_memory_review_demo.py
 
 ---
 
-## 4. Cursor & Windsurf Integration
+## 5. Cursor & Windsurf Integration
 
 Both **Cursor** (`.cursor/mcp.json` in your project root or `~/.cursor/mcp.json`) and **Windsurf** (`~/.codeium/windsurf/mcp_config.json`) support stdio MCP servers directly.
 
 ### Read-Only Default
 
-This only reads: a new database stays empty until you fill it with the CLI or Python, using the same `--agent` and `--workspace`, or add the write flags below.
+This only reads: a new database stays empty until you fill it with the CLI or Python, or add the write flag below.
 
 Using `uvx` (no global install needed) or a local `mnemocore-mcp` binary:
 
@@ -116,12 +136,7 @@ Using `uvx` (no global install needed) or a local `mnemocore-mcp` binary:
     "mnemocore": {
       "command": "uvx",
       "args": [
-        "--from", "mnemocore", "mnemocore-mcp",
-        "--db", "/absolute/path/to/project/.mnemocore/memory.db",
-        "--tenant", "local",
-        "--user", "default",
-        "--agent", "default",
-        "--workspace", "my-project"
+        "--from", "mnemocore", "mnemocore-mcp", "--admission=strict"
       ]
     }
   }
@@ -130,14 +145,14 @@ Using `uvx` (no global install needed) or a local `mnemocore-mcp` binary:
 
 If you already installed `mnemocore` into your environment, replace `"command": "uvx"` and the first two args with `"command": "mnemocore-mcp"`.
 
-- **Exact scope & `--db` path:** Scopes are exact (`mnemocore` and `mnemocore-mcp` both default to `--agent default`). Keep `--agent` as `"default"` so Cursor shares memories with the CLI, hooks, and other clients; changing it to `"cursor"` isolates Cursor into a separate empty scope unless every writer and reader uses `"cursor"`. Use an absolute `--db` path (never a relative `./` path) so launching from a subfolder never opens a different file. On Windows, quote paths with spaces and use forward slashes (or escaped `\\`) in JSON.
+- **One memory:** without `--db` and scope options, the server uses the database and the scope of the CLI, the hooks and the other clients. Scopes are exact: with `--agent cursor` here, Cursor has a memory of its own. If you name a file, use an absolute path, so that a start from a subfolder does not open another one. On Windows, use forward slashes (or escaped `\\`) in JSON.
 - **Read-only by default:** Without `--allow-write`, the agent can search, inspect history, and verify commitments, but cannot mutate or delete stored memories.
-- **Opt-in writes:** Append `"--allow-write", "--admission", "strict"` to `args` only when you want the agent to persist new memories with pre-write secret/noise filtering and deduplication enabled.
-- **For Windsurf:** Use the same `mcpServers` block in `~/.codeium/windsurf/mcp_config.json` (keep `"--agent", "default"` to share records with the CLI and other clients; only set `"--agent", "windsurf"` if you intentionally want separate agent-scoped records).
+- **Opt-in writes:** Append `"--allow-write"` to `args` only when you want the agent to persist new memories with pre-write secret/noise filtering and deduplication enabled.
+- **For Windsurf:** Use the same `mcpServers` block in `~/.codeium/windsurf/mcp_config.json`.
 
 ---
 
-## 5. Optional FastAPI HTTP Surface (`mnemocore[server]`)
+## 6. Optional FastAPI HTTP Surface (`mnemocore[server]`)
 
 For deployments that need a scoped HTTP API rather than local stdio MCP, install `pip install "mnemocore[server]"` and wire `create_v3_app` with an explicit `ScopeAuthorizer`:
 

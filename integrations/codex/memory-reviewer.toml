@@ -48,11 +48,7 @@ Workflow:
 # [mcp_servers.mnemocore_review]
 # command = "mnemocore-mcp"
 # args = [
-#   "--db", ".mnemocore/memory.db",
-#   "--tenant", "local",
-#   "--user", "developer",
-#   "--agent", "default",  # the agent ID that wrote the notes
-#   "--workspace", "sample-project",
+#   "--workspace", "sample-project",  # the one the notes were written in
 #   "--memory-review", "assisted",
 #   "--review-approved-file", ".mnemocore/review-approved-ids.txt",
 # ]

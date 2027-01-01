@@ -1,4 +1,6 @@
 # Smithery MCP configuration: https://smithery.ai/docs/config#smitheryyaml
+# Every value is optional. Without one, the server uses the same database and scope
+# as the mnemocore command and the hooks.
 startCommand:
   type: stdio
   configSchema:
@@ -7,59 +9,43 @@ startCommand:
       db:
         type: string
         title: Database Path
-        description: Path to the local SQLite memory database file.
-        default: "./memory.db"
+        description: SQLite database file. Leave empty for the one that the mnemocore command uses.
       workspace:
         type: string
         title: Workspace / Project ID
-        description: Optional project or workspace scope identifier.
-        default: ""
+        description: Optional project or workspace scope. Leave empty to share one memory between projects.
       tenant:
         type: string
         title: Tenant ID
-        description: Exact tenant scope identifier.
-        default: "local"
+        description: Optional tenant scope.
       user:
         type: string
         title: User ID
-        description: Exact user scope identifier.
-        default: "default"
+        description: Optional user scope.
       agent:
         type: string
         title: Agent ID
-        description: Exact agent scope identifier.
-        default: "default"
+        description: Optional agent scope.
       allowWrite:
         type: boolean
         title: Allow Write Tools
         description: >-
-          Read-only by default (false). Set to true only to opt in to
-          memory_remember, memory_forget, memory_quarantine, memory_restore,
-          memory_record_outcome, and core block writes.
+          Read-only by default (false). Set to true only to let the client save,
+          correct and forget memories.
         default: false
   commandFunction: |-
     (config) => {
-      const args = [
-        `--db=${config.db || './memory.db'}`,
-        `--tenant=${config.tenant || 'local'}`,
-        `--user=${config.user || 'default'}`,
-        `--agent=${config.agent || 'default'}`,
-      ];
-      if (config.workspace) {
-        args.push(`--workspace=${config.workspace}`);
-      }
-      if (config.allowWrite === true) {
-        args.push('--allow-write');
-      }
+      const args = ['--admission=strict'];
+      if (config.db) args.push(`--db=${config.db}`);
+      if (config.tenant) args.push(`--tenant=${config.tenant}`);
+      if (config.user) args.push(`--user=${config.user}`);
+      if (config.agent) args.push(`--agent=${config.agent}`);
+      if (config.workspace) args.push(`--workspace=${config.workspace}`);
+      if (config.allowWrite === true) args.push('--allow-write');
       return {
         command: 'mnemocore-mcp',
         args,
       };
     }
   exampleConfig:
-    db: "./memory.db"
-    workspace: "sample-project"
-    tenant: "local"
-    user: "default"
-    agent: "default"
     allowWrite: false
