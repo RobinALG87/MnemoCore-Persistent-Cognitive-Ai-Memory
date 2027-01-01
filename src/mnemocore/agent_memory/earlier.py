@@ -22,7 +22,7 @@ from .stopwords import DEFAULT_STOPWORDS, NORDIC_STOPWORDS
 from .value_slots import _extract_value_slots
 
 #: How many of the best matches for the new text are worth comparing with it.
-EARLIER_CANDIDATES = 32
+EARLIER_CANDIDATES = 16
 #: A longer text is a note, not a statement of one value.
 MAX_STATEMENT_CHARS = 600
 #: How the review commands name a find.
@@ -201,8 +201,8 @@ def find_earlier_value(
     ]
     if not related:
         return None
-    best = max(coverage for coverage, _changed, _record in related)
-    _coverage, changed, newest = max(
+    best = max(coverage for coverage, _, _ in related)
+    _, changed, newest = max(
         (item for item in related if item[0] == best),
         key=lambda item: (item[2].observed_at, item[2].created_at, item[2].id),
     )
