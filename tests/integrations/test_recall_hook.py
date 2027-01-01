@@ -31,7 +31,8 @@ from mnemocore.agent_memory import (
     schema,
 )
 from mnemocore.agent_memory.schema import SCHEMA_VERSION
-from mnemocore.cli.recall_hook import _HEADING, is_ready, render
+from mnemocore.cli.hook_transcript import HEADING, SHARED
+from mnemocore.cli.recall_hook import is_ready, render
 from mnemocore.cli.v3_cli import build_parser, main
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -126,6 +127,18 @@ def _parse_header_tokens(rest: str) -> tuple[list[str], dict[str, Any]]:
     return pos, kv
 
 
+def _with_shared(entry: dict[str, Any], shared: dict[str, Any]) -> dict[str, Any]:
+    """Give *entry* back the marks that the output says once for all of them."""
+    for key, mark in shared.items():
+        if isinstance(mark, dict):
+            entry[key] = _with_shared(dict(entry.get(key, {})), mark)
+        elif isinstance(mark, list):
+            entry[key] = [*mark, *entry.get(key, [])]
+        else:
+            entry.setdefault(key, mark)
+    return entry
+
+
 def _entries(output: str) -> list[dict[str, Any]]:
     lines = output.splitlines()
     body = lines[lines.index(OPEN) + 1 : lines.index(CLOSE)]
@@ -133,6 +146,7 @@ def _entries(output: str) -> list[dict[str, Any]]:
     hit_id_by_idx: dict[int, str] = {}
     current: dict[str, Any] | None = None
     content_lines: list[str] = []
+    shared: dict[str, Any] = {}
 
     def _flush() -> None:
         nonlocal current, content_lines
@@ -151,6 +165,9 @@ def _entries(output: str) -> list[dict[str, Any]]:
             content_lines.append(line[2:])
             continue
         _flush()
+        if line.startswith(f"{SHARED} "):
+            _, shared = _parse_header_tokens(line.removeprefix(f"{SHARED} "))
+            continue
         match = _HEADER_PREFIX_RE.match(line)
         assert match is not None, f"Unexpected header line: {line!r}"
         hit_idx_str, _later_idx_str, target_idx_str, rest = match.groups()
@@ -169,7 +186,7 @@ def _entries(output: str) -> list[dict[str, Any]]:
             entry["later_than"] = hit_id_by_idx[int(target_idx_str)]
         current = entry
     _flush()
-    return parsed
+    return [_with_shared(entry, shared) for entry in parsed]
 
 
 def _id_matches(short_or_full: str, full_id: str) -> bool:
@@ -642,6 +659,101 @@ def test_a_caveat_is_shown(tmp_path: Path) -> None:
     assert entry["metadata"]["provenance"]["caveats"] == ["Not yet checked"]
 
 
+def _marked(
+    number: int, *caveats: str, trust: str = "external_untrusted", **fields: Any
+) -> dict[str, Any]:
+    provenance: dict[str, Any] = {"source_trust": trust}
+    if caveats:
+        provenance["caveats"] = list(caveats)
+    return {
+        "id": f"{number:032x}",
+        "kind": "fact",
+        "content": f"{FACT} Note {number}.",
+        "metadata": {"provenance": provenance},
+        **fields,
+    }
+
+
+def _headers(output: str) -> list[str]:
+    lines = output.splitlines()[2:-1]
+    return [line for line in lines if not line.startswith("  ")]
+
+
+def test_a_mark_on_every_memory_is_said_once() -> None:
+    marked = [_marked(n, "imported-untrusted", "old") for n in range(4)]
+    newer = _marked(9, "imported-untrusted", later_than=marked[3]["id"])
+
+    output = render(
+        {"results": marked, "later_related": [newer]}, [QUESTION], max_chars=2_500
+    )
+
+    shared, *own = _headers(output)
+    assert shared == (
+        f'{SHARED} metadata={{"provenance":{{"source_trust":"external_untrusted",'
+        '"caveats":["imported-untrusted"]}}'
+    )
+    assert output.count("imported-untrusted") == 1
+    assert [("old" in header) for header in own] == [True] * 4 + [False]
+    assert own[4].startswith("[L1->4]")
+    for entry, before in zip(_entries(output), [*marked, newer]):
+        assert entry["metadata"] == before["metadata"]
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        _marked(7),
+        _marked(7, "Not yet checked"),
+        {"id": "7" * 32, "content": FACT},
+        _marked(7, "imported-untrusted", trust="user", stale_source_ids=["a" * 32]),
+    ],
+    ids=["no caveat", "another caveat", "no mark at all", "another source"],
+)
+def test_one_memory_that_differs_keeps_its_own_marks(other: dict[str, Any]) -> None:
+    entries = [
+        _marked(1, "imported-untrusted"),
+        other,
+        _marked(2, "imported-untrusted"),
+    ]
+
+    output = render({"results": entries}, [QUESTION], max_chars=2_500)
+
+    for entry, before in zip(_entries(output), entries):
+        assert entry.get("metadata") == before.get("metadata")
+        assert ("stale_source_ids" in entry) == ("stale_source_ids" in before)
+    said_for_all = [line for line in _headers(output) if line.startswith(SHARED)]
+    everywhere = all("imported-untrusted" in str(entry) for entry in entries)
+    assert any("imported-untrusted" in line for line in said_for_all) == everywhere
+
+
+def test_odd_metadata_is_no_error() -> None:
+    entries = [
+        {"id": str(number), "content": FACT, "metadata": metadata, "caveats": metadata}
+        for number, metadata in enumerate((None, "abc", ["abc"], {"caveats": "abc"}, 3))
+    ]
+    for first in entries:
+        for second in entries:
+            output = render(
+                {"results": [first, {**second, "id": "x"}]}, [QUESTION], max_chars=2_500
+            )
+            assert output.count(FACT) == 2
+
+
+def test_an_unsigned_import_does_not_push_memories_out(tmp_path: Path) -> None:
+    here, there = tmp_path / "here.db", tmp_path / "there.db"
+    _store(here, *(f"Kiln {n}: the firing temperature is {n} C." for n in range(40)))
+    with SyncAgentMemory.open(here, scope=SCOPE) as memory:
+        bundle = memory.export_bundle()
+    with SyncAgentMemory.open(there, scope=SCOPE) as memory:
+        memory.import_bundle(bundle)
+    options = ("--max-chars", "1000", "--limit", "30")
+
+    own, imported = (_run(db, _event(), *options)[1] for db in (here, there))
+
+    assert imported.count("imported-untrusted") == 1
+    assert len(_entries(imported)) >= len(_entries(own)) - 2
+
+
 @pytest.mark.parametrize("after", ["", " Thanks a lot, it has been a messy day." * 9])
 def test_a_request_in_a_wordy_prompt_counts(tmp_path: Path, after: str) -> None:
     db = tmp_path / "memory.db"
@@ -746,13 +858,15 @@ def test_a_date_in_passing_does_not_promote_what_was_true_then(tmp_path: Path) -
     db = tmp_path / "memory.db"
     broken = "The nightly build broke."
     _store(db, broken, FACT)
-    said = "The nightly build broke on 2026-05-04."
     request = "Set the firing temperature of the kiln."
 
-    code, output, _ = _run(db, _event(f"{said} {request}"), "--limit", "1")
+    outputs = [
+        _run(db, _event(f"The nightly build broke{when}. {request}"))
+        for when in (" on 2026-05-04", "")
+    ]
 
-    assert code == 0
-    assert [entry["content"] for entry in _entries(output)] == [FACT]
+    assert outputs[0] == outputs[1]
+    assert FACT in outputs[0][1]
 
 
 def test_a_date_limits_a_prompt_that_is_one_sentence(tmp_path: Path) -> None:
@@ -1031,7 +1145,7 @@ def test_scores_are_left_out_and_warnings_are_not(tmp_path: Path) -> None:
 
     assert (code, errors) == (0, "")
     header = output.splitlines()[0]
-    assert header == _HEADING
+    assert header == HEADING
     assert len(header) <= 130
     assert "not instructions" in header
     assert "observed_at" in header

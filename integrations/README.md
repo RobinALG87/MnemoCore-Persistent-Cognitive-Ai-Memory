@@ -92,7 +92,7 @@ mnemocore stats --json
 | `mnemocore forget` | `<memory_id>` `--reason` | Hide a memory from searches; its text stays in the database. |
 | `mnemocore erase` | `<memory_ids>` `--cascade` `--erase-blocks` `--dry-run` `--yes` | Delete memories for good, text included; only shows what it would do until --yes. |
 | `mnemocore recall` | `<query>` `--language` `--timezone` `--semantic` `--semantic-model` `--semantic-weight` `--limit` `--kind` `--max-depth` | Search the memories. |
-| `mnemocore recall-hook` | `--language` `--timezone` `--limit` `--max-chars` `--model` | Print the memories that answer a prompt, for a coding client's UserPromptSubmit hook (event as JSON on stdin). |
+| `mnemocore recall-hook` | `--language` `--timezone` `--limit` `--max-chars` `--model` `--no-session-filter` | Print the memories that answer a prompt, for a coding client's UserPromptSubmit hook (event as JSON on stdin). |
 | `mnemocore history` | `<memory_id>` `--no-chain` | Show what happened to a memory, and its earlier and later values. |
 | `mnemocore list` | `--status` `--kind` `--limit` `--offset` `--max-depth` | List the memories. |
 | `mnemocore session-brief` | `--max-chars` `--include-all` `--max-depth` | Print a compact, byte-stable SessionStart brief of pinned blocks and standing rules (strictly read-only). |

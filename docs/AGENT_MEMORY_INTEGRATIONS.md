@@ -99,9 +99,15 @@ This server only reads, so a new database stays empty until you fill it with the
 
 ### Automatic recall (experimental, opt-in)
 
-With the MCP server alone, the agent decides when to search. [`mnemocore recall-hook`](CLI.md#recall-hook) searches for every prompt (and each part of a multi-question prompt separately) and prints framed compact text lines (`[1]`, `[L1->1]`, matching compact `memory_search`) before the model starts. It works in Claude Code, Codex and Gemini CLI, changes no memory, and is **experimental and off** unless you install a plugin or add it to the client's configuration. It needs MnemoCore 8.0.0: with an older version, the client rejects every prompt.
+With the MCP server alone, the agent decides when to search. [`mnemocore recall-hook`](CLI.md#recall-hook) searches for each sentence of a prompt, leaves out pasted code and logs, and prints framed compact text lines (`[1]`, `[L1->1]`, matching compact `memory_search`) before the model starts. It works in Claude Code, Codex and Gemini CLI, changes no memory, and is **experimental and off** unless you install a plugin or add it to the client's configuration. It needs MnemoCore 8.0.0: with an older version, the client rejects every prompt.
 
-It costs up to about 800 tokens for each prompt (CLI `--max-chars` default: `2500`), and stored text reaches the model without the agent asking for it. The text is marked as untrusted data, but do not use the hook with a scope that untrusted sources write to. The [plugins](#2-plugins) turn it on; the examples here are for an installation with `pip`.
+- **Cost:** at most 2,500 characters for each prompt (`--max-chars`), about 600 to 700 tokens, which stay in the conversation, and about a second before the model starts. In Claude Code a memory is printed once in a session and then only named.
+- **It pays only when it replaces searches.** An agent that gets its answer from the hook saves a tool call. One that searches anyway, or seldom needs its memory, only pays for it.
+- **It is silent** when no memory has enough in common with a sentence of the prompt. Silence does not mean that nothing is stored. It is not always silent when it should be: words are compared, not meaning, so in a large database of conversations a short order like "try again" can bring up memories that do not help.
+- **Trust:** stored text reaches the model without the agent asking for it. It is marked as untrusted data, but do not use the hook with a scope that untrusted sources write to.
+- **To turn it off,** remove the `UserPromptSubmit` entry (Gemini CLI: `BeforeAgent`) from the client's hooks, or disable the plugin.
+
+The [plugins](#2-plugins) turn it on; the examples here are for an installation with `pip`. A program that runs agents itself can call the same search [from Python](API.md#memories-for-a-prompt-mnemocoreclirecall_hook).
 
 ---
 

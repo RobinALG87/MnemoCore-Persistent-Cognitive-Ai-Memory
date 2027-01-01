@@ -92,6 +92,23 @@ Implemented in `mnemocore.agent_memory.conflicts`; import from `mnemocore.experi
 - `bitemporal_ppr`, `extract_entities`, `infer_associative_edges`, `parse_temporal_query`, `matches_tags`, `compile_metadata_filter`, `matches_metadata`.
 - Ground-truth sleep (`run_sleep_cycle`, `SleepTask`, `RunResult`, `CounterfactualObservation`, `SleepPrunePolicy`, `SleepReport`) is **experimental**; see section 4.
 
+### Memories for a prompt (`mnemocore.cli.recall_hook`)
+
+- `await recall_for_prompt(db_path, scope, prompt, *, limit=10, max_chars=2500, language="default", model_id=None, time_zone=None, already_shown=()) -> str`
+
+What [`mnemocore recall-hook`](CLI.md#recall-hook) prints, for a program that runs agents itself and does not want to start a process for each prompt. The result is framed text to put beside the prompt, or `""` when no memory has to do with it. `already_shown` takes the results from earlier in the same conversation, as long as the model still has them; what stands there is then only named. Days begin at midnight in `time_zone`, a `tzinfo`; without it they are UTC. The function reads only: `FileNotFoundError` if there is no database, `ValueError` if the file is not a current one. New options get a default and go last.
+
+```python
+from mnemocore.agent_memory import MemoryScope
+from mnemocore.cli.recall_hook import recall_for_prompt
+
+scope, shown = MemoryScope(tenant_id="local", user_id="default", agent_id="default"), []
+if text := await recall_for_prompt("memory.db", scope, prompt, already_shown=shown):
+    shown.append(text)  # and send it to the model with the prompt
+```
+
+Each call opens the database, so writes from other processes are seen. It pays only where it replaces searches that the agent would have made.
+
 ### Onboarding (`mnemocore.onboarding`)
 Imported from its own module (not re-exported from `mnemocore`). Offline, idempotent, secret-scanned scope onboarding; see [ONBOARDING.md](ONBOARDING.md).
 - `OnboardingAnswers(project_name, stack=(), conventions=(), preferences=(), seed_facts=(), read_only_blocks=False, schema_version=1)` with `OnboardingAnswers.from_mapping(payload)` (strict: unknown keys refused).

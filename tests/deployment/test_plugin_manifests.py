@@ -150,7 +150,8 @@ def test_a_hook_cannot_reject_a_prompt(path: str) -> None:
         assert set(hook) <= {"type", "command", "timeout", "name"}
         assert hook["type"] == "command"
         seconds = hook["timeout"] / (1000 if event == "BeforeAgent" else 1)
-        assert 0 < seconds <= 10
+        # A search may have to wait for a large write; after this the prompt is sent.
+        assert 0 < seconds <= (10 if event == "SessionStart" else 30)
         match = RUN.fullmatch(hook["command"])
         assert match is not None, hook["command"]
         assert match["words"] == EVENT_COMMANDS[event]
