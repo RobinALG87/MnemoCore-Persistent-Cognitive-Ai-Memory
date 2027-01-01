@@ -25,6 +25,8 @@ from .value_slots import _extract_value_slots
 EARLIER_CANDIDATES = 32
 #: A longer text is a note, not a statement of one value.
 MAX_STATEMENT_CHARS = 600
+#: How the review commands name a find.
+EARLIER_VALUE_REASON = "different_value"
 MIN_SHARED_WORDS = 2
 MIN_COVERAGE = 0.75
 

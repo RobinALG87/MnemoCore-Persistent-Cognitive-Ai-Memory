@@ -12,12 +12,14 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from mnemocore._surface import serialize_scope
-from mnemocore.agent_memory.admission import records_valid_at
+from mnemocore.agent_memory.admission import _normalize_text, records_valid_at
 from mnemocore.agent_memory.client import AgentMemory
 from mnemocore.agent_memory.conflicts import (
+    POLARITY_INVERSION,
     STATEFUL_CONTRADICTION_KINDS,
     find_contradictions,
 )
+from mnemocore.agent_memory.earlier import EARLIER_VALUE_REASON, find_earlier_value
 from mnemocore.agent_memory.errors import ValidationError
 from mnemocore.agent_memory.models import (
     MAX_CONTENT_LENGTH,
@@ -100,12 +102,20 @@ async def _matches(
         ):
             if rec.scope == scope and rec.kind in STATEFUL_CONTRADICTION_KINDS:
                 candidates_by_id.setdefault(rec.id, rec)
-    candidates = tuple(candidates_by_id.values())
+    candidates = records_valid_at(candidates_by_id.values(), utc_now())
     # FACT also compares decisions. Preferences and procedures only
     # compare against their own kind.
     for kind in (MemoryKind.FACT, MemoryKind.PREFERENCE, MemoryKind.PROCEDURE):
         for match in find_contradictions(content, candidates, kind=kind):
-            matches[match.memory_id] = match.reason
+            if match.reason == POLARITY_INVERSION:
+                matches[match.memory_id] = match.reason
+    earlier = find_earlier_value(content, candidates)
+    if earlier is not None:
+        # A copy of the old text is as much out of date as the newest one.
+        stated = _normalize_text(earlier.content)
+        for record in candidates:
+            if _normalize_text(record.content) == stated:
+                matches[record.id] = EARLIER_VALUE_REASON
     return matches
 
 
