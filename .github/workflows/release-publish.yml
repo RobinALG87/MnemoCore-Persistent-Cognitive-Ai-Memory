@@ -59,7 +59,8 @@ jobs:
             benchmarks/test_wave2_evals.py \
             benchmarks/test_aba_comparison_bench.py \
             benchmarks/test_changed_values_eval.py \
-            benchmarks/test_earlier_value_eval.py -q
+            benchmarks/test_earlier_value_eval.py \
+            benchmarks/test_recall_hook_eval.py -q
 
       - name: Build and validate distributions
         run: |

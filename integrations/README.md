@@ -92,7 +92,7 @@ mnemocore stats --json
 | `mnemocore forget` | `<memory_id>` `--reason` | Soft-forget an active or superseded memory: hidden from recall, text stays in SQLite. |
 | `mnemocore erase` | `<memory_ids>` `--cascade` `--erase-blocks` `--dry-run` `--yes` | Physically erase memories from SQLite and the hybrid sidecar (dry-run by default). |
 | `mnemocore recall` | `<query>` `--language` `--semantic` `--semantic-model` `--semantic-weight` `--limit` `--kind` `--max-depth` | Search memories using hybrid lexical + HDV retrieval. |
-| `mnemocore recall-hook` | `--language` `--limit` `--max-chars` `--model` | Print the memories that answer a prompt, for a coding client's UserPromptSubmit hook (event as JSON on stdin). |
+| `mnemocore recall-hook` | `--language` `--limit` `--max-chars` `--model` `--no-session-filter` | Print the memories that answer a prompt, for a coding client's UserPromptSubmit hook (event as JSON on stdin). |
 | `mnemocore history` | `<memory_id>` `--no-chain` | Show audit/event history and revision chain for a memory ID. |
 | `mnemocore list` | `--status` `--kind` `--limit` `--offset` `--max-depth` | List memories in the bound scope. |
 | `mnemocore session-brief` | `--max-chars` `--include-all` `--max-depth` | Print a compact, byte-stable SessionStart brief of pinned blocks and standing rules (strictly read-only). |

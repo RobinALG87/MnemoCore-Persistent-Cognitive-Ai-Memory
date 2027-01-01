@@ -13,6 +13,7 @@ import os
 import re
 import sys
 from collections.abc import Sequence
+from typing import NamedTuple
 
 from mnemocore._paths import resolve_db_path
 
@@ -27,8 +28,16 @@ _MAX_SETTLED_CHARS = 200
 _ASCII_WORD = re.compile(r"[a-z0-9]+")
 
 
-def read_event(event: bytes) -> tuple[str, str]:
-    """Return the name of a client's event and its prompt, or "" when it has none."""
+class Event(NamedTuple):
+    """What a client sends: a name and a prompt, or "", and where the session is kept."""
+
+    name: str
+    prompt: str
+    transcript: object = None
+
+
+def read_event(event: bytes) -> Event:
+    """Read the JSON that a client writes to the hook's stdin."""
     if len(event) > _MAX_EVENT_BYTES:
         raise ValueError(f"the event is larger than {_MAX_EVENT_BYTES} bytes")
     data = json.loads(event.decode("utf-8-sig"))
@@ -36,11 +45,11 @@ def read_event(event: bytes) -> tuple[str, str]:
         raise ValueError("expected the client's event as a JSON object on stdin")
     name, prompt = data.get("hook_event_name", EVENT), data.get("prompt")
     if name not in (EVENT, GEMINI_EVENT):
-        return "", ""
+        return Event("", "")
     if not isinstance(prompt, str):
-        return name, ""
+        return Event(name, "")
     text = prompt.encode("utf-8", "replace").decode("utf-8")
-    return name, text.replace("\0", " ").strip()
+    return Event(name, text.replace("\0", " ").strip(), data.get("transcript_path"))
 
 
 def as_reply(event: str, text: str) -> str:
@@ -102,7 +111,7 @@ def settle(words: Sequence[str]) -> tuple[bool, bytes | None]:
         return missing, None
     data = sys.stdin.buffer.read(_MAX_EVENT_BYTES + 1)
     try:
-        event, prompt = read_event(data)
+        event, prompt, _ = read_event(data)
     except (ValueError, RecursionError):
         return False, data
     if missing:

@@ -60,11 +60,7 @@ def _process(
 
 def _full_rules_search(prompt: str) -> bool:
     """Whether the command line would open the database for *prompt*."""
-    clean = recall_hook._PROMPT_TAG.sub(" ", prompt).strip()
-    return bool(recall_hook._asks(clean, language="default")) or any(
-        recall_hook._is_specific(text, language="default")
-        for text in recall_hook._searches(prompt, language="default")
-    )
+    return bool(recall_hook._asks(recall_hook._prose(prompt), language="default"))
 
 
 def test_what_is_settled_here_is_settled_the_same_by_the_full_rules() -> None:
@@ -73,7 +69,8 @@ def test_what_is_settled_here_is_settled_the_same_by_the_full_rules() -> None:
         "yes no ok do that it the please continue fix again and or why go on thanks "
         "kiln glaze port 8100 1 2 a x API don't it's e.g. v9.0 snake_case re-run "
         "CamelCase 2024-03-01 yesterday today <b> </b> <id=3> & $HOME C:\\tmp /etc "
-        "? ! . , ; - * 1. 2) ( ) \n \n- \t ``` \"yes\" 'no' http://x.y/z a_b x1 _ __"
+        "? ! . , ; - * 1. 2) ( ) \n \n- \t ``` \"yes\" 'no' http://x.y/z a_b x1 _ __ "
+        "vad hur och det den som man What? it? \n``` \n~~~ 12:30:01 {} []; == \n\n"
     ).split(" ")
     settled = 0
     for _ in range(20_000):

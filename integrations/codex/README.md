@@ -69,7 +69,7 @@ To keep assisted memory review strictly bounded:
 `timeout` is in seconds. Codex replaces hook output above about 2,500 tokens with a preview; the default `--max-chars` of `2500` characters is well below that.
 
 - **It reads the memory of your MCP server and the command line.** If you give one of them `--db`, `--tenant`, `--user`, `--agent` or `--workspace`, give it to all, or nothing is found. A relative path is read from the directory the hook runs in.
-- **It costs tokens:** up to about 800 for each prompt, and the text stays in the conversation. `--max-chars` and `--limit` lower it.
+- **It costs tokens:** about 600 to 700 at most for each prompt, and the text stays in the conversation. That pays only where it replaces searches that the agent would have made. `--max-chars` and `--limit` lower it.
 - **Stored text enters the conversation without the agent asking for it.** It is marked as untrusted data, but do not use the hook with a scope that untrusted sources write to.
 - **It never stops a prompt.** If something fails, the prompt is sent without memories.
 - **The memory tools still work.** The hook shows what matches the prompt; the agent can search for more.

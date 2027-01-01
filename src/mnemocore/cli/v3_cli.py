@@ -87,6 +87,7 @@ from mnemocore.cli import (
     adopt,
     doctor,
     hook_entry,
+    hook_transcript,
     recall_hook,
     session_brief,
     suggest_update,
@@ -596,6 +597,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         default=None,
         help="Optional caller model ID; records hidden for it are excluded.",
+    )
+    p_hook.add_argument(
+        "--no-session-filter",
+        action="store_true",
+        help="Print a memory again even if this session already has it.",
     )
 
     p_history = subparsers.add_parser(
@@ -1739,7 +1745,7 @@ def main(
             if not low <= args.max_chars <= high:
                 raise ValueError(f"--max-chars must be between {low} and {high}")
             source = stdin if stdin is not None else sys.stdin.buffer
-            event, prompt = hook_entry.read_event(
+            event, prompt, transcript = hook_entry.read_event(
                 source.read(hook_entry._MAX_EVENT_BYTES + 1)
             )
             if not Path(db_path).is_file():
@@ -1768,6 +1774,11 @@ def main(
                     max_chars=args.max_chars,
                     language=args.language,
                     model_id=args.model,
+                    already_shown=(
+                        ()
+                        if args.no_session_filter
+                        else hook_transcript.printed_earlier(transcript)
+                    ),
                 )
             )
             out.write(hook_entry.as_reply(event, found))

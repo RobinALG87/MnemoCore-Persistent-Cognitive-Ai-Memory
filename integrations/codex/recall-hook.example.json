@@ -6,7 +6,7 @@
           {
             "type": "command",
             "command": "mnemocore recall-hook; exit 0",
-            "timeout": 10
+            "timeout": 30
           }
         ]
       }

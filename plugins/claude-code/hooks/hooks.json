@@ -17,7 +17,7 @@
           {
             "type": "command",
             "command": "uvx --offline --from mnemocore==9.0.0 python -I -m mnemocore recall-hook; exit 0",
-            "timeout": 10
+            "timeout": 30
           }
         ]
       }
