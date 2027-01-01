@@ -46,7 +46,7 @@ codex plugin add mnemocore@mnemocore
 gemini extensions install https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory
 ```
 
-**Cursor:** use the [MCP entry](#any-mcp-client) below. The same entry is packed as a plugin in [`plugins/cursor`](plugins/cursor/mcp.json).
+**Cursor:** use the [MCP entry](#any-mcp-client) below. An entry that only reads is packed as a plugin in [`plugins/cursor`](plugins/cursor/mcp.json).
 
 - **The agent can only read until you turn on saving.** In Claude Code, add `--config allow_write=true` to the install command, or change the setting later with `/plugin configure mnemocore@mnemocore`. For the others, use the MCP entry below, which turns it on.
 - **Memories come with each prompt.** The plugins for Claude Code, Codex and Gemini CLI search for every prompt and give the model what matches, up to about 800 tokens that stay in the conversation. If you want the agent to decide when to search, use the MCP entry instead of the plugin.
@@ -87,7 +87,7 @@ pip install mnemocore
 mnemocore doctor
 ```
 
-`doctor` shows which database is used and why. The plugins, the MCP entry and the command line use the same one: `~/.mnemocore/memory.db`, unless `--db` or the environment variable `MNEMOCORE_DB` names another. All your projects share it. To keep one project apart, add `--workspace NAME` to every command and server that should see it.
+`doctor` shows which database is used and why. The plugins, the MCP entry and the command line use the same one: `~/.mnemocore/memory.db`, unless `--db` or the environment variable `MNEMOCORE_DB` names another. (Codex hands that variable to a server only if you [list it](docs/AGENT_MEMORY_INTEGRATIONS.md#2-plugins).) All your projects share it. To keep one project apart, add `--workspace NAME` to every command and server that should see it.
 
 ## First use
 
