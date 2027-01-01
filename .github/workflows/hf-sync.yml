@@ -73,7 +73,9 @@ jobs:
           readme_body = Path("README.md").read_text(encoding="utf-8")
           (stage / "README.md").write_text(frontmatter + readme_body, encoding="utf-8")
 
-          for filename in ("CHANGELOG.md", "LICENSE", "SECURITY.md", "pyproject.toml"):
+          for filename in (
+              "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE", "SECURITY.md", "pyproject.toml"
+          ):
               src_file = Path(filename)
               if not src_file.is_file():
                   raise FileNotFoundError(f"Expected root file missing: {filename}")
@@ -87,7 +89,9 @@ jobs:
               ".ruff_cache",
               ".mypy_cache",
           )
-          for dirname in ("src", "docs", "benchmarks", "examples", "integrations"):
+          for dirname in (
+              "src", "docs", "benchmarks", "examples", "integrations", "plugins"
+          ):
               src_dir = Path(dirname)
               if not src_dir.is_dir():
                   raise FileNotFoundError(f"Expected directory missing: {dirname}")
@@ -218,7 +222,7 @@ jobs:
 
           version_text = Path("src/mnemocore/_version.py").read_text(encoding="utf-8")
           match = re.search(r'^__version__\s*=\s*"([^"]+)"', version_text, re.MULTILINE)
-          version = match.group(1) if match else "7.0.2"
+          version = match.group(1)
 
           primary_facts, temporal_pairs, foreign_facts, queries = build_synthetic_corpus()
 
