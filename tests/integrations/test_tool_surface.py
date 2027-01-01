@@ -86,7 +86,7 @@ def test_the_documented_defaults_are_the_ones_in_use(db: Path) -> None:
     (hit,) = found["results"]
     assert "trust" not in hit and "observability" not in found
     assert 5_500 < len(hit["content"]) <= 6_000
-    assert 11_900 < len(got["content"]) <= 12_000
+    assert 3_900 < len(got["content"]) <= 4_000
 
 
 def test_a_program_can_still_call_a_tool_that_is_not_listed(db: Path) -> None:
@@ -198,7 +198,7 @@ def test_a_part_that_does_not_exist_is_refused(
     "tool, option, least, tool_set",
     [
         ("memory_search", "max_total_chars", 1_000, "all"),
-        ("memory_get", "max_chars", 80, "core"),
+        ("memory_get", "max_chars", 80, "all"),
     ],
 )
 def test_the_least_size_is_said_where_the_option_is_described(

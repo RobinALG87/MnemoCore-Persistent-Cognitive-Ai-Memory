@@ -32,6 +32,7 @@ from mnemocore._surface import (
     collect_revision_chain,
     collect_stats,
     compact_recall_hits,
+    compact_record,
     compile_context,
     downstream_notice_fields,
     fetch_source_revisions,
@@ -118,6 +119,7 @@ from mnemocore.hybrid.semantic import (
 from mnemocore.hybrid.snippets import (
     excerpt,
     excerpt_terms,
+    focus_passages,
     page_end,
     share_passages,
 )
@@ -352,7 +354,10 @@ DEFAULT_GUARANTEE_TOP = 5
 MIN_TOTAL_CHARS = 1_000
 MAX_TOTAL_CHARS = 1_000_000
 #: Characters of one part of a long memory from ``memory_get``. 0: no limit.
-DEFAULT_GET_CHARS = 12_000
+DEFAULT_GET_CHARS = 4_000
+#: Characters of the passages for the ``query`` of a ``memory_get``. They show the
+#: answer in 91% of 161 LongMemEval conversations, a first page of 4,000 in 70%.
+DEFAULT_FOCUS_CHARS = 3_000
 #: Content characters of one ``later_related`` entry, on top of the budget above.
 _LATER_CHARS = 240
 
@@ -376,14 +381,29 @@ def _validate_tool_set(value: Any, label: str = "tools") -> str:
     return str(value)
 
 
-def _part_of(payload: dict[str, Any], offset: Any, max_chars: Any) -> dict[str, Any]:
-    """Keep one part of a long text and say where the next one starts."""
+def _part_of(
+    payload: dict[str, Any],
+    offset: Any,
+    max_chars: Any,
+    *,
+    query: str | None = None,
+    language: str = "default",
+) -> dict[str, Any]:
+    """Keep one part of a long text and say where the next one starts.
+
+    With a *query* the passages from *offset* on that answer it are kept instead,
+    each with its place. If none does, the part is the one without a query.
+    """
     text = payload["content"]
     if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
         raise ValueError("'offset' must be an integer of at least 0")
     if offset and offset >= len(text):
         raise ValueError(f"'offset' is past the end of a text of {len(text)}")
-    if (
+    if max_chars is None:
+        size, focus = DEFAULT_GET_CHARS, DEFAULT_FOCUS_CHARS
+        # A short rest comes along: fetching it would take one more call.
+        whole = size + size // 4
+    elif (
         isinstance(max_chars, bool)
         or not isinstance(max_chars, int)
         or (max_chars != 0 and not MIN_RESULT_CHARS <= max_chars <= MAX_TOTAL_CHARS)
@@ -392,7 +412,29 @@ def _part_of(payload: dict[str, Any], offset: Any, max_chars: Any) -> dict[str, 
             "'max_chars' must be 0 (no limit) or an integer between "
             f"{MIN_RESULT_CHARS} and {MAX_TOTAL_CHARS}"
         )
-    end = page_end(text, offset, max_chars or len(text))
+    else:
+        size = focus = whole = max_chars or len(text)
+    end = len(text)
+    if end - offset > whole:
+        if query is not None:
+            spans, left_out = focus_passages(
+                text[offset:], query, focus, language=language
+            )
+            if spans:
+                del payload["content"]
+                payload["passages"] = [
+                    {
+                        "offset": offset + start,
+                        "content": text[offset + start : offset + stop],
+                    }
+                    for start, stop in spans
+                ]
+                payload["content_length"] = len(text)
+                if left_out:
+                    payload["more_matches"] = left_out
+                return payload
+            payload["query_matched"] = False
+        end = page_end(text, offset, size)
     if offset == 0 and end == len(text):
         return payload
     payload["content"] = text[offset:end]
@@ -508,6 +550,7 @@ def _search_warnings(observability: Mapping[str, Any]) -> dict[str, Any]:
 
 
 _SEARCH_FRAME_OPEN = "<<<UNTRUSTED_STORED_CONTENT:SEARCH>>>"
+_GET_FRAME_OPEN = "<<<UNTRUSTED_STORED_CONTENT:GET>>>"
 _SEARCH_FRAME_CLOSE = "<<<END_UNTRUSTED_STORED_CONTENT>>>"
 _EXTRA_LINE_SEPARATORS = (
     "\r\n",
@@ -887,6 +930,24 @@ def render_search_text(
     return "\n".join(lines)
 
 
+def render_get_text(payload: Mapping[str, Any]) -> str:
+    """Render a compact ``memory_get`` payload as framed plain text.
+
+    The first line has every field, also unknown ones. Each passage stands under
+    the place where it starts, ``@5120``. Stored text is made :func:`inert` and
+    stands two spaces in, as in :func:`render_search_text`.
+    """
+    entry = {key: value for key, value in payload.items() if key != "passages"}
+    if entry.get("trust") == UNTRUSTED_CONTENT_TRUST_TAG:
+        del entry["trust"]  # The frame says it.
+    lines = [_GET_FRAME_OPEN, *_render_entry_lines("[memory]", entry)]
+    for passage in payload.get("passages", ()):
+        lines.append(f"@{passage['offset']}")
+        lines.extend(_format_content_lines(passage["content"]))
+    lines.append(_SEARCH_FRAME_CLOSE)
+    return "\n".join(lines)
+
+
 def _with_annotations(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Attach MCP tool annotations, so clients can tell reads from writes."""
     read_only = (
@@ -1025,22 +1086,25 @@ def _tool_definitions(
         {
             "name": "memory_get",
             "description": (
-                "Read one memory by id (or unique 8+ hex prefix) with metadata. Long text "
-                "pages via next_offset->offset. Source warnings match memory_search. "
+                "Read one memory by id (or unique 8+ hex prefix). Pass 'query', what you "
+                "need and other words for it, to get only the best matching passages of a "
+                "long text, each after its @offset (more_matches: how many strong ones were "
+                "left out). Without it, long text pages via next_offset->offset. "
                 f"{_UNTRUSTED_NOTE}"
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "memory_id": {"type": "string"},
+                    "query": {"type": "string"},
                     "offset": {"type": "integer", "minimum": 0, "default": 0},
                     "max_chars": {
                         "type": "integer",
                         "minimum": 0,
                         "maximum": MAX_TOTAL_CHARS,
-                        "default": DEFAULT_GET_CHARS,
                         "description": (
-                            f"Chars per page: at least {MIN_RESULT_CHARS}, or 0 for all."
+                            f"Default {DEFAULT_GET_CHARS:,}; at least "
+                            f"{MIN_RESULT_CHARS}, or 0 for all."
                         ),
                     },
                     "include_forgotten": {"type": "boolean", "default": False},
@@ -1697,7 +1761,10 @@ def _tool_definitions(
                     "max_depth",
                 ):
                     props.pop(hidden, None)
-            elif tool["name"] in ("memory_get", "memory_revalidate"):
+            elif tool["name"] == "memory_get":
+                for hidden in ("max_chars", "max_depth"):
+                    props.pop(hidden, None)
+            elif tool["name"] == "memory_revalidate":
                 props.pop("max_depth", None)
     return _with_annotations(tools)
 
@@ -2174,6 +2241,9 @@ class V3StdioMCPServer:
             memory_id = arguments.get("memory_id")
             if not isinstance(memory_id, str) or not memory_id.strip():
                 raise ValueError("'memory_id' must be a non-empty string")
+            about = arguments.get("query")
+            if about is not None and (not isinstance(about, str) or not about.strip()):
+                raise ValueError("'query' must be a non-empty string when provided")
             resolved_id = await self._resolve_memory_id(memory_id)
             include_forgotten = _parse_bool_arg(arguments, "include_forgotten", False)
             include_quarantined = _parse_bool_arg(
@@ -2192,10 +2262,14 @@ class V3StdioMCPServer:
                 self._memory, [record.id], max_depth=max_depth
             )
             payload = serialize_record(record, source_revision=revisions.get(record.id))
+            if self._response_format == "compact":
+                payload = compact_record(payload)
             return _part_of(
                 payload,
                 arguments.get("offset", 0),
-                arguments.get("max_chars", DEFAULT_GET_CHARS),
+                arguments.get("max_chars"),
+                query=about,
+                language=self._runtime.fts_index.language,
             )
 
         if name == "memory_history":
@@ -2894,6 +2968,16 @@ class V3StdioMCPServer:
                                     result_payload
                                 ),
                             }
+                        ],
+                        "isError": False,
+                    },
+                )
+            if tool_name == "memory_get" and self._response_format == "compact":
+                return _jsonrpc_result(
+                    req_id,
+                    {
+                        "content": [
+                            {"type": "text", "text": render_get_text(result_payload)}
                         ],
                         "isError": False,
                     },

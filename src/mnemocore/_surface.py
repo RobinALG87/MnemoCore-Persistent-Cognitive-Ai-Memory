@@ -297,6 +297,28 @@ def compact_recall_hits(
     return hits
 
 
+def compact_record(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Shorten a :func:`serialize_record` payload without hiding a deviation.
+
+    The metadata and the trust tag stay. Left out: the scope, which is the one
+    the caller is bound to, every value at its default, a ``valid_from`` or
+    ``created_at`` equal to ``observed_at``, and an ``updated_at`` equal to
+    ``created_at``.
+    """
+    record = dict(payload)
+    del record["scope"]
+    if record["valid_from"] == record["observed_at"]:
+        del record["valid_from"]
+    if record["updated_at"] == record["created_at"]:
+        del record["updated_at"]
+    if record["created_at"] == record["observed_at"]:
+        del record["created_at"]
+    _drop_silent_values(record)
+    for key in ("observed_at", "valid_from", "valid_to", "created_at", "updated_at"):
+        _short_times([record], key)
+    return record
+
+
 def serialize_later_related(
     record: MemoryRecord,
     *,
