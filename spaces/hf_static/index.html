@@ -508,8 +508,8 @@ with SyncHybridMemoryRuntime.open("demo.db", scope=scope) as memory:
           <label>Claude Code and Codex, without the plugin</label>
           <div class="copy-wrap">
             <button class="copy-btn" type="button" onclick="copyBox('cmd-add', this)">Copy</button>
-            <pre id="cmd-add" class="codebox">claude mcp add -s user mnemocore -- uvx --from mnemocore==9.0.0 python -I -m mnemocore mcp --allow-write --admission=strict
-codex mcp add mnemocore -- uvx --from mnemocore==9.0.0 python -I -m mnemocore mcp --allow-write --admission=strict</pre>
+            <pre id="cmd-add" class="codebox">claude mcp add -s user mnemocore "--" uvx --from mnemocore==9.0.0 python -I -m mnemocore mcp --allow-write --admission=strict
+codex mcp add mnemocore "--" uvx --from mnemocore==9.0.0 python -I -m mnemocore mcp --allow-write --admission=strict</pre>
           </div>
 
           <label>Cursor, Windsurf and others (<code>mcp.json</code>)</label>

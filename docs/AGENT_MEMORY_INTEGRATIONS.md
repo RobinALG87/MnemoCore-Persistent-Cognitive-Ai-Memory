@@ -61,7 +61,7 @@ The Claude Code and Codex plugins were installed and run with the real programs,
 - **Read-only until you change it.** In Claude Code, turn on `allow_write` with `/plugin configure mnemocore@mnemocore`. Codex passes no settings to a server; an entry of your own with the same name takes the place of the plugin's:
 
   ```bash
-  codex mcp add mnemocore -- uvx --from mnemocore==9.0.0 python -I -m mnemocore mcp --allow-write --admission=strict
+  codex mcp add mnemocore "--" uvx --from mnemocore==9.0.0 python -I -m mnemocore mcp --allow-write --admission=strict
   ```
 
   If you use `MNEMOCORE_DB`, also write `env_vars = ["MNEMOCORE_DB"]` under `[mcp_servers.mnemocore]` in `~/.codex/config.toml`, as the plugin does. Codex gives its hooks every environment variable, but a server only those that are listed.

@@ -25,7 +25,7 @@ One database for every client, plugins that work after installation, shorter ans
 | **A search returns at most 3,600 characters of stored text.** It was 6,000. The first five results still show a passage each. | For the old length, start the server with `--max-total-chars 6000`. |
 | **`memory_get` returns about 4,000 characters of a memory at a time.** It was 12,000. | Agents pass `query` to get the parts that answer a question. Programs pass `max_chars: 0` for the whole text. |
 | **`today`, `yesterday` and dates without a time zone follow the clock of the computer** in the MCP server, `recall`, `recall-hook` and `compile-context`. Searches show times in that zone. It was UTC. The Python library and the HTTP API still use UTC. | For UTC, use `--timezone UTC` or set `MNEMOCORE_TIMEZONE=UTC`. |
-| **An import without a signature marks every memory `imported-untrusted`.** The order of results is the same. | Export and import with the same key: `--signing-key-env NAME`. |
+| **An import without a signature marks every memory `imported-untrusted`.** The order of results is the same. The text of a pinned block gets the mark as its first line, and its other lines are quoted with `> `. | Export and import with the same key: `--signing-key-env NAME`. Or set the text of a block again: `mnemocore blocks set LABEL VALUE`. |
 
 **For programs that read the answers of the MCP server**
 
@@ -66,7 +66,7 @@ In the default format, `compact`, this is also different:
 
 - **Plugins** for Claude Code, Codex, Gemini CLI and Cursor. In Claude Code, saving is a setting, `allow_write`. The Gemini CLI and Cursor files follow the documentation of those clients and have not been run in them.
 - **The command `mnemocore`,** also as `python -m mnemocore`. `mnemocore-v3` and `mnemocore-cli` still work.
-- **`mnemocore setup`** prints the lines that connect Claude Code, Codex, Cursor or Gemini CLI to this installation. It changes nothing.
+- **`mnemocore setup`** prints the lines that connect Claude Code, Codex, Cursor or Gemini CLI to this installation. It changes nothing. The lines start Python, because Windows can refuse to run the `mnemocore` program, which is not signed.
 - **`mnemocore adopt OLD.db`** copies an older database to the place where everything now looks. `--merge` adds the active memories of one scope to a database that is in use. The old file is not changed.
 - **`--allow-write` takes `true` or `false`,** for clients that pass a setting. `recall-hook` answers Gemini CLI in the JSON form that it expects.
 - **Guides** for the OpenAI Agents SDK and Pydantic AI over MCP. They follow the documentation of those libraries and have not been run.
@@ -121,6 +121,7 @@ In the default format, `compact`, this is also different:
 - A long text without spaces was cut into pieces of one character.
 - A message that is too large is answered with its own id, and a failure after a completed save no longer looks like a failed save.
 - `session-brief` did not show the mark `imported-untrusted`.
+- The recall hook failed when another process closed the database at the same moment.
 - The source package could pick up copies of the source in nested folders.
 
 ### Security
@@ -131,6 +132,8 @@ In the default format, `compact`, this is also different:
 - **A hook that fails no longer blocks the prompt.** The shipped hook commands end with `; exit 0`.
 - **An exported file on Windows loses the access that other users had to an existing file,** and this is checked after writing. Where the file system cannot do that, the export fails.
 - **`~/.mnemocore` is created for your user only** on Linux and macOS.
+- **A pinned block from a bundle without a signature could look like your own rules** in the session brief. It is now marked and quoted.
+- **An imported relation can no longer tie a memory that you already had to one in the bundle** with `supersedes` or `derived_from`. Erasing the imported memory with `--cascade` could erase yours too. Such a relation is skipped, also from a signed bundle. A relation whose id or type is free text is refused.
 - **If you copied the HTTP example from the integrations guide, change it.** Its token was `tenant:user`, which anybody can guess. The guide now uses `StaticTokenScopeAuthorizer` with a secret token for each scope.
 
 ## [8.4.0] - 2026-12-30

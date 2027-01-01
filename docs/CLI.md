@@ -561,7 +561,7 @@ mnemocore import backup.json \
 | `--allow-secrets` | `false` | Accept text that looks like a secret (the counterpart of `export --allow-secrets`). |
 | `--signing-key-env VAR` | *(none)* | Environment variable holding the HMAC-SHA256 key required to verify `hmac_sha256`. Also required to restore `read_only` blocks and block ownership. |
 
-Without `--signing-key-env` every imported memory is marked `imported-untrusted` and counts as `external_untrusted`, or as `derived_summary` at most when the bundle says more about it. The mark is shown with the memory in search results, in the recall hook, in the session brief and in compiled context. It changes no score and no order, but it takes some room: a recall hook that is full can show fewer memories, the best ones first. A marked memory is also listed beside an identical one without the mark instead of being folded into it. Pinned blocks have no such mark: after an unsigned import, read them with `mnemocore blocks list`, or export with `--no-blocks`. When you move your own memories, sign the export and import with the same key, and nothing is marked.
+Without `--signing-key-env` every imported memory is marked `imported-untrusted` and counts as `external_untrusted`, or as `derived_summary` at most when the bundle says more about it. The mark is shown with the memory in search results, in the recall hook, in the session brief and in compiled context. It changes no score and no order, but it takes some room: a recall hook that is full can show fewer memories, the best ones first. A marked memory is also listed beside an identical one without the mark instead of being folded into it. The text of a pinned block gets the mark as its first line, and its other lines are quoted with `> `. After reading it, set the text again with `mnemocore blocks set LABEL VALUE`, or export with `--no-blocks`. When you move your own memories, sign the export and import with the same key, and nothing is marked.
 
 ---
 
@@ -620,7 +620,7 @@ mnemocore setup claude-code   # or codex, cursor, gemini
 mnemocore --db ./team.db --workspace iris setup codex
 ```
 
-The lines name the program by its full path. A client often does not see the virtual environment that MnemoCore is installed in, and then cannot start plain `mnemocore`. A database or scope that you name, also with `MNEMOCORE_DB`, is part of the lines. They let the agent save memories (`--allow-write --admission=strict`); leave these two options out and it can only read. With `--json`, only the `command` and `args` of the server are printed.
+The lines start Python by its full path, with `-I -m mnemocore`, because Windows can refuse to run the `mnemocore` program, which is not signed. If you started setup with `uvx`, they use `uvx` too. A client often does not see the virtual environment that MnemoCore is installed in, and then cannot start plain `mnemocore`. A database or scope that you name, also with `MNEMOCORE_DB`, is part of the lines. They let the agent save memories (`--allow-write --admission=strict`); leave these two options out and it can only read. With `--json`, only the `command` and `args` of the server are printed.
 
 The [plugins](AGENT_MEMORY_INTEGRATIONS.md#2-plugins) also give the agent matching memories with each prompt. Use a plugin or these lines, not both.
 

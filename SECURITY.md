@@ -108,6 +108,12 @@ by mode, and `verify_chain()` reports which mode it ran in via the result's
   overwrites an existing block whose content differs unless the caller passes
   `overwrite_blocks=True`. Skipped blocks are counted in
   `ImportReport.blocks_skipped`; an identical block is a no-op, not a skip.
+  The text of a new block starts with the line `[imported-untrusted]`, and its
+  other lines are quoted with `> `.
+- **Imported relations cannot tie older memories to a bundle.** A `supersedes` or
+  `derived_from` relation between a memory that was already stored and one in the
+  bundle is skipped, because erasing the imported memory with `cascade` would
+  erase the older one too. A relation whose id or type is free text is refused.
 - **Import-time knowledge time.** Unsigned bundle imports clamp SQLite
   `memory_lifecycle.known_from` and `memory_events.occurred_at` to
   the import time, so an untrusted bundle cannot backdate when the SQLite store

@@ -163,7 +163,7 @@ On Windows, an exported file now loses the access that other users had to a file
 
 A program that calls `V3StdioMCPServer.call_tool` gets the [shorter answers](#what-the-mcp-server-answers) too. Open the server with `response_format="full"` for whole records, and with `max_total_chars=6000` for the old length of a search. Pass `max_chars: 0` to `memory_get` for a whole text.
 
-`import_bundle()` without `signing_key` marks every memory `imported-untrusted`, as the [command](#export-and-import) does. `admit_or_skip()` now stores a value that has changed and then changed back; it used to refuse it as a repeat. `mnemocore.mcp.DEFAULT_DB_PATH` is `~/.mnemocore/memory.db`.
+`import_bundle()` without `signing_key` marks every memory and every pinned block `imported-untrusted`, as the [command](#export-and-import) does. `admit_or_skip()` now stores a value that has changed and then changed back; it used to refuse it as a repeat. `mnemocore.mcp.DEFAULT_DB_PATH` is `~/.mnemocore/memory.db`.
 
 ### Names with a new import
 

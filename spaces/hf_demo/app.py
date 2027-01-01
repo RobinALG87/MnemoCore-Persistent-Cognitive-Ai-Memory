@@ -503,8 +503,8 @@ Codex, Gemini CLI and Cursor too. They only read until you turn on saving.
 ### Any MCP client
 
 ```bash
-claude mcp add -s user mnemocore -- uvx {" ".join(server)}
-codex mcp add mnemocore -- uvx {" ".join(server)}
+claude mcp add -s user mnemocore "--" uvx {" ".join(server)}
+codex mcp add mnemocore "--" uvx {" ".join(server)}
 ```
 
 ```json

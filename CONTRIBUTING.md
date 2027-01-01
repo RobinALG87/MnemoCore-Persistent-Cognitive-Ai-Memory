@@ -23,7 +23,7 @@ pip install -e ".[dev]"
 ## Running Tests
 
 ```bash
-# All tests. CI runs them by path; see docs/TEST_LANES.md
+# All tests, as CI runs them; see docs/TEST_LANES.md
 PYTHONPATH=src python -m pytest tests benchmarks -q
 
 # Run with coverage (settings live in [tool.coverage.*] in pyproject.toml, fail_under = 80)

@@ -126,6 +126,7 @@ def test_performance_and_readme_agree_on_benchmarks_and_retrieval_only_scope() -
 
 
 def test_test_lanes_names_every_benchmark_test() -> None:
+    ci = _read(".github/workflows/ci.yml")
     lanes = _read("docs/TEST_LANES.md")
     readme = _read("README.md")
 

@@ -18,7 +18,7 @@
 
 [Install and connect](#install-and-connect) · [First use](#first-use) · [What makes it different](#what-makes-it-different) · [Results](#results) · [Limits](#limits) · [Documentation](#documentation) · [Live demo](https://huggingface.co/spaces/Granis87/MnemoCore-Demo)
 
-Coming from version 8? Read [Migrating to MnemoCore 9](docs/MIGRATING_TO_9.md) first.
+Coming from version 8? Read [Migrating to MnemoCore 9](https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory/blob/main/docs/MIGRATING_TO_9.md) first.
 
 ## Install and connect
 
@@ -54,8 +54,8 @@ gemini extensions install https://github.com/RobinALG87/MnemoCore-Persistent-Cog
 ### Any MCP client
 
 ```bash
-claude mcp add -s user mnemocore -- uvx --from mnemocore==9.0.0 python -I -m mnemocore mcp --allow-write --admission=strict
-codex mcp add mnemocore -- uvx --from mnemocore==9.0.0 python -I -m mnemocore mcp --allow-write --admission=strict
+claude mcp add -s user mnemocore "--" uvx --from mnemocore==9.0.0 python -I -m mnemocore mcp --allow-write --admission=strict
+codex mcp add mnemocore "--" uvx --from mnemocore==9.0.0 python -I -m mnemocore mcp --allow-write --admission=strict
 ```
 
 For Cursor (`~/.cursor/mcp.json`), Windsurf (`~/.codeium/windsurf/mcp_config.json`), Gemini CLI (`~/.gemini/settings.json`) and other clients:
@@ -84,6 +84,8 @@ For Cursor (`~/.cursor/mcp.json`), Windsurf (`~/.codeium/windsurf/mcp_config.jso
 pip install mnemocore
 mnemocore doctor
 ```
+
+If Windows refuses to start `mnemocore`, use `python -m mnemocore` instead. It is the same command.
 
 `doctor` shows which database is used and why. The plugins, the MCP entry and the command line use the same one: `~/.mnemocore/memory.db`, unless `--db` or the environment variable `MNEMOCORE_DB` names another. (Codex hands that variable to a server only if you [list it](docs/AGENT_MEMORY_INTEGRATIONS.md#2-plugins).) All your projects share it. To keep one project apart, add `--workspace NAME` to every command and server that should see it, or [`--workspace auto`](docs/CLI.md#global--scope-options) to name it after the Git repository.
 
