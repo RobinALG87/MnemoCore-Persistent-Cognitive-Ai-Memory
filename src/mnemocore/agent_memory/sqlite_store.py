@@ -142,10 +142,19 @@ def _with_conn(
 def _scope_watermark(
     conn: sqlite3.Connection, scope: MemoryScope
 ) -> tuple[int, int, str]:
+    # Mostly the newest events hold one of this scope; only if they do not is the
+    # whole scope read.
     row = conn.execute(
         """
         SELECT
-            COALESCE((SELECT MAX(rowid) FROM memory_events WHERE scope_key = ?), 0),
+            COALESCE(
+                (SELECT MAX(newest.number) FROM (
+                    SELECT rowid AS number, scope_key FROM memory_events
+                    ORDER BY rowid DESC LIMIT 32
+                ) AS newest WHERE newest.scope_key = ?),
+                (SELECT MAX(rowid) FROM memory_events WHERE scope_key = ?),
+                0
+            ),
             (SELECT COUNT(*) FROM memories WHERE scope_key = ? AND status = ?),
             COALESCE((
                 SELECT entry_hash FROM audit_journal
@@ -153,6 +162,7 @@ def _scope_watermark(
             ), '')
         """,
         (
+            scope.scope_key,
             scope.scope_key,
             scope.scope_key,
             MemoryStatus.ACTIVE.value,

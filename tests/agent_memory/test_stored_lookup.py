@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import random
 import sqlite3
 from contextlib import closing
@@ -215,3 +216,71 @@ def test_a_short_id_is_looked_up_by_the_primary_key(crowded: Path) -> None:
         for sql in asked:
             (plan,) = connection.execute(f"EXPLAIN QUERY PLAN {sql}").fetchall()
             assert "id>? AND id<?" in plan[3]
+
+
+@pytest.mark.parametrize("limit", [0, 1, 2, 7, 30, 59, 60, 61, 500])
+def test_the_newest_rows_are_those_that_listing_gives(
+    tmp_path: Path, limit: int
+) -> None:
+    """Equal creation times at the edge of the window are the case that matters."""
+    db = tmp_path / "memory.db"
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        memory.remember_many(_writes(3, 60))
+    with SyncAgentMemory.open(db, scope=OTHER) as memory:
+        memory.remember_many(_writes(4, 10))
+    with closing(sqlite3.connect(db)) as connection, connection:
+        connection.execute(
+            "UPDATE memories SET created_at = "
+            "'2026-01-0' || (1 + rowid % 4) || 'T00:00:00+00:00'"
+        )
+
+    async def read() -> tuple[list[str], list[str]]:
+        store = SQLiteMemoryStore(db)
+        try:
+            changes = await store.active_changes(SCOPE, {}, limit=limit)
+            listed = await store.list(SCOPE, limit=500)
+        finally:
+            await store.close()
+        return [change[0] for change in changes], [record.id for record in listed]
+
+    newest, listed = asyncio.run(read())
+
+    assert len(listed) == 60
+    assert newest == listed[:limit]
+
+
+def test_the_watermark_is_the_last_event_of_the_scope(tmp_path: Path) -> None:
+    """Also when many later events belong to another scope, or none to this one."""
+    db = tmp_path / "memory.db"
+
+    def last_event(scope: MemoryScope) -> tuple[int, int]:
+        with closing(sqlite3.connect(db)) as connection:
+            newest = connection.execute(
+                "SELECT COALESCE(MAX(rowid), 0) FROM memory_events WHERE scope_key = ?",
+                (scope.scope_key,),
+            ).fetchone()[0]
+        mark = asyncio.run(read(scope))
+        assert mark[0] == newest
+        return mark[:2]
+
+    async def read(scope: MemoryScope) -> tuple[int, int, str]:
+        store = SQLiteMemoryStore(db)
+        try:
+            return await store.scope_watermark(scope)
+        finally:
+            await store.close()
+
+    with (
+        SyncAgentMemory.open(db, scope=SCOPE) as memory,
+        SyncAgentMemory.open(db, scope=OTHER) as other,
+    ):
+        assert last_event(SCOPE) == (0, 0)
+        memory.remember_many(_writes(3, 5))
+        first = last_event(SCOPE)
+        assert first[1] == 5 and last_event(OTHER) == (0, 0)
+        for seed in range(5):
+            other.remember_many(_writes(seed, 10))
+            assert last_event(SCOPE) == first
+            assert last_event(OTHER)[1] == 10 * (seed + 1)
+        memory.remember("One more about the orchid.", kind=MemoryKind.FACT)
+        assert last_event(SCOPE)[0] > first[0]

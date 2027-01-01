@@ -1858,18 +1858,25 @@ def _active_changes(
     timestamps or event numbers. *record* is ``None`` when the mark is the known
     one. Marks are only comparable within one process.
     """
+    # The index holds created_at but not id, so finding the oldest time that can
+    # take part first keeps the sort from reading every row of the scope.
     sql = """
         SELECT m.* FROM memories AS m WHERE m.id IN (
             SELECT id FROM memories WHERE scope_key = ? AND status = ?
+              AND created_at >= COALESCE((
+                  SELECT created_at FROM memories WHERE scope_key = ? AND status = ?
+                  ORDER BY created_at DESC LIMIT 1 OFFSET ?
+              ), '')
             ORDER BY created_at DESC, id DESC LIMIT ?
         ) ORDER BY m.created_at DESC, m.id DESC
     """
+    of_scope = (scope.scope_key, MemoryStatus.ACTIVE.value)
     changes: list[tuple[str, int, Optional[MemoryRecord]]] = []
     try:
         with _connection_scope(path) as connection:
             connection.row_factory = sqlite3.Row
             for row in connection.execute(
-                sql, (scope.scope_key, MemoryStatus.ACTIVE.value, limit)
+                sql, (*of_scope, *of_scope, max(limit, 1) - 1, limit)
             ):
                 memory_id, mark = row["id"], hash(tuple(row))
                 record = (
