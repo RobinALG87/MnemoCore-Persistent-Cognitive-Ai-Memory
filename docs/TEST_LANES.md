@@ -27,7 +27,7 @@ Tests in the `test-v3` selection. What each version added is in the [changelog](
 
 | Version | Collected | Result |
 | --- | ---: | --- |
-| `v9.0.0` (unreleased) | **4,533** | 4,530 passed, 3 skipped (Windows, CPython 3.12) |
+| `v9.0.0` (unreleased) | **4,536** | 4,533 passed, 3 skipped (Windows, CPython 3.12) |
 | `v8.4.0` | 3,272 | 3,270 passed, 2 skipped (Windows, CPython 3.12) |
 | `v8.3.0` | 3,130 | 3,128 passed, 2 skipped (Windows, CPython 3.12) |
 | `v8.2.0` | 3,034 | 3,032 passed, 2 skipped (Windows, CPython 3.12) |

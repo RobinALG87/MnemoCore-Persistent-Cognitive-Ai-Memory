@@ -989,6 +989,8 @@ class _Found:
     kept: list[HybridRecallResult]
     #: How much the best of them says of what is asked.
     strength: float
+    #: Words shared with each retained hit, in the same order as kept.
+    shared: list[set[str]]
     hits: list[dict[str, Any]] = field(default_factory=list)
     later: list[dict[str, Any]] = field(default_factory=list)
 
@@ -1026,7 +1028,52 @@ class _Search:
                 _undated(prose[:_MAX_WHOLE_PROMPT]), language=self._language
             )
             found = [whole] if (whole := await self._find(text)) else []
+        if self._n_docs > _EB_PRIOR_DOCS and not any(
+            self._supported(one) for one in found
+        ):
+            return []
         return sorted(found, key=lambda one: one.strength, reverse=True)
+
+    def _supported(self, found: _Found) -> bool:
+        """Check the strongest evidence before injecting unsolicited context.
+
+        A short clause from a conversation or pasted log can match verbatim
+        by chance in a large store. Keep explicit questions, identifiers and
+        operator-provided recall keywords as evidence of a specific topic.
+        """
+        excess = found.strength - math.log1p(self._n_docs / _EB_PRIOR_DOCS)
+        if excess >= _EB_TOLD_EXCESS:
+            return True
+        asked = self._words(found.ask)
+        names = _CODE_NAME.findall(found.ask)
+        for hit, shared in zip(found.kept, found.shared):
+            record = hit.memory
+            if any(name in record.content for name in names):
+                return True
+            keywords = recall_keywords_of(record.metadata)
+            if keywords and asked & self._near(" ".join(keywords)):
+                return True
+            if found.ask.endswith("?") and (
+                len(shared) >= _WIDE_WORDS
+                or any(
+                    0 < self.counts.get(word, 0) <= _RARE_WORD_MAX_DOCS
+                    or word.isdecimal()
+                    for word in shared
+                )
+            ):
+                return True
+        # A recurring topic (e.g. "kiln temperature") is strong evidence
+        # even though repetition makes each word look uninformative.
+        best = max(
+            found.shared, key=lambda words: _told(words, self.counts, self._n_docs)
+        )
+        return _is_about_a_common_subject(
+            best,
+            best,
+            self.counts,
+            self._n_docs,
+            co_count=lambda a, b: len(self._runtime.fts_index.documents_with([a], [b])),
+        )
 
     async def add_entries(self, found: _Found, *, alone: bool) -> None:
         """Look for newer values of what is kept, and write all of it out.
@@ -1100,11 +1147,9 @@ class _Search:
         if not kept:
             return None
         asked = self._words(ask)
-        strength = max(
-            _told(asked & self._near(hit.memory.content), self.counts, self._n_docs)
-            for hit in kept
-        )
-        return _Found(ask, response, kept, strength)
+        shared = [asked & self._near(hit.memory.content) for hit in kept]
+        strength = max(_told(words, self.counts, self._n_docs) for words in shared)
+        return _Found(ask, response, kept, strength, shared)
 
     def _relevant(
         self, hits: Sequence[HybridRecallResult], ask: str

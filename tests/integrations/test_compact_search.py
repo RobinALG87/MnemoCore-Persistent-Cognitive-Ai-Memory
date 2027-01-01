@@ -421,6 +421,33 @@ def test_times_are_as_short_as_they_can_be_and_stay_apart(
     )
 
 
+def test_same_day_is_stated_once_without_merging_different_conditions() -> None:
+    rows = [
+        {
+            "id": f"item{n}",
+            "observed_at": f"2026-04-03T08:0{n}:00Z",
+            "content": f"Use the mirror only for region {n}.",
+        }
+        for n in range(5)
+    ]
+    payload = {"results": rows, "weak_match": True}
+    text = render_search_text(payload)
+    assert "observed_date=2026-04-03" in text
+    assert text.count("2026-04-03") == 1
+    assert "weak_match=true" in text
+    for n, row in enumerate(rows):
+        assert f"item{n} 08:0{n}Z" in text
+        assert row["content"] in text
+        assert row["observed_at"].startswith("2026-04-03T")
+
+    # A pointer crossing midnight needs both dates, even if all hits agree.
+    later = {"id": "next", "later_than": "item0", "observed_at": "2026-04-04T01:00:00Z"}
+    mixed = render_search_text({**payload, "later_related": [later]})
+    assert "observed_date=" not in mixed
+    assert "2026-04-03" in mixed and "2026-04-04" in mixed
+    assert "[L1->1]" in mixed
+
+
 def test_the_write_time_is_given_where_the_observation_time_does_not_order() -> None:
     first, second, other = compact_recall_hits(
         [

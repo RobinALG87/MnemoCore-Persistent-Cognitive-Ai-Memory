@@ -910,6 +910,21 @@ def test_a_question_that_names_too_little_goes_with_the_sentence_before(
     assert FACT in output
 
 
+def test_incidental_overlap_is_silent_but_a_recurring_topic_stays(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "memory.db"
+    _store(
+        db,
+        *(f"The other one needs the same review. Revision {i}." for i in range(90)),
+        *(f"The kiln temperature is {i} C." for i in range(960, 980)),
+    )
+    _, vague, _ = _run(db, _event("same as the other one"))
+    assert not vague
+    _, specific, _ = _run(db, _event("What is the kiln temperature?"))
+    assert "kiln temperature" in specific
+
+
 def test_common_words_are_enough_in_a_small_database(tmp_path: Path) -> None:
     db = tmp_path / "memory.db"
     _store(db, *(f"Kiln {n}: the temperature is {n}0 C." for n in range(10)))

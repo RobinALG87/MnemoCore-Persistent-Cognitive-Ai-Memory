@@ -112,6 +112,10 @@ New in version 9: `mnemocore repair` builds a damaged search index again, `mnemo
 
 ## What the MCP server answers
 
+Compact search can show a common `observed_date` above the results. Each observation keeps its time and zone. Use full JSON if you parse timestamps.
+
+With more than 50 indexed records the prompt hook can stay silent on incidental word matches. Ask `memory_search` directly when a detail is missing or conflicting. Use `memory_get` to check a condition that may be outside an excerpt.
+
 The read-only server rejects `include_forgotten` and `include_quarantined` on `memory_get`. It also refuses `memory_history` for a hidden target. For operator review, use the Python client with an explicit inclusion flag. Keep the agent read-only.
 
 The shared context builder now uses the runtime candidate limit (5,000 by default). Older active records beyond this pool can be absent from context.
