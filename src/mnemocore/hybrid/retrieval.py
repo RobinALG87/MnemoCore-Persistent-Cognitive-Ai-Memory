@@ -30,6 +30,7 @@ from .eligibility import (
     newest_first,
 )
 from .fts_index import (
+    _TOKEN_RE,
     DEFAULT_STOPWORDS,
     SEARCH_LANGUAGES,
     FTSMatch,
@@ -49,7 +50,6 @@ from .semantic import (
 )
 from .vector_cache import ScopedHDVCache
 
-_TOKEN_PATTERN = re.compile(r"[^\W_]+", re.UNICODE)
 _FOLD_WHITESPACE = re.compile(r"\s+")
 _HDV_BITS = 256
 _HDV_MINIMUM_SIMILARITY = 0.60
@@ -134,7 +134,7 @@ def _fold_exact_duplicates(
 def _tokens(text: str) -> tuple[str, ...]:
     if not text.isascii():
         text = normalize_text("NFC", text)
-    return tuple(_TOKEN_PATTERN.findall(text.casefold()))
+    return tuple(_TOKEN_RE.findall(text.casefold()))
 
 
 def _hdv_features(text: str) -> tuple[str, ...]:
@@ -930,8 +930,6 @@ class HybridRetriever:
         # deduplicated, retrievable pool with zero hidden IDs.
         if _prevalidated_records_by_id is not None and not hidden_memory_ids:
             records_by_id: Mapping[str, MemoryRecord] = _prevalidated_records_by_id
-            n_scoped = len(records_by_id)
-            scoped_records: Sequence[MemoryRecord] | None = None
         else:
             # Deduplicate keeping the latest revision per ID BEFORE is_retrievable()
             # so a newer quarantined/forgotten revision suppresses an older active
@@ -939,15 +937,13 @@ class HybridRetriever:
             latest_scoped = dedupe_latest_revisions(
                 memory for memory in records if memory.scope == request.scope
             )
-            scoped_list = [
-                memory
+            records_by_id = {
+                memory.id: memory
                 for memory in latest_scoped.values()
                 if is_retrievable(memory, historical=historical)
                 and (not hidden_memory_ids or memory.id not in hidden_memory_ids)
-            ]
-            records_by_id = {memory.id: memory for memory in scoped_list}
-            n_scoped = len(scoped_list)
-            scoped_records = scoped_list
+            }
+        n_scoped = len(records_by_id)
 
         if n_scoped == 0:
             decision = evaluate_abstention((), self._abstention)
@@ -978,12 +974,7 @@ class HybridRetriever:
             owned_index = ScopedFTSIndex(
                 request.scope, use_fts5=self._use_fts5, language=self._language
             )
-            owned_index.rebuild(
-                scoped_records
-                if scoped_records is not None
-                else records_by_id.values(),
-                historical=historical,
-            )
+            owned_index.rebuild(records_by_id.values(), historical=historical)
             active_index = owned_index
         else:
             active_index = fts_index
@@ -1054,7 +1045,6 @@ class HybridRetriever:
             return self._retrieve_convex_wand(
                 request=request,
                 records_by_id=records_by_id,
-                scoped_records=scoped_records,
                 n_scoped=n_scoped,
                 fts_index=fts_index,
                 fts_matches=fts_matches,
@@ -1078,31 +1068,14 @@ class HybridRetriever:
 
         if use_prefilter:
             prefilter_ordered: dict[str, None] = dict.fromkeys(fts_scores.keys())
-            if self._prefilter_recent_fallback > 0:
-                if _prevalidated_recent_fallback is not None and not hidden_memory_ids:
-                    recent_records: Sequence[MemoryRecord] = (
-                        _prevalidated_recent_fallback
-                    )
-                else:
-                    src_for_recent = (
-                        scoped_records
-                        if scoped_records is not None
-                        else tuple(records_by_id.values())
-                    )
-                    recent_records = heapq.nlargest(
-                        self._prefilter_recent_fallback,
-                        src_for_recent,
-                        key=lambda rec: (rec.updated_at, arrival_key(rec)),
-                    )
-                for rec in recent_records:
-                    prefilter_ordered.setdefault(rec.id, None)
+            for rec in self._most_recent(
+                records_by_id.values(),
+                known=None if hidden_memory_ids else _prevalidated_recent_fallback,
+            ):
+                prefilter_ordered.setdefault(rec.id, None)
             records_to_score = [records_by_id[mid] for mid in prefilter_ordered]
         else:
-            records_to_score = (
-                list(scoped_records)
-                if scoped_records is not None
-                else list(records_by_id.values())
-            )
+            records_to_score = list(records_by_id.values())
 
         query_has_features = bool(_hdv_features(request.query))
         query_hdv = BinaryHDV.encode(request.query) if query_has_features else 0
@@ -1140,18 +1113,9 @@ class HybridRetriever:
             )
             screen_k = max(request.limit * 32, adaptive_k)
             if len(records_to_score) > screen_k:
-                recent_fallback_ids: tuple[str, ...] = (
-                    tuple(
-                        rec.id
-                        for rec in heapq.nlargest(
-                            self._prefilter_recent_fallback,
-                            records_to_score,
-                            key=lambda rec: (rec.updated_at, arrival_key(rec)),
-                        )
-                    )
-                    if self._prefilter_recent_fallback > 0
-                    else ()
-                )
+                recent_fallback_ids = [
+                    rec.id for rec in self._most_recent(records_to_score)
+                ]
                 must_keep_ids = set(fts_scores.keys()) | set(recent_fallback_ids)
                 top_heap: list[tuple[float, tuple[datetime, str, datetime, str]]] = []
                 min_h = math.inf
@@ -1556,6 +1520,22 @@ class HybridRetriever:
             distinct_results_truncated=distinct_truncated,
         )
 
+    def _most_recent(
+        self,
+        records: Iterable[MemoryRecord],
+        known: Sequence[MemoryRecord] | None = None,
+    ) -> Sequence[MemoryRecord]:
+        """Return the newest records, which are scored even if no word matches."""
+        if self._prefilter_recent_fallback == 0:
+            return ()
+        if known is not None:
+            return known
+        return heapq.nlargest(
+            self._prefilter_recent_fallback,
+            records,
+            key=lambda rec: (rec.updated_at, arrival_key(rec)),
+        )
+
     def _channel_weights(
         self, lexical_divisor: float, hdv_divisor: float
     ) -> tuple[float, float, float]:
@@ -1571,7 +1551,6 @@ class HybridRetriever:
         *,
         request: RetrievalRequest,
         records_by_id: Mapping[str, MemoryRecord],
-        scoped_records: Sequence[MemoryRecord] | None,
         n_scoped: int,
         fts_index: ScopedFTSIndex | None,
         fts_matches: Sequence[FTSMatch],
@@ -1657,6 +1636,14 @@ class HybridRetriever:
             elif raw_fused > raw_top2[0]:
                 heapq.heapreplace(raw_top2, raw_fused)
 
+        def _features(memory: MemoryRecord) -> tuple[int, frozenset[str]]:
+            if vector_cache is not None:
+                return vector_cache.get_hdv_and_tokens(
+                    memory, encode=BinaryHDV.encode, tokenize=_token_set
+                )
+            vector = BinaryHDV.encode(memory.content) if query_has_features else 0
+            return vector, _token_set(memory.content)
+
         early_exited = False
         for m in fts_matches:
             mid = m.memory_id
@@ -1670,14 +1657,7 @@ class HybridRetriever:
                     early_exited = True
                     break
             seen_ids.add(mid)
-            if vector_cache is not None:
-                rec_hdv, content_tokens = vector_cache.get_hdv_and_tokens(
-                    memory, encode=BinaryHDV.encode, tokenize=_token_set
-                )
-            else:
-                rec_hdv = BinaryHDV.encode(memory.content) if query_has_features else 0
-                content_tokens = _token_set(memory.content)
-            _push_score(memory, fts_score, rec_hdv, content_tokens)
+            _push_score(memory, fts_score, *_features(memory))
 
         max_non_fts = lex_w + hdv_w
         skip_non_fts = (
@@ -1688,53 +1668,22 @@ class HybridRetriever:
         )
 
         if not skip_non_fts:
-            if use_prefilter:
-                if self._prefilter_recent_fallback > 0:
-                    if prevalidated_recent is not None:
-                        recent_src = prevalidated_recent
-                    else:
-                        pool_src = (
-                            scoped_records
-                            if scoped_records is not None
-                            else tuple(records_by_id.values())
-                        )
-                        recent_src = heapq.nlargest(
-                            self._prefilter_recent_fallback,
-                            pool_src,
-                            key=lambda rec: (rec.updated_at, arrival_key(rec)),
-                        )
-                    remaining = [rec for rec in recent_src if rec.id not in seen_ids]
-                else:
-                    remaining = []
-            else:
-                pool_iter = (
-                    scoped_records
-                    if scoped_records is not None
-                    else records_by_id.values()
-                )
-                remaining = [rec for rec in pool_iter if rec.id not in seen_ids]
-
-            if remaining:
-                if vector_cache is not None and len(remaining) > 16:
-                    pairs = vector_cache.get_many_hdv_and_tokens(
+            pool = (
+                self._most_recent(records_by_id.values(), known=prevalidated_recent)
+                if use_prefilter
+                else records_by_id.values()
+            )
+            remaining = [rec for rec in pool if rec.id not in seen_ids]
+            if vector_cache is not None and len(remaining) > 16:
+                features: Iterable[tuple[int, frozenset[str]]] = (
+                    vector_cache.get_many_hdv_and_tokens(
                         remaining, encode=BinaryHDV.encode, tokenize=_token_set
                     )
-                    for memory, (rec_hdv, content_tokens) in zip(remaining, pairs):
-                        _push_score(memory, 0.0, rec_hdv, content_tokens)
-                else:
-                    for memory in remaining:
-                        if vector_cache is not None:
-                            rec_hdv, content_tokens = vector_cache.get_hdv_and_tokens(
-                                memory, encode=BinaryHDV.encode, tokenize=_token_set
-                            )
-                        else:
-                            rec_hdv = (
-                                BinaryHDV.encode(memory.content)
-                                if query_has_features
-                                else 0
-                            )
-                            content_tokens = _token_set(memory.content)
-                        _push_score(memory, 0.0, rec_hdv, content_tokens)
+                )
+            else:
+                features = map(_features, remaining)
+            for memory, found in zip(remaining, features):
+                _push_score(memory, 0.0, *found)
 
         if not scored:
             decision = evaluate_abstention((), self._abstention)
@@ -1748,29 +1697,20 @@ class HybridRetriever:
 
         scored.sort(key=lambda t: (-t[0], -t[1], -t[2], newest_first(t[3])))
 
-        if decay_active:
-            raw_ranked = sorted(
-                scored, key=lambda t: (-t[4], -t[1], -t[2], newest_first(t[3]))
+        raw_ranked = (
+            sorted(scored, key=lambda t: (-t[4], -t[1], -t[2], newest_first(t[3])))
+            if decay_active
+            else scored
+        )
+        raw_top_lex = raw_ranked[0][1] > 0.0
+        # Only a match without any shared word is compared with all the others.
+        n_abs = 2 if raw_top_lex or not self._abstention.enabled else len(raw_ranked)
+        raw_for_abstention = [
+            HybridRecallResult(
+                memory=t[3], lexical_score=t[1], hdv_score=t[2], score=t[4]
             )
-            raw_top_lex = raw_ranked[0][1] > 0.0
-            n_abs = (
-                2 if (raw_top_lex or not self._abstention.enabled) else len(raw_ranked)
-            )
-            raw_for_abstention = [
-                HybridRecallResult(
-                    memory=t[3], lexical_score=t[1], hdv_score=t[2], score=t[4]
-                )
-                for t in raw_ranked[:n_abs]
-            ]
-        else:
-            raw_top_lex = scored[0][1] > 0.0
-            n_abs = 2 if (raw_top_lex or not self._abstention.enabled) else len(scored)
-            raw_for_abstention = [
-                HybridRecallResult(
-                    memory=t[3], lexical_score=t[1], hdv_score=t[2], score=t[0]
-                )
-                for t in scored[:n_abs]
-            ]
+            for t in raw_ranked[:n_abs]
+        ]
 
         active_stopwords = (
             fts_index.stopwords

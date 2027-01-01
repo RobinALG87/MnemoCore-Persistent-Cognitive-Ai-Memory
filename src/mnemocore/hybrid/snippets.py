@@ -22,12 +22,17 @@ from collections.abc import Set as AbstractSet
 
 from mnemocore.agent_memory.untrusted import normalize_text
 
-from .fts_index import _compounds, is_nordic, language_stopwords, stem_nordic_token
+from .fts_index import (
+    _TOKEN_RE,
+    _compounds,
+    is_nordic,
+    language_stopwords,
+    stem_nordic_token,
+)
 from .sentences import is_abbreviation_dot
 
 ELLIPSIS = "\u2026"
 _JOINT = f" {ELLIPSIS} "
-_TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 #: Longest number, word or other unbroken run that is kept whole or left out.
 _MAX_VALUE_CHARS = 64
 #: ``1 250 000``, but not the numbers of a longer row.
