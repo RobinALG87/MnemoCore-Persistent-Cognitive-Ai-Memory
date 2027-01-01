@@ -2771,7 +2771,8 @@ def test_memory_get_can_read_a_quarantined_record_for_review(tmp_path: Path) -> 
     assert responses[2]["result"].get("isError") is True
     forensic = responses[3]["result"]
     assert forensic.get("isError") is not True
-    assert forensic["structuredContent"]["status"] == "quarantined"
+    assert "structuredContent" not in forensic
+    assert " status=quarantined" in forensic["content"][0]["text"].splitlines()[1]
 
 
 @pytest.mark.asyncio

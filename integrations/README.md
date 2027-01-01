@@ -45,7 +45,7 @@ Read-only by default, so a new database stays empty until something else fills i
 | --- | --- | --- | --- |
 | `memory_blocks_list` | read-only | `--tools all` | List pinned core memory blocks in the bound scope. |
 | `memory_compile_cache_context` | read-only | `--tools all` | Compile a prompt-cache-stable context payload from pinned core blocks, append-only ACTIVE scope observations, and optional dynamic recall hits. |
-| `memory_get` | read-only | none (default) | Read one memory by id (or unique 8+ hex prefix) with metadata. |
+| `memory_get` | read-only | none (default) | Read one memory by id (or unique 8+ hex prefix). |
 | `memory_history` | read-only | none (default) | List lifecycle events and revision_chain (newest first; older_omitted: versions left out) for a memory by id or unique prefix. |
 | `memory_manifest` | read-only | `--tools all` | Return the content-free self-hashing store manifest for the bound scope. |
 | `memory_observe_inputs` | read-only | `--tools all` | Read-only snapshot observation of one or more memory IDs and their transitive derivation inputs in the bound exact scope. |

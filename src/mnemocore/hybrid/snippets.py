@@ -18,6 +18,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from itertools import islice
 
 from mnemocore.agent_memory.untrusted import normalize_text
 
@@ -43,6 +44,7 @@ _UNSPACED_RE = re.compile(
     "[\u0e00-\u109f\u1780-\u17ff\u3040-\u312f\u31f0-\u31ff"
     "\u3400-\u9fff\uf900-\ufaff\uff66-\uff9f\U00020000-\U0003ffff]"
 )
+_UNSPACED_RUN_RE = re.compile(f"(?:{_UNSPACED_RE.pattern})+")
 #: Work limits, for each query: its words, and the rarest of them in one text;
 #: for each word: its first and last places.
 _MAX_QUERY_TERMS = 48
@@ -61,6 +63,8 @@ _MIN_PASSAGE_CHARS = 80
 _NEIGHBOUR_WEIGHT = 0.35
 _RANK_POWER = 0.25
 _SCORE_FLOOR = 0.05
+#: The size of a passage when one text is read for a question.
+_FOCUS_CHARS = 240
 
 Span = tuple[int, int]
 
@@ -819,11 +823,96 @@ def share_passages(
     return [_join(text, parts) for text, parts in zip(texts, chosen)]
 
 
+def _unspaced_places(text: str, query: str) -> list[tuple[int, int, str]]:
+    """Return where *text* has two letters in a row that *query* has too.
+
+    Only for scripts without spaces. Nothing shows where a word ends in them, and
+    the whole clause that was asked seldom stands in the text. A letter that stands
+    alone in the query is looked for alone.
+    """
+    runs = _UNSPACED_RUN_RE.findall(normalize_text("NFC", query))
+    pairs = dict.fromkeys(
+        run[at : at + 2] for run in runs for at in range(max(1, len(run) - 1))
+    )
+    counts = {
+        pair: count
+        for pair in islice(pairs, _MAX_QUERY_TERMS)
+        if (count := text.count(pair))
+    }
+    return [
+        (*place, pair)
+        for pair in _rarest(counts, [list(counts)])
+        for place in _all_places(text, pair, whole=False)
+    ]
+
+
+def focus_passages(
+    text: str, query: str, max_chars: int, *, language: str = "default"
+) -> tuple[list[Span], int]:
+    """Return where the passages of *text* that answer *query* start and end.
+
+    They come in the order of the text, never overlap and hold at most
+    *max_chars* characters together. The second value is how many passages were
+    left out that say at least half as much as the best one. Nothing is returned
+    if no word of the query occurs.
+
+    A long log says one thing many times, and what it says last usually holds. So
+    the last of those passages is always among them, next to the best one.
+    """
+    asked = query_terms([query], language=language)
+    marks, _ = _locate(text, asked, nordic=is_nordic(language), every=True)
+    marks = sorted([*marks, *_unspaced_places(text, query)])
+    if not marks:
+        return [], 0
+    # At most half of the room, so that the best and the last one both fit.
+    spans = _pieces(text, min(_FOCUS_CHARS, max_chars // 2))
+    found: list[set[str]] = []
+    at = 0
+    for _, end in spans:
+        words: set[str] = set()
+        while at < len(marks) and marks[at][0] < end:
+            words.add(marks[at][2])
+            at += 1
+        found.append(words)
+
+    spread = Counter(word for words in found for word in words)
+    says = {word: math.log(1 + len(found) / count) for word, count in spread.items()}
+    # ``fsum``: the last digits must not depend on the order of a set.
+    own = [math.fsum(says[word] for word in words) for words in found]
+    # As in ``_passage_worths``: a value often stands next to the word that names it.
+    worth = [
+        gain + _NEIGHBOUR_WEIGHT * max(before, after)
+        for before, gain, after in zip([0.0, *own], own, [*own[1:], 0.0])
+    ]
+    ranked = sorted(
+        (index for index, gain in enumerate(worth) if gain > 0),
+        key=lambda index: (-worth[index], -index),
+    )
+    most = max(own)
+    strong = [index for index, gain in enumerate(own) if 2 * gain >= most]
+    chosen: set[int] = set()
+    used = 0
+    for index in dict.fromkeys([ranked[0], strong[-1], *ranked]):
+        size = spans[index][1] - spans[index][0]
+        if used + size <= max_chars:
+            chosen.add(index)
+            used += size
+
+    shown: list[Span] = []
+    for index in sorted(chosen):
+        start, end = spans[index]
+        if shown and shown[-1][1] == start:
+            start = shown.pop()[0]
+        shown.append((start, end))
+    return shown, sum(index not in chosen for index in strong)
+
+
 __all__ = [
     "ELLIPSIS",
     "default_passages",
     "excerpt",
     "excerpt_terms",
+    "focus_passages",
     "page_end",
     "query_terms",
     "share_passages",
