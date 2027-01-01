@@ -120,18 +120,15 @@ def test_performance_and_readme_agree_on_benchmarks_and_retrieval_only_scope() -
     assert readme_rows == perf_rows
 
 
-def test_test_lanes_matches_ci_test_v3_selection() -> None:
-    ci = _read(".github/workflows/ci.yml")
+def test_test_lanes_names_every_benchmark_test() -> None:
     lanes = _read("docs/TEST_LANES.md")
     readme = _read("README.md")
 
-    # Every benchmark test module executed in CI test-v3 must be documented in TEST_LANES.
-    ci_bench_tests = set(re.findall(r"benchmarks/test_[a-z0-9_]+\.py", ci))
-    assert ci_bench_tests
-    for mod in sorted(ci_bench_tests):
-        assert mod in lanes, (
-            f"{mod} runs in ci.yml but is missing from docs/TEST_LANES.md"
-        )
+    # CI runs the whole folder, so every module in it must be documented.
+    bench_tests = {f"benchmarks/{p.name}" for p in ROOT.glob("benchmarks/test_*.py")}
+    assert bench_tests
+    for mod in sorted(bench_tests):
+        assert mod in lanes, f"{mod} is missing from docs/TEST_LANES.md"
 
     # Guard against stale pre-v7.1.0 count.
     assert "1,462" not in lanes
