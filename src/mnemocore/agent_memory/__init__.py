@@ -1,131 +1,136 @@
 """Public API for MnemoCore's persistent bitemporal agent memory."""
 
-from .admission import (
-    AdmissionConfig,
-    AdmissionDecision,
-    AdmissionFilter,
-    AdmissionResult,
-    admit_or_skip,
-)
-from .blocks import (
-    MemoryBlock,
-    append_block,
-    delete_block,
-    get_block,
-    list_blocks,
-    render_blocks_prompt,
-    replace_block,
-    upsert_block,
-)
-from .cache_context import (
-    CACHE_BREAKPOINT_MARKER,
-    DEFAULT_MAX_PINNED_BYTES,
-    DEFAULT_MAX_PINNED_LINES,
-    CacheStableContextCompiler,
-    CacheStableContextConfig,
-    CacheStableContextResult,
-    compile_cache_stable_context,
-    measure_prefix_stability,
-)
-from .canonical import canonical_dumps, canonical_loads, canonical_sha256
-from .checks import (
-    CheckVerdict,
-    ReceiptError,
-    verdict_from_checks,
-    verdict_from_tests,
-)
-from .client import AgentMemory, MemorySession, SyncAgentMemory, SyncMemorySession
-from .conflicts import (
-    STATEFUL_CONTRADICTION_KINDS,
-    ContradictionCandidate,
-    ContradictionConfig,
-    detect_contradictions,
-    find_contradictions,
-)
-from .context import SOURCE_REVISED_MARKER, render_context_item
-from .erasure import ErasureReceipt
-from .errors import (
-    AgentMemoryError,
-    ClosedStoreError,
-    MemoryConflictError,
-    MemoryNotFoundError,
-    ScopeError,
-    StorageError,
-    ValidationError,
-)
-from .hashchain import (
-    GENESIS,
-    ChainVerificationResult,
-    CommitmentVerificationResult,
-    JournalEntry,
-    verify_chain,
-    verify_commitments,
-)
-from .manifest import (
-    MANIFEST_FORMAT,
-    StoreManifest,
-    build_manifest,
-    verify_manifest,
-)
-from .models import (
-    ContextItem,
-    ContextPack,
-    MemoryEvent,
-    MemoryEventType,
-    MemoryHistoryEntry,
-    MemoryKind,
-    MemoryReceipt,
-    MemoryRecord,
-    MemoryRelation,
-    MemoryScope,
-    MemoryStatus,
-    RecallResult,
-    SourceRevision,
-    utc_now,
-)
-from .observation import (
-    OBSERVATION_SCHEMA,
-    OBSERVATION_STATUSES,
-    QUARANTINE_REASON_CODES,
-    REASON_CODES,
-    MemoryInputObservation,
-    MemoryInputObservations,
-    SourceObservation,
-)
-from .portable import (
-    BUNDLE_FORMAT,
-    BundleError,
-    ImportReport,
-    export_bundle,
-    import_bundle,
-    verify_bundle,
-)
-from .provenance import (
-    DownstreamBlastRadius,
-    Provenance,
-    SourceTrust,
-    compute_blast_radius,
-    derive_provenance,
-    extract_provenance,
-    extract_trust,
-)
-from .review import (
-    MemoryReviewSession,
-    ReviewBatch,
-    ReviewBudget,
-    ReviewFinding,
-    ReviewItem,
-    ReviewPolicy,
-    ReviewSubmissionResult,
-)
-from .store import MemoryStore, MemoryWrite
-from .utility import (
-    ContextualUtilityScore,
-    OutcomeSource,
-    PrunePolicy,
-    UtilityLedger,
-    UtilityStats,
-)
+from typing import TYPE_CHECKING
+
+from .._lazy import lazy_names
+
+if TYPE_CHECKING:
+    from .admission import (
+        AdmissionConfig,
+        AdmissionDecision,
+        AdmissionFilter,
+        AdmissionResult,
+        admit_or_skip,
+    )
+    from .blocks import (
+        MemoryBlock,
+        append_block,
+        delete_block,
+        get_block,
+        list_blocks,
+        render_blocks_prompt,
+        replace_block,
+        upsert_block,
+    )
+    from .cache_context import (
+        CACHE_BREAKPOINT_MARKER,
+        DEFAULT_MAX_PINNED_BYTES,
+        DEFAULT_MAX_PINNED_LINES,
+        CacheStableContextCompiler,
+        CacheStableContextConfig,
+        CacheStableContextResult,
+        compile_cache_stable_context,
+        measure_prefix_stability,
+    )
+    from .canonical import canonical_dumps, canonical_loads, canonical_sha256
+    from .checks import (
+        CheckVerdict,
+        ReceiptError,
+        verdict_from_checks,
+        verdict_from_tests,
+    )
+    from .client import AgentMemory, MemorySession, SyncAgentMemory, SyncMemorySession
+    from .conflicts import (
+        STATEFUL_CONTRADICTION_KINDS,
+        ContradictionCandidate,
+        ContradictionConfig,
+        detect_contradictions,
+        find_contradictions,
+    )
+    from .context import SOURCE_REVISED_MARKER, render_context_item
+    from .erasure import ErasureReceipt
+    from .errors import (
+        AgentMemoryError,
+        ClosedStoreError,
+        MemoryConflictError,
+        MemoryNotFoundError,
+        ScopeError,
+        StorageError,
+        ValidationError,
+    )
+    from .hashchain import (
+        GENESIS,
+        ChainVerificationResult,
+        CommitmentVerificationResult,
+        JournalEntry,
+        verify_chain,
+        verify_commitments,
+    )
+    from .manifest import (
+        MANIFEST_FORMAT,
+        StoreManifest,
+        build_manifest,
+        verify_manifest,
+    )
+    from .models import (
+        ContextItem,
+        ContextPack,
+        MemoryEvent,
+        MemoryEventType,
+        MemoryHistoryEntry,
+        MemoryKind,
+        MemoryReceipt,
+        MemoryRecord,
+        MemoryRelation,
+        MemoryScope,
+        MemoryStatus,
+        RecallResult,
+        SourceRevision,
+        utc_now,
+    )
+    from .observation import (
+        OBSERVATION_SCHEMA,
+        OBSERVATION_STATUSES,
+        QUARANTINE_REASON_CODES,
+        REASON_CODES,
+        MemoryInputObservation,
+        MemoryInputObservations,
+        SourceObservation,
+    )
+    from .portable import (
+        BUNDLE_FORMAT,
+        BundleError,
+        ImportReport,
+        export_bundle,
+        import_bundle,
+        verify_bundle,
+    )
+    from .provenance import (
+        DownstreamBlastRadius,
+        Provenance,
+        SourceTrust,
+        compute_blast_radius,
+        derive_provenance,
+        extract_provenance,
+        extract_trust,
+    )
+    from .review import (
+        MemoryReviewSession,
+        ReviewBatch,
+        ReviewBudget,
+        ReviewFinding,
+        ReviewItem,
+        ReviewPolicy,
+        ReviewSubmissionResult,
+    )
+    from .store import MemoryStore, MemoryWrite
+    from .utility import (
+        ContextualUtilityScore,
+        OutcomeSource,
+        PrunePolicy,
+        UtilityLedger,
+        UtilityStats,
+    )
 
 __all__ = [
     "AdmissionConfig",
@@ -234,6 +239,33 @@ __all__ = [
     "verify_commitments",
     "verify_manifest",
 ]
+
+if not TYPE_CHECKING:
+    __getattr__ = lazy_names(
+        __name__,
+        (
+            "models",
+            "errors",
+            "client",
+            "admission",
+            "blocks",
+            "cache_context",
+            "canonical",
+            "checks",
+            "conflicts",
+            "context",
+            "erasure",
+            "hashchain",
+            "manifest",
+            "observation",
+            "portable",
+            "provenance",
+            "review",
+            "store",
+            "utility",
+        ),
+        __all__,
+    )
 
 
 def __dir__() -> list[str]:

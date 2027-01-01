@@ -87,14 +87,14 @@ state, TODOs, or transcripts there.
    it contains anything personal.
 3. **Plan:**
    ```bash
-   mnemocore onboard --db ./memory.db --answers answers.json --json
+   mnemocore onboard --answers answers.json --json
    ```
    Report `plan.writes`, `plan.steps[].target`, `plan.skipped`, `plan.warnings`.
 4. **Get approval** for the exact step list. If the user asks for changes, edit
    the answers and re-plan; planning is free and idempotent.
 5. **Apply:**
    ```bash
-   mnemocore onboard --db ./memory.db --answers answers.json --apply --json
+   mnemocore onboard --answers answers.json --apply --json
    ```
    Check `receipt.applied_count` and `verification.valid === true`.
 6. **Report** what is now pinned, what was skipped as already true, and the chain
@@ -110,10 +110,12 @@ reported as `skipped` with a reason, and the store is left untouched.
 ## 4. CLI reference
 
 ```bash
-mnemocore onboard --db ./memory.db --answers answers.json           # plan (dry-run)
-mnemocore onboard --db ./memory.db --answers answers.json --apply   # write
-cat answers.json | mnemocore onboard --db ./memory.db --answers -   # stdin
+mnemocore onboard --answers answers.json           # plan (dry-run)
+mnemocore onboard --answers answers.json --apply   # write
+cat answers.json | mnemocore onboard --answers -   # stdin
 ```
+
+Without `--db` this writes to the [database](CLI.md#which-database) that the MCP server and the hooks read. If they use `--db`, `--workspace` or another scope option, give the same one here.
 
 JSON output shape:
 

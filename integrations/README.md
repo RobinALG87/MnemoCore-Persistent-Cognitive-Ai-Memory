@@ -8,9 +8,10 @@ SQLite file — no REST server, no API key, no Docker required:
 | Surface | Where it lives | What it is |
 | --- | --- | --- |
 | **Stdio MCP server** | `mnemocore.mcp` (`mnemocore-mcp` / `python -m mnemocore.mcp.v3_stdio`) | JSON-RPC 2.0 over stdio, read-only by default |
-| **v3 CLI** | `mnemocore.cli` (`mnemocore-v3`, also aliased as `mnemocore-cli`) | <!-- BEGIN GENERATED: cli-command-names -->`remember` / `suggest-update` / `supersede` / `get` / `forget` / `erase` / `recall` / `recall-hook` / `history` / `list` / `session-brief` / `doctor` / `stats` / `mcp` / `verify` / `manifest` / `dream` / `onboard` / `export` / `import` / `blocks` / `compile-context` / `quarantine` / `restore` / `revalidate` / `trace-downstream` / `observe-inputs` / `relation`<!-- END GENERATED: cli-command-names --> |
+| **v3 CLI** | `mnemocore.cli` (`mnemocore`; `mnemocore-v3` and `mnemocore-cli` are aliases) | <!-- BEGIN GENERATED: cli-command-names -->`remember` / `suggest-update` / `supersede` / `get` / `forget` / `erase` / `recall` / `recall-hook` / `history` / `list` / `session-brief` / `doctor` / `stats` / `mcp` / `verify` / `manifest` / `dream` / `onboard` / `export` / `import` / `adopt` / `blocks` / `compile-context` / `quarantine` / `restore` / `revalidate` / `trace-downstream` / `observe-inputs` / `relation`<!-- END GENERATED: cli-command-names --> |
 | **Framework adapters** | `mnemocore.integrations` (`src/mnemocore/integrations/`) | `AgentMemoryBridge`, `LangGraphMemory`, `CrewAIMemoryTools`, `OpenClawMemory`, `MCPMemoryTools` |
 | **Optional HTTP API** | `mnemocore.api.v3_app.create_v3_app` (`mnemocore[server]`) | Scoped FastAPI `/v3/memories` routes with an injected `ScopeAuthorizer` |
+| **Plugins** | `plugins/`, `hooks/`, `gemini-extension.json` | [Claude Code, Codex, Gemini CLI and Cursor](../docs/AGENT_MEMORY_INTEGRATIONS.md#2-plugins) |
 | **Client templates** | `integrations/claude_code/`, `integrations/codex/` (this directory) | Assisted memory-review subagent templates and an opt-in [recall hook](../docs/CLI.md#recall-hook) |
 | **Dreamer template** | `integrations/dreamer/memory-dreamer.md` | Opt-in, proposal-only consolidation planner (planning only, never writes) |
 | **Onboarding template** | `integrations/onboarding/memory-onboarding.md` | Dry-run-first project memory setup (pinned blocks + approved seed facts) |
@@ -27,18 +28,13 @@ The full guide with flags and safety invariants is
   "mcpServers": {
     "mnemocore": {
       "command": "mnemocore-mcp",
-      "args": [
-        "--db", "~/.mnemocore/memory.db",
-        "--tenant", "local",
-        "--user", "default",
-        "--agent", "default"
-      ]
+      "args": ["--admission=strict"]
     }
   }
 }
 ```
 
-Read-only by default, so a new database stays empty until something else fills it. Add `"--allow-write", "--admission", "strict"` to let the agent save memories. Tools served and the flag that enables each:
+Read-only by default, so a new database stays empty until something else fills it. Add `"--allow-write"` to let the agent save memories. Tools served and the flag that enables each:
 
 <!-- BEGIN GENERATED: mcp-tools -->
 | Tool | Mode | Enabled by | Description |
@@ -74,16 +70,16 @@ Read-only by default, so a new database stays empty until something else fills i
 `--tools all` only lists a tool; a program can call an unlisted one. In `--memory-review assisted` mode only the review tools are served; every other tool is disabled.
 <!-- END GENERATED: mcp-tools -->
 
-Add `--admission strict` for the pre-write admission gate. Use an absolute `--db` path (or `${CLAUDE_PROJECT_DIR}/memory.db` in Claude Code) and keep `--agent default` across CLI, MCP, and hooks unless you intentionally isolate scopes. On Windows, quote paths containing spaces and use forward slashes (or escaped `\\`) inside JSON configs. Without
+`--admission=strict` is the pre-write admission gate. Without `--db` and scope options, the server, the CLI and the hooks share one database (see [Which database](../docs/CLI.md#which-database)); if you give one of them an option like that, give it to all. Without
 `mnemocore-mcp` on `PATH`, run `uvx --from mnemocore mnemocore-mcp` or `python -m mnemocore.mcp.v3_stdio` with
 `PYTHONPATH=src`.
 
 ## 2. v3 CLI (`mnemocore`)
 
 ```bash
-mnemocore --db ./memory.db --tenant local --user default --agent default remember "Use WAL mode for SQLite."
-mnemocore --db ./memory.db --tenant local --user default --agent default recall "SQLite journal mode"
-mnemocore --db ./memory.db --tenant local --user default --agent default stats --json
+mnemocore remember "Use WAL mode for SQLite."
+mnemocore recall "SQLite journal mode"
+mnemocore stats --json
 ```
 
 <!-- BEGIN GENERATED: cli-commands -->
@@ -109,6 +105,7 @@ mnemocore --db ./memory.db --tenant local --user default --agent default stats -
 | `mnemocore onboard` | `--answers` `--apply` | Plan or apply guided scope onboarding (dry-run by default). |
 | `mnemocore export` | `--format` `--output` `--no-blocks` `--no-utility` `--allow-secrets` `--signing-key-env` | Export a portable hash-verified memory bundle or JSONL memory records. |
 | `mnemocore import` | `<bundle_path>` `--trust-ledger` `--allow-secrets` `--allow-rescope` `--signing-key-env` | Verify and import a portable memory bundle into the scope. |
+| `mnemocore adopt` | `<old_db>` `--merge` `--allow-secrets` | Copy an older database file into the one in use; the old file stays. |
 | `mnemocore blocks` | - | Manage pinned core memory blocks in the bound scope. |
 | `mnemocore blocks list` | - | List pinned memory blocks. |
 | `mnemocore blocks set` | `<label>` `<value>` `--description` `--char-limit` `--read-only` | Create or replace a pinned block. |

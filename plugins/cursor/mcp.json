@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "mnemocore": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "mnemocore==9.0.0",
+        "python",
+        "-I",
+        "-m",
+        "mnemocore",
+        "mcp",
+        "--admission=strict"
+      ]
+    }
+  }
+}

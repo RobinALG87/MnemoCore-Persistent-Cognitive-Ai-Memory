@@ -191,7 +191,7 @@ User-visible defaults and limits, read from code by `scripts/docs/gen_reference.
 
 ### Global Scope & Output Flags (`mnemocore`)
 
-- `--db DB` — Path to SQLite database (default: `$MNEMOCORE_DB` or `~/.mnemocore/memory.db`)
+- `--db DB` — Path to SQLite database (default: `$MNEMOCORE_DB` or `~/.mnemocore/memory.db`; a file in the working folder is never used on its own, see [Which database](CLI.md#which-database))
 - `--tenant TENANT` — Exact tenant scope ID (default: `local`)
 - `--user USER` — Exact user scope ID (default: `default`)
 - `--agent AGENT` — Exact agent scope ID (default: `default`)
@@ -206,6 +206,7 @@ Key subcommand flags:
 - `compile-context [--query <text>] [--limit <N>]` — Compile prompt-cache-stable context
 - `quarantine <memory_id> --reason <text>` / `restore <memory_id> [--reason <text>]` / `trace-downstream <memory_id>`
 - `export [--format {json,jsonl}] [--output <path>] [--no-blocks] [--no-utility] [--allow-secrets] [--signing-key-env <VAR>]`
+- `adopt <OLD.db> [--merge] [--allow-secrets]` — Copy an older database file into the one in use
 - `import <bundle_path> [--trust-ledger] [--allow-rescope] [--signing-key-env <VAR>]`
 
 ### Stdio MCP Server Flags (`mnemocore-mcp`)
@@ -213,7 +214,7 @@ Key subcommand flags:
 | Flag | Default | Purpose |
 | --- | --- | --- |
 | `--db`, `--tenant`, `--user`, `--agent`, `--workspace` | `~/.mnemocore/memory.db` / exact scope | Bind single exact `MemoryScope` for the stdio session. |
-| `--allow-write` | `False` | Unlock write tools (`memory_remember`, `memory_supersede`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`, `memory_relation_add`, `memory_relation_invalidate`, `memory_relation_supersede`). |
+| `--allow-write[=BOOL]` | `False` | Takes `true`, `on`, `1`, `yes`, or `false`, `off`, `0`, `no` and empty; without a value it is on. Unlock write tools (`memory_remember`, `memory_supersede`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`, `memory_relation_add`, `memory_relation_invalidate`, `memory_relation_supersede`). |
 | `--allow-export` | `False` | Unlock `memory_export` (bundle export). |
 | `--model` | `None` | Optional caller model ID for per-model utility hiding and outcomes. |
 | `--admission {off,content,strict}` | `off` | Pre-write admission filter mode. |

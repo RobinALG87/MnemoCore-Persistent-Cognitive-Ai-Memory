@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from mnemocore._paths import OLD_DEFAULT_DB_PATH
 from mnemocore._surface import serialize_scope
 from mnemocore.agent_memory.errors import AgentMemoryError
 from mnemocore.agent_memory.hashchain import verify_chain, verify_commitments
@@ -37,6 +38,9 @@ from mnemocore.agent_memory.schema import SCHEMA_VERSION, _is_up_to_date
 
 _SLUG_UNSAFE_RE = re.compile(r"[^a-z0-9._-]+")
 _GIT_TIMEOUT_SECONDS = 3
+#: Where versions before 9.0 kept memories in the working folder: the command line,
+#: and the plugins of that time.
+_OLD_DB_NAMES = (OLD_DEFAULT_DB_PATH, "memory.db")
 
 
 def _readonly_sqlite_uri(db_path: str | Path) -> str:
@@ -150,10 +154,29 @@ def _file_info(path: Path) -> tuple[bool, int]:
     return (True, info.st_size) if stat.S_ISREG(info.st_mode) else (False, 0)
 
 
+def _old_databases_here(db_path: Path) -> list[str]:
+    """Return the older default files in this folder, by name only and unopened."""
+    return [
+        f"./{name}"
+        for name in _OLD_DB_NAMES
+        if os.path.isfile(name)
+        and not (db_path.exists() and os.path.samefile(name, db_path))
+    ]
+
+
 def run_doctor(
-    db_path: str | Path, scope: MemoryScope, *, deep: bool = False
+    db_path: str | Path,
+    scope: MemoryScope,
+    *,
+    deep: bool = False,
+    db_source: str | None = None,
 ) -> dict[str, Any]:
-    """Run strictly read-only health and integrity checks (0 DB bytes written)."""
+    """Run strictly read-only health and integrity checks (0 DB bytes written).
+
+    *db_source* says what named the database (see ``_paths.db_path_source``). A
+    missing one is a fresh installation at the default place, and elsewhere more
+    likely a wrong path.
+    """
     path = Path(db_path)
     wal_path = Path(f"{db_path}-wal")
     py_ver = (
@@ -317,16 +340,17 @@ def run_doctor(
             db_error = str(exc)
             warnings.append("database_error")
 
+    fresh_install = not db_exists and db_source == "default"
     healthy = bool(
         python_ok
         and fts5_available
-        and db_exists
+        and (db_exists or fresh_install)
         and db_error is None
         and damage is None
-        and schema_ok
+        and (schema_ok or fresh_install)
         and (chain_valid is not False)
         and (commitments_valid is not False)
-        and (not deep or care is not None)
+        and (not deep or care is not None or fresh_install)
     )
     return {
         "healthy": healthy,
@@ -335,6 +359,9 @@ def run_doctor(
         "sqlite_version": sqlite3.sqlite_version,
         "fts5_available": fts5_available,
         "db_path": str(path),
+        "db_source": db_source,
+        "fresh_install": fresh_install,
+        "old_databases": _old_databases_here(path),
         "db_exists": db_exists,
         "db_size_bytes": db_size_bytes,
         "wal_exists": wal_exists,
@@ -363,9 +390,31 @@ def run_doctor(
     }
 
 
+def format_database_choice(report: dict[str, Any]) -> list[str]:
+    """Say why this database is used, and which older files it leaves out."""
+    source = report["db_source"]
+    reason = (
+        "the default, because neither --db nor MNEMOCORE_DB names one"
+        if source == "default"
+        else f"named by {source}"
+    )
+    lines = [f"Database chosen: {reason}"]
+    if report["fresh_install"]:
+        lines.append("No database yet: the first memory that is saved creates it.")
+    same = " with the same --db" if source == "--db" else ""
+    lines += [
+        f"{name} lies in this folder and is not read. If it is an older memory "
+        f"database, 'mnemocore adopt {name}'{same} copies it to {report['db_path']}."
+        for name in report["old_databases"]
+    ]
+    return lines
+
+
 def format_deep_report(report: dict[str, Any]) -> list[str]:
     """Render bounded review suggestions without content or free-form metadata."""
     care = report["deep"]
+    if care is None and report["fresh_install"]:
+        return []
     if care is None:
         return ["Deep scan unavailable. Check the database diagnostics."]
     lines = [
