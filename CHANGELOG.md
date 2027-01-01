@@ -5,6 +5,82 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [9.0.0] - unreleased
+
+One database for every client, plugins that work after installation, shorter answers for the agent, and hints when a stored value may be out of date. How to change over, step by step: [Migrating to MnemoCore 9](docs/MIGRATING_TO_9.md).
+
+The database schema stays at version 3 and the core still has no dependencies. 8.4.0 can still use a database that 9.0 wrote. Only erasing needs care: see [Going back to 8.4.0](docs/MIGRATING_TO_9.md#going-back-to-840). Search quality was not measured again on LongMemEval-S or MemROI: the published numbers are from 8.4.0.
+
+### Breaking
+
+- **Everything uses one database:** `--db`, then the environment variable `MNEMOCORE_DB`, then `~/.mnemocore/memory.db`. `./mnemocore_v3.db` in the working folder is no longer read, because a cloned repository can bring one. *Do:* run `mnemocore adopt ./mnemocore_v3.db` once, or go on naming your file with `--db`.
+- **The plugins for Claude Code and Codex moved to `plugins/`, and no shipped configuration names a database or a scope.** The plugins, also the one for Gemini CLI, used to keep a `memory.db` in each project. *Do:* remove the old plugin, install it again, and bring old files along with `mnemocore adopt`.
+- **`memory_get` returns at most about 4,000 characters of a memory at a time** instead of 12,000. A rest of up to 1,000 characters comes along. *Do:* pass `query` to get the parts that answer a question, `offset` for the next page, or `max_chars`.
+- **`memory_get` answers in framed text by default,** without `structuredContent`, the scope or values at their default. *Do:* start the server with `--response-format full` if a program reads the answer as JSON.
+- **`max_chars` of `memory_get` is not in the short tool list any more.** It still works. *Do:* start the server with `--tools all` if your client checks arguments against the list.
+- **`memory_remember`, `memory_supersede` and `memory_forget` answer with a short receipt** (`id`, `kind`, `status`, and what was affected) instead of the whole record. *Do:* use `--response-format full` if you read other fields.
+- **With `--admission strict`, saving the same thing twice is no longer an error.** The answer is the id of the stored memory and `already_stored: true`. Secrets and dumps are still refused with an error. *Do:* check for `already_stored` where you caught the error.
+- **Compact `memory_search` leaves out more default values:** default provenance, and `valid_from` when it equals `observed_at`. Ids in `derived_from` are short. *Do:* use `--response-format full` if you need every field.
+- **`suggest-update` and `doctor --deep` have one reason for a changed value: `different_value`.** It replaces `singular_slot_conflict` and `transition_update`. `polarity_inversion` is unchanged. *Do:* update scripts that compare these words.
+- **An import without a signature marks every memory `imported-untrusted`.** The order of search results is the same, but the mark takes room, so a full recall hook can show fewer memories. *Do:* export and import with the same key, `--signing-key-env NAME`.
+- **Shortened options are refused.** `export --all` used to mean `--allow-secrets`, and `--allow-w` turned on saving. *Do:* write options in full.
+- **Reading no longer creates a database.** Commands that read, and a server without `--allow-write`, answer as from an empty memory. *Do:* nothing, unless a script waits for the file.
+- **The MCP server is called `mnemocore` in `serverInfo.name`.** It was `mnemocore-v3`. *Do:* update code that compares the name.
+- **17 experimental names are no longer exported from `mnemocore`.** They had a `DeprecationWarning`. *Do:* import them from `mnemocore.experimental`.
+- **Removed:** `mnemocore.Memory`, which only raised an error, `DeterministicHybridRetriever`, `GraphProjection`, `MemoryTier`, `TierProjection`, `rebuild_graph_projection`, `rebuild_tier_projection` and `mnemocore.hybrid.StrategyBoostLevel`. *Do:* see the [table of replacements](docs/MIGRATING_TO_9.md#names-that-are-gone).
+
+<!-- LEAD: smaller search budget (claude/v9-retrieval): new default for the length of memory_search answers, whole-sentence passages, newest value first. Say how to get the old length back. -->
+<!-- LEAD: arguments read by schema (claude/v9-care): which arguments that used to pass are now refused, and the one rule for tags. -->
+<!-- LEAD: local days (claude/v9-search): "today" and "yesterday" follow the clock of the computer instead of UTC, if it was merged that way. -->
+
+### Added
+
+- **Plugins** for Claude Code, Codex, Gemini CLI and Cursor. The first three also show the model matching memories with each prompt. In Claude Code, saving is a setting, `allow_write`. The Gemini CLI and Cursor files follow the documentation of those clients and have not been run in them.
+- **The command `mnemocore`,** also as `python -m mnemocore`. `mnemocore-v3` and `mnemocore-cli` still work.
+- **`mnemocore adopt OLD.db`** copies an older database to the place where everything now looks. `--merge` adds the active memories of one scope to a database that is in use. The old file is not changed.
+- **`query` in `memory_get`** returns the passages of a long memory that match, with their positions, up to 3,000 characters. It says so when nothing matches.
+- **`possible_earlier`** in the answer of `memory_remember`, and a line from `mnemocore remember`: an older memory that seems to give the same thing another value. It is a hint. It can be wrong or missing, and nothing is replaced by itself.
+- **`replacement_id` in `memory_supersede`,** and `mnemocore supersede OLD_ID --replacement-id NEW_ID`, connect an old value with one that is already saved.
+- **`mnemocore doctor` says which database is used and why,** and names older files in the folder.
+- **`recall-hook` answers Gemini CLI** in the JSON form that it expects.
+- **`--allow-write` takes `true` or `false`,** for clients that pass a setting. Without a value it is on, as before.
+- **`mnemocore-mcp --version`.**
+- **Guides** for the OpenAI Agents SDK and Pydantic AI over MCP. They follow the documentation of those libraries and have not been run.
+- A test that saves and searches with the network blocked, and a benchmark for the new hint, `benchmarks/earlier_value_eval.py`.
+
+<!-- LEAD: repair command and short ids in the command line (claude/v9-edge). -->
+<!-- LEAD: Japanese and Chinese in search and in the recall hook (claude/v9-search). -->
+
+### Changed
+
+- **The HTTP API keeps the search index of the latest 8 scopes in memory** instead of building it for every request, so later searches are several times faster. In two local tests with 5,000 memories, the median went from 309 to 73 ms and from about 520 to 24 ms. One scope of that size takes about 29 MB. Set the number with `create_v3_app(max_warm_scopes=...)`; `0` turns it off.
+- **A hook with nothing to search answers in about a quarter of the time,** and `import mnemocore` loads only what is used.
+- **The server tells the model more:** whether the memory is empty, whether it can save, and how to write a memory that can be found again.
+- **The help texts** group the commands, and a misspelled command gets a suggestion.
+- **Saving through the MCP server looks for an earlier value,** which adds about 15 ms for each save at 5,000 memories.
+- The example hook for Codex uses the same length as the one for Claude Code, 2,500 characters.
+
+<!-- LEAD: names searched as phrases, and speed in large stores (claude/v9-search), with measured numbers. -->
+<!-- LEAD: the better recall hook, built after the four parallel parts. -->
+
+### Fixed
+
+- `erase` failed on Windows when the path of the database, or its file name alone, had about 200 characters or more.
+- `--admission strict` refused a value that had changed and then changed back.
+- `mnemocore doctor` stopped with an error when SQLite removed a temporary file while it was looking.
+- A memory with 64 caveats, one of them `imported-untrusted`, stopped the whole import the next time it was moved.
+- The source package could pick up copies of the source in nested folders.
+
+### Security
+
+- **Stored text can no longer end its frame early or hide characters** in a compact `memory_get`.
+- **The plugins start Python with `-I`,** so a folder named `mnemocore` in the open project is not loaded in place of the package.
+- **A hook that fails no longer blocks the prompt.** The shipped hook commands end with `; exit 0`.
+- **An exported file on Windows loses the access that other users had to an existing file,** and this is checked after writing. Where the file system cannot do that, the export fails.
+- **`~/.mnemocore` is created for your user only** on Linux and macOS.
+
+<!-- LEAD: framed history and the one tag rule (claude/v9-care). -->
+
 ## [8.4.0] - 2026-12-30
 
 The schema stays at version 3, runtime dependencies remain empty (`dependencies = []`), and `8.3.0` and `8.4.0` can take turns on the same database.

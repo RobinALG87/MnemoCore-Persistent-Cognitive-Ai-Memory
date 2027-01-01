@@ -1,8 +1,27 @@
 # Migrating to MnemoCore 9
 
-MnemoCore 9 opens databases of version 8 as they are, and MnemoCore 8.4.0 opens a database that 9 wrote: the schema is still version 3. What can need your attention is where the database is, a few names in Python, and your client configuration.
+MnemoCore 9 opens a database of version 8 as it is. The schema is still version 3, so there is nothing to convert. What needs your attention is where the database is, the plugins, and programs that read the answers of the MCP server.
 
-Run `mnemocore doctor` in the folders where you used version 8. It shows which database is used now and why, and names older files that lie there.
+This guide follows the order in which you meet the changes.
+
+1. [Update](#update)
+2. [One database](#one-database)
+3. [Plugins and hooks](#plugins-and-hooks)
+4. [Commands](#commands)
+5. [What the MCP server answers](#what-the-mcp-server-answers)
+6. [Export and import](#export-and-import)
+7. [Python](#python)
+8. [HTTP API](#http-api)
+9. [Going back to 8.4.0](#going-back-to-840)
+
+---
+
+## Update
+
+1. Close the clients that use MnemoCore.
+2. Copy your database file to a safe place.
+3. Install version 9: `pip install --upgrade mnemocore`. If your client starts MnemoCore with `uvx`, write the version in its configuration, `uvx --from mnemocore==9.0.0 ...`, because `uvx` can go on using a version that it has stored.
+4. Run `mnemocore doctor` in the folders where you used version 8. It shows which database is used now and why, and names older files that lie there.
 
 ---
 
@@ -23,17 +42,44 @@ The command line, the MCP server, the hooks and the plugins now use the same fil
 - **To name it once for all of them,** set the environment variable `MNEMOCORE_DB`. `--db` comes before it.
 - **A file in the working folder is no longer used on its own.** A cloned repository can bring a `mnemocore_v3.db`, and its text would reach your agent. If one lies there, the command line and the server name it on `stderr`.
 - **Projects share one memory** unless you add `--workspace NAME`, and then to every program that should see it.
+- **Keep the scope you had.** A memory is only found in the scope where it was saved. If your configuration has `--tenant`, `--user`, `--agent` or `--workspace`, leave them in. The defaults are the same as before: `local`, `default`, `default` and no workspace.
 
 ### Bring old memories along
 
 ```bash
-mnemocore adopt ./mnemocore_v3.db          # or ./memory.db of a plugin
+mnemocore adopt ./mnemocore_v3.db
+mnemocore adopt ./memory.db --merge
 ```
 
 - **The first file is copied whole:** old values, pinned blocks, every scope and the audit journal.
-- **For every further file, add `--merge`.** It imports the active memories of one scope. Old values, pinned blocks and other scopes stay in the old file, and the command says how many. To keep a project apart, leave its file where it is and go on naming it with `--db`.
+- **For every further file, add `--merge`.** It imports the active memories of one scope. Old values, pinned blocks and other scopes stay in the old file, and the command says how many. For a file that was used with a workspace, add `--workspace NAME`.
+- **Merged memories carry the mark `imported-untrusted`,** like every import without a signature, because the command cannot know who wrote the file. They are found and ranked as before. The mark is shown with them and takes some room. To avoid it, adopt the file with the most memories first, without `--merge`. You can also move a file with a [signed export](#export-and-import).
 - **The old file is not changed and not deleted.** It still holds all its text, so delete it yourself when you no longer need it.
-- Close your clients first. Running the command again changes nothing. Details are in the [CLI reference](CLI.md#adopt).
+- **Close your clients first.** Running the command again changes nothing. Details are in the [CLI reference](CLI.md#adopt).
+
+To keep a project apart, leave its file where it is and go on naming it with `--db`.
+
+---
+
+## Plugins and hooks
+
+The plugins for Claude Code and Codex moved from the root of the repository to `plugins/`. Remove the plugin of version 8, for Gemini CLI too, and install the new one as in [Plugins](AGENT_MEMORY_INTEGRATIONS.md#2-plugins).
+
+| | Version 8 | Version 9 |
+| --- | --- | --- |
+| Database | a `memory.db` in each project | `~/.mnemocore/memory.db` for all |
+| Memories with each prompt | no | yes, in Claude Code, Codex and Gemini CLI |
+| Saving | off | off. In Claude Code, the setting `allow_write` turns it on. Elsewhere, add your own [MCP entry](../README.md#any-mcp-client) with `--allow-write` |
+
+If you copied a hook from `integrations/`, replace it with the new example:
+
+| Version 8 | Version 9 |
+| --- | --- |
+| `"command": "mnemocore-v3"` with `"args": ["recall-hook", "--db", ...]` | `"command": "mnemocore recall-hook; exit 0"` without `args` |
+
+It names no database. It ends with `; exit 0`, so that a missing or older MnemoCore cannot make the client reject your prompts. In Claude Code, leave out `args`, because with it there is no shell to run that ending.
+
+<!-- LEAD: the better recall hook: what it prints now, and its length. -->
 
 ---
 
@@ -44,21 +90,58 @@ mnemocore adopt ./mnemocore_v3.db          # or ./memory.db of a plugin
 | `mnemocore-v3`, `mnemocore-cli` | `mnemocore`; the old names still work and give no warning |
 | `python -m mnemocore.cli.v3_cli` | `python -m mnemocore`; the old module still works |
 | `mnemocore-mcp` | unchanged; `mnemocore mcp` is the same server with the same options |
-| A shortened option, such as `--allow-w` | refused. Write options in full: `export --all` used to mean `--allow-secrets` |
-| `mnemocore-v3 recall` without a database created one | It answers that there are no memories and creates nothing |
-| `mnemocore-mcp` without `--allow-write` and without a database created one | It answers as from an empty database, and uses the real one as soon as it exists |
+| A shortened option, such as `--allow-w` | refused; write options in full. `export --all` used to mean `--allow-secrets` |
+| `mnemocore-v3 recall` without a database created one | it answers that there are no memories and creates nothing |
+| `mnemocore-mcp` without `--allow-write` and without a database created one | it answers as from an empty memory, and uses the real one as soon as it exists |
+| `--allow-write` | the same, and also `--allow-write=true` or `--allow-write=false` for clients that pass a setting |
+| `suggest-update` and `doctor --deep` give the reason `singular_slot_conflict` or `transition_update` | `different_value`; `polarity_inversion` is unchanged |
 
-`--allow-write` also takes a value, `--allow-write=true` or `--allow-write=false`, for clients that pass a setting. Without a value it is on, as before.
+`mnemocore remember` can print a second line, `Possible earlier value ...`. It names an older memory that seems to give the same thing another value. Nothing is replaced unless you run `mnemocore supersede OLD_ID --replacement-id NEW_ID`.
 
-The MCP server now calls itself `mnemocore` in `serverInfo.name`. It was `mnemocore-v3`.
+<!-- LEAD: repair command and short ids in the command line. -->
+<!-- LEAD: local days: what "today" means now, if that was merged. -->
 
 ---
 
-## Plugins and hooks
+## What the MCP server answers
 
-The plugin manifests moved from the root of the repository to `plugins/`. Remove a plugin of version 8 and install it again as in [Plugins](AGENT_MEMORY_INTEGRATIONS.md#2-plugins). The Claude Code, Codex and Gemini plugins now also give the model matching memories with each prompt. They are still read-only until you turn on saving.
+Agents need no change: they read the new answers as they read the old ones. If a program of yours reads the answers, or you want the old form, start the server with `--response-format full`. Then `memory_get` answers with JSON, and saving returns whole records.
 
-If you copied a hook from `integrations/`, replace it with the new example. It names no database, and it ends with `; exit 0`, so that a missing or older MnemoCore cannot make the client reject your prompts. In Claude Code, leave out `args`, because with it there is no shell to run that ending.
+| Call | Version 8 | Version 9 |
+| --- | --- | --- |
+| `memory_get` | JSON with every field, also as `structuredContent` | framed text with the fields that say something. With `--response-format full`: the JSON of version 8 |
+| `memory_get` on a long memory | up to 12,000 characters | about 4,000, and a rest of up to 1,000 comes along. `next_offset` says where the next page starts. `max_chars: 0` still gives the whole text |
+| `memory_get` with a question | not possible | `query` gives the passages that match, with their positions, up to 3,000 characters |
+| `max_chars` of `memory_get` | in the tool list | works, but is only listed with `--tools all`. Some clients refuse an argument that is not listed |
+| `memory_remember`, `memory_supersede`, `memory_forget` | the whole record | `{"id": ..., "kind": "fact", "status": "active"}`, and what was affected. With `--response-format full`: the whole record |
+| Saving the same thing twice with `--admission strict` | an error, `near_duplicate of ID` | no error: `{"id": ID, "already_stored": true}` |
+| `memory_remember` with a new value for something known | nothing | `possible_earlier` with the older memory, and how to connect the two |
+| `memory_supersede` | needs `content` | `content`, or `replacement_id` for a memory that is already saved |
+| `memory_search`, compact | every field of `provenance`, and `valid_from` | only what says something: no default values, and no `valid_from` that equals `observed_at`. Ids in `derived_from` are short |
+| `serverInfo.name` | `mnemocore-v3` | `mnemocore` |
+
+**Long memories:** the first page shows less than before, so an answer further down is easier to miss. Agents are told to pass `query`. If your program reads whole memories, pass `max_chars: 0`.
+
+<!-- LEAD: smaller search budget: old and new length of memory_search answers, and the option that brings the old length back. -->
+<!-- LEAD: arguments read by schema: what is refused now, with the old and the new form. -->
+<!-- LEAD: framed history. -->
+
+---
+
+## Export and import
+
+| Version 8 | Version 9 |
+| --- | --- |
+| A memory from a file without a signature was marked only if the file said something about its source | every memory from such a file is marked `imported-untrusted` |
+
+When you move your own memories, sign the file. Put the same secret text in an environment variable on both machines and name the variable:
+
+```bash
+mnemocore export --output memories.json --signing-key-env MNEMOCORE_KEY
+mnemocore import memories.json --signing-key-env MNEMOCORE_KEY
+```
+
+On Windows, an exported file now loses the access that other users had to a file of the same name. If the disk cannot do that, as with some network drives and USB sticks, the export fails. Export to your own disk and copy the file.
 
 ---
 
@@ -101,3 +184,25 @@ from mnemocore.experimental import (
 | `GraphProjection`, `rebuild_graph_projection` | `mnemocore.hybrid.ScopedGraphIndex` |
 | `MemoryTier`, `TierProjection`, `rebuild_tier_projection` | nothing; no part of MnemoCore used them |
 | `mnemocore.hybrid.StrategyBoostLevel` | nothing; no part of MnemoCore used it |
+
+---
+
+## HTTP API
+
+Requests and answers are the same. The app now keeps the search index of the latest 8 scopes in memory:
+
+- **Memory:** about 29 MB for a scope of 5,000 memories. `create_v3_app(max_warm_scopes=0)` behaves as version 8.
+- **Open file:** the database stays open for some minutes after the last request. On Windows you cannot move or delete the file until then.
+- **Mounted apps** build the index for every request, as before, unless the outer app runs the lifespan. See [Deployment](DEPLOYMENT.md#warm-scopes-and-memory-use).
+
+---
+
+## Going back to 8.4.0
+
+8.4.0 opens a database that 9 wrote. It can list, search, verify, save and correct, and 9 can use the file again afterwards.
+
+1. Install it: `pip install mnemocore==8.4.0`.
+2. **Name the database:** `mnemocore-v3 --db ~/.mnemocore/memory.db ...`, and the same `--db` for `mnemocore-mcp`. Without it, 8.4.0 uses `./mnemocore_v3.db` in the current folder.
+3. Use the old command names. `mnemocore`, `adopt` and the plugins need version 9.
+
+**One thing does not work: 8.4.0 does not fully erase a memory that 9 merged.** When you connect an old value with a memory that is already saved (`replacement_id`, `--replacement-id`), 9 keeps a second, forgotten copy of the same text. `mnemocore-v3 erase` in 8.4.0 does not know about that copy, says that it has erased the memory, and leaves the text in the file. **Erase such memories with version 9,** which removes both. It also removes a copy that 8.4.0 left behind: find its id with `mnemocore list --status forgotten`, then run `mnemocore erase ID --cascade --yes`.
