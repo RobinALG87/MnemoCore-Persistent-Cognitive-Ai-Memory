@@ -14,6 +14,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import textwrap
 import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -31,6 +32,7 @@ from mnemocore.agent_memory import (
     schema,
 )
 from mnemocore.agent_memory.schema import SCHEMA_VERSION
+from mnemocore.cli import recall_hook
 from mnemocore.cli.hook_transcript import HEADING, SHARED
 from mnemocore.cli.recall_hook import is_ready, render
 from mnemocore.cli.v3_cli import build_parser, main
@@ -867,6 +869,102 @@ def test_a_date_in_passing_does_not_promote_what_was_true_then(tmp_path: Path) -
 
     assert outputs[0] == outputs[1]
     assert FACT in outputs[0][1]
+
+
+RETRIES_ASKED = "What is the retry limit of the payment service?"
+SERVICES = (
+    "mail print search login backup report cache image video chat export import "
+    "billing booking"
+).split()
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        f"```npm test``` fails on my machine.\n{RETRIES_ASKED}\n```\nsome log\n```",
+        f"```\n~~~\n```\n{RETRIES_ASKED}\n```\nsome log\n```",
+        "Please look into these:\n    the retry limit of the payment service\n"
+        "    the colour of the header\n    the page that does not load",
+        "tell me the retry limit of the payment service " + "and then we go on " * 25,
+    ],
+    ids=[
+        "code on one line",
+        "another fence inside",
+        "indented list",
+        "long sentence without an end",
+    ],
+)
+def test_a_question_is_found_however_it_is_laid_out(
+    tmp_path: Path, prompt: str
+) -> None:
+    db = tmp_path / "memory.db"
+    answer = "The retry limit of the payment service is 5."
+    others = (f"The retry limit of the {name} service is 8." for name in SERVICES)
+    _store(db, answer, *others, *(f"The pump {n} was greased." for n in range(20)))
+
+    assert answer in _run(db, _event(prompt))[1]
+
+
+@pytest.mark.parametrize("width", [30, 45, 72])
+@pytest.mark.parametrize("bullet", ["", "- "])
+def test_a_sentence_broken_to_a_width_is_read_whole(width: int, bullet: str) -> None:
+    items = [
+        "Before we go on, look up what the retry limit was for the payment service.",
+        "fix the header of the page that we changed, so that it fits on a phone",
+        "Is the firing temperature of the kiln still right? Then close the ticket.",
+    ]
+    broken = (
+        textwrap.fill(f"{bullet}{item}", width, subsequent_indent=" " * len(bullet))
+        for item in items
+    )
+    space = "\n" if bullet else "\n\n"
+
+    asks = recall_hook._asks(recall_hook._prose(space.join(broken)), language="default")
+
+    assert asks == recall_hook._asks("\n".join(items), language="default")
+    assert recall_hook._prose("\n".join(items)) == "\n".join(items)
+
+
+def test_code_without_fences_is_left_out() -> None:
+    code = (
+        "def load(path):\n    rows = []\n    for row in rows:\n"
+        "        if row.old:\n            return rows\n    raise ValueError(path)"
+    )
+
+    assert recall_hook._prose(f"{code}\n{QUESTION}").split("\n")[1:] == [QUESTION]
+
+
+def test_many_sources_do_not_push_an_answer_out(tmp_path: Path) -> None:
+    db = tmp_path / "memory.db"
+    sources = _store(db, *(f"Card {n} about glazes and clay." for n in range(120)))
+    _store(db, "The retry limit of the payment service is 5.")
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        memory.remember_derived(
+            FACT, kind=MemoryKind.SUMMARY, source_memory_ids=sources
+        )
+
+    output = _run(db, _event(f"{QUESTION} {RETRIES_ASKED}"))[1]
+
+    assert FACT in output
+    assert "payment service is 5" in output
+
+
+def test_many_short_questions_in_a_row_stay_short() -> None:
+    asks = recall_hook._asks(f"{FACT} " + "Why? " * 3_000, language="default")
+
+    assert len(asks) == 1
+    assert len(asks[0]) < 1_000
+
+
+def test_a_log_that_another_process_takes_away_is_no_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "memory.db"
+    _store(db, FACT)
+    # The last one to close the database does that, between two looks at the file.
+    monkeypatch.setattr(Path, "is_file", lambda self: True)
+
+    assert is_ready(db)
 
 
 def test_a_date_limits_a_prompt_that_is_one_sentence(tmp_path: Path) -> None:
