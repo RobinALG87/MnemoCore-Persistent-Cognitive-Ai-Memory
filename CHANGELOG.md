@@ -24,7 +24,7 @@ One database for every client, plugins that work after installation, shorter ans
 | **The plugins for Claude Code, Codex and Gemini CLI add text to your conversation:** matching memories with each prompt and, in Claude Code and Codex, pinned blocks and standing rules when a session starts. | If the agent should decide when to search, use the [MCP entry](README.md#any-mcp-client) instead of the plugin. |
 | **A search returns at most 3,600 characters of stored text.** It was 6,000. The first five results still show a passage each. | For the old length, start the server with `--max-total-chars 6000`. |
 | **`memory_get` returns about 4,000 characters of a memory at a time.** It was 12,000. | Agents pass `query` to get the parts that answer a question. Programs pass `max_chars: 0` for the whole text. |
-| **`today`, `yesterday` and dates without a time zone follow the clock of the computer** in the MCP server, `recall`, `recall-hook` and `compile-context`. Searches show times in that zone. It was UTC. The Python library and the HTTP API still use UTC. | For UTC, use `--timezone UTC` or set `MNEMOCORE_TIMEZONE=UTC`. |
+| **`today`, `yesterday` and dates without a time zone follow the clock of the computer** in the MCP server, `recall`, `recall-hook` and `compile-context`. The compact MCP answers and the hook show times in that zone and name it. It was UTC. The Python library and the HTTP API still use UTC. | For UTC, use `--timezone UTC` or set `MNEMOCORE_TIMEZONE=UTC`. |
 | **An import without a signature marks every memory `imported-untrusted`.** The order of results is the same. The text of a pinned block gets the mark as its first line, and its other lines are quoted with `> `. | Export and import with the same key: `--signing-key-env NAME`. Or set the text of a block again: `mnemocore blocks set LABEL VALUE`. |
 
 **For programs that read the answers of the MCP server**
@@ -74,19 +74,20 @@ In the default format, `compact`, this is also different:
 **To keep values up to date**
 
 - **`possible_earlier`** in the answer of `memory_remember`, and a line from `mnemocore remember`: an older memory that seems to give the same thing another value. It is a hint. It can be wrong or missing, and nothing is replaced by itself.
-- **`replacement_id` in `memory_supersede`,** and `mnemocore supersede OLD_ID --replacement-id NEW_ID`, connect an old value with one that is already saved. Both must be active and of the same kind.
+- **`replacement_id` in `memory_supersede`,** and `mnemocore supersede OLD_ID --replacement-id NEW_ID`, connect an old value with one that is already saved. Both must be active and of the same kind. The connected memory gets a new id; the answer names the one that was passed as `forgotten_id`.
 
 **To find and read**
 
 - **`query` in `memory_get`** returns the passages of a long memory that match, with their positions, up to 3,000 characters.
-- **`--timezone NAME`** and the environment variable `MNEMOCORE_TIMEZONE`. `valid_from` of `memory_remember` takes a plain date, which means the start of that day.
+- **`--timezone NAME`** and the environment variable `MNEMOCORE_TIMEZONE`. `valid_from` of `memory_remember` takes a plain date, which means the start of that day in the time zone of the server.
 - **A search says more about itself:** `time_window` names the period that limited it, and `scope_empty` says that nothing is stored yet.
+- **A question about a day finds what names it.** `What happens on 2026-11-18?` lists the memories that name that day or month, if the search would otherwise find nothing.
 - **Japanese and Chinese** are searched by pairs of characters.
 - **Short ids on the command line.** Every command takes the first 8 characters or more of an id, as search prints them. `erase` still needs whole ids.
 
 **To look after the database**
 
-- **`mnemocore repair`** builds a damaged search index again from the memories. It checks the file and the journal first, and changes nothing if they are damaged.
+- **`mnemocore repair`** builds a damaged search index again from the memories. It checks the file and the journal first, and changes nothing if they are damaged. The MCP server names it when a save meets a damaged database.
 - **`mnemocore doctor`** says which database is used and why, names older files in the folder, and names `repair` when it helps.
 
 **For Python programs**
@@ -115,10 +116,11 @@ In the default format, `compact`, this is also different:
 - `--admission strict`, and `admit_or_skip` in Python, refused a value that had changed and then changed back.
 - `mnemocore doctor` stopped with an error when SQLite removed a temporary file while it was looking.
 - A memory with 64 caveats, one of them `imported-untrusted`, stopped the whole import the next time it was moved.
-- A question about a day or a month hid memories that name that date but were saved earlier. They must still match the other words of the question.
+- A question about a day or a month hid memories that name that date but were saved earlier. They must still match the other words of the question, unless nothing else is found.
 - `memory_history` showed some characters in another form than they were stored, such as 10² as 102.
 - With `--language nordic`, passages missed a word inside a longer one, such as `timeout` in `uploadTimeoutMs`.
 - A long text without spaces was cut into pieces of one character.
+- Two times in the hour that a clock shows twice in autumn looked the same. They are written with their offset.
 - A message that is too large is answered with its own id, and a failure after a completed save no longer looks like a failed save.
 - `session-brief` did not show the mark `imported-untrusted`.
 - The recall hook failed when another process closed the database at the same moment.

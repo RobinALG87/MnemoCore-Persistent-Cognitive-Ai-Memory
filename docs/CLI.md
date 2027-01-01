@@ -204,7 +204,7 @@ mnemocore recall "SQLite journal mode" --limit 5 --kind decision --json
 
 Each `--json` result carries `source_revised_since_derivation`, `stale_source_ids`, `unavailable_source_ids`, `revalidated`, `eligibility_changed_since_review` and `review_current` (see [`revalidate`](#revalidate)); the text output prefixes a source-revised hit with `[SOURCE REVISED SINCE DERIVATION]`, followed by `[SOURCE QUARANTINED OR REMOVED]` when a stale source was quarantined, forgotten or removed, and emits `[REVIEW PREDATES ELIGIBILITY CHANGE]` when a live native review predates a quarantine, restore or forget event (alone or appended). Stored text that imitates any of the three markers is printed as `[ESCAPED_SOURCE_REVISED_MARKER]`, `[ESCAPED_SOURCE_UNAVAILABLE_MARKER]` or `[ESCAPED_REVIEW_STALE_MARKER]`.
 
-A period in the query, such as "last week", limits the search to it: to observations and episodes noted then, and to facts, decisions, procedures, preferences and summaries that were valid then. If nothing is found, all dates are searched for the other words of the query; a line on `stderr` says so, or `"time_window_dropped": true` with `--json`. A memory that names the day or month asked about, such as "the fair is on 8 December 2026", belongs to the period whenever it was saved, but must also match the other words of the query.
+A period in the query, such as "last week", limits the search to it: to observations and episodes noted then, and to facts, decisions, procedures, preferences and summaries that were valid then. If nothing is found, all dates are searched for the other words of the query; a line on `stderr` says so, or `"time_window_dropped": true` with `--json`. A memory that names the day or month asked about, such as "the fair is on 8 December 2026", belongs to the period whenever it was saved, but must also match the other words of the query. If that finds nothing either, the memories that name the day or month are listed.
 
 #### Time zone
 
@@ -212,7 +212,7 @@ A period in the query, such as "last week", limits the search to it: to observat
 
 - `--timezone NAME`, or the environment variable `MNEMOCORE_TIMEZONE`, chooses another zone: a name such as `Europe/Stockholm`, or `local` or `UTC`. The option comes first. An unknown name is an error.
 - Names need a time zone database. Linux and macOS have one; on Windows `pip install tzdata` adds one, and without it only `local` and `UTC` work.
-- Compact search and the hook show dates in the same zone and name it once, as `timezone=Europe/Stockholm` or `timezone=local+01:00`. In UTC nothing is added. Everything else keeps UTC: `--json`, `list`, `history`, and over MCP `memory_get`, `memory_history`, the date in `possible_earlier` and the receipts of writes.
+- The compact MCP answers and the hook show dates in the same zone and name it once, as `timezone=Europe/Stockholm` or `timezone=local+01:00`. In UTC nothing is added. Everything else keeps UTC: `--json`, `list`, `history`, the line `Possible earlier value` of `remember`, `session-brief` and the compiled context.
 
 > **Single-record lookup**: Use `get <memory_id>` for one memory and `history <memory_id>` for what happened to it, `memory.get(memory_id)` in Python, or `memory_get` over MCP.
 

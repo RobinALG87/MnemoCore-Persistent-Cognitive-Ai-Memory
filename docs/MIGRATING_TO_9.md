@@ -106,7 +106,7 @@ The hook still prints at most 2,500 characters for each prompt. With Claude Code
 
 New in version 9: `mnemocore repair` builds a damaged search index again, `mnemocore setup` prints the lines that connect a client, and every command except `erase` takes the first 8 characters of an id.
 
-**Days follow your clock.** `yesterday` and a date such as `2026-12-31` used to begin at midnight UTC. Now they begin at midnight in the time zone of the computer, in `recall`, `recall-hook`, `compile-context` and the MCP server. The times in search results and in the hook are shown in that zone. To keep UTC, add `--timezone UTC` or set `MNEMOCORE_TIMEZONE=UTC`. The output of the other commands, `--json`, the Python library and the HTTP API still use UTC.
+**Days follow your clock.** `yesterday` and a date such as `2026-12-31` used to begin at midnight UTC. Now they begin at midnight in the time zone of the computer, in `recall`, `recall-hook`, `compile-context` and the MCP server. The times in the compact answers of the MCP server and in the hook are shown in that zone. A plain date as `valid_from` begins at midnight in the same zone. To keep UTC, add `--timezone UTC` or set `MNEMOCORE_TIMEZONE=UTC`. The output of the other commands, `--json`, the Python library and the HTTP API still use UTC.
 
 ---
 
@@ -123,7 +123,7 @@ Agents need no change: they read the new answers as they read the old ones. If a
 | `memory_remember`, `memory_supersede`, `memory_forget` | the whole record | `{"id": ..., "kind": "fact", "status": "active"}`, and what was affected. With `--response-format full`: the whole record |
 | Saving the same thing twice with `--admission strict` | an error, `near_duplicate of ID` | no error: `{"id": ID, "already_stored": true}` |
 | `memory_remember` with a new value for something known | nothing | `possible_earlier` with the older memory, and how to connect the two |
-| `memory_supersede` | needs `content` | `content`, or `replacement_id` for an active memory of the same kind that is already saved |
+| `memory_supersede` | needs `content` | `content`, or `replacement_id` for an active memory of the same kind that is already saved. That memory gets a new id, and the answer names the old one as `forgotten_id` |
 | `memory_search`, compact | every field of `provenance`, and `valid_from` | only what says something: no default values, and no `valid_from` that equals `observed_at`. Ids in `derived_from` are short |
 | `memory_search`, length | at most 6,000 characters of stored text | at most 3,600, with the newest answer first. `--max-total-chars 6000` gives the old length |
 | `memory_search`, times | UTC, as in `2026-12-31T23:30Z` | the time zone of the computer, named once in the answer. `--timezone UTC` gives the old form. `memory_get`, `memory_history` and the date in `possible_earlier` are still in UTC |
