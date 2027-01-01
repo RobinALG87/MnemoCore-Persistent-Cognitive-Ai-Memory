@@ -1118,7 +1118,9 @@ def test_unsigned_import_does_not_overwrite_existing_block(tmp_path: Path) -> No
         report = import_bundle(conn, scope, bundle, overwrite_blocks=True)
         assert report.blocks_skipped == 0
         assert report.blocks_imported == 1
-        assert list_blocks(conn, scope)[0].value == "[imported-untrusted]\n> attacker text"
+        assert (
+            list_blocks(conn, scope)[0].value == "[imported-untrusted]\n> attacker text"
+        )
 
 
 def test_unsigned_import_skips_differing_read_only_block_without_raising(
@@ -1156,7 +1158,9 @@ async def test_async_client_import_bundle_overwrite_blocks_overwrites_unsigned_b
         report = await mem.import_bundle(bundle, overwrite_blocks=True)
         assert report.blocks_imported == 1
         assert report.blocks_skipped == 0
-        assert (await mem.get_block("persona")).value == "[imported-untrusted]\n> attacker text"
+        assert (
+            await mem.get_block("persona")
+        ).value == "[imported-untrusted]\n> attacker text"
 
 
 def test_sync_client_import_bundle_overwrite_blocks_overwrites_unsigned_block(
@@ -1283,6 +1287,28 @@ def test_a_relation_cannot_carry_free_text(tmp_path: Path, field: str) -> None:
         with pytest.raises(BundleError, match="not a valid relation"):
             memory.import_bundle(bundle)
         assert memory.list() == []
+
+
+@pytest.mark.parametrize("relation_type", ["supersedes", "derived_from"])
+@pytest.mark.parametrize("mine_first", [True, False])
+def test_erasing_what_was_imported_never_takes_an_older_memory_along(
+    tmp_path: Path, relation_type: str, mine_first: bool
+) -> None:
+    scope = _scope()
+    with SyncAgentMemory.open(tmp_path / "src.db", scope=scope) as memory:
+        sent, other = memory.remember("A harmless note."), memory.remember("Another.")
+        memory.add_relation(sent.id, other.id, "about")
+        bundle = memory.export_bundle()
+    with SyncAgentMemory.open(tmp_path / "dst.db", scope=scope) as memory:
+        mine = memory.remember("The keys are changed every 90 days.")
+        ends = (mine.id, sent.id) if mine_first else (sent.id, mine.id)
+        relation = bundle["body"]["relations"][0]
+        relation["source_id"], relation["target_id"] = ends
+        relation["relation_type"] = relation_type
+        bundle["body_sha256"] = canonical_sha256(bundle["body"])
+        assert memory.import_bundle(bundle).imported == 2
+        assert memory.erase([sent.id], cascade=True).memory_ids == (sent.id,)
+        assert memory.get(mine.id).content == mine.content
 
 
 def test_identical_block_reimport_is_not_counted_as_skipped(tmp_path: Path) -> None:

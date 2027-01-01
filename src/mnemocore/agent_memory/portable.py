@@ -50,7 +50,7 @@ from .models import (
 )
 from .provenance import MAX_CAVEAT_COUNT, Provenance, SourceTrust
 from .sqlite_codecs import _timestamp_from_storage, _timestamp_to_storage
-from .sqlite_relations import _RELATION_TYPE_RE
+from .sqlite_relations import _RELATION_TYPE_RE, _SYSTEM_RELATION_TYPES
 from .sqlite_revision import derivation_lineage
 from .sqlite_writes import _canonical_json, _record_observation_payload
 from .tx import write_tx
@@ -1818,6 +1818,14 @@ def import_bundle(
             confidence,
         ) in prepared_relations:
             if rel_id in skipped_erased_relation_ids:
+                continue
+            # Only the write that made a memory says what it came from or replaced. A
+            # bundle that adds that to a memory from before could have it erased:
+            # erase takes along what such a relation ties to the erased memory.
+            if relation_type in _SYSTEM_RELATION_TYPES and (
+                source_id not in memory_event_ids
+                or (relation_type == "supersedes" and target_id not in memory_event_ids)
+            ):
                 continue
             existing_rel = conn.execute(
                 "SELECT 1 FROM memory_relations WHERE id = ?",
