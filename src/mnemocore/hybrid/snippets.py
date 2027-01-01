@@ -797,7 +797,9 @@ def _pieces(text: str, size: int, most: int, *, line: int) -> list[Span]:
     size = max(1, size)
     pieces: list[Span] = []
     start = 0
-    stops = _stops(text) if len(text) > size else []
+    if len(text) <= size:
+        return [(0, len(text))]
+    stops = _stops(text)
     pairs = _replacements(text, most)
     pair = next(pairs, None)
     while start < len(text):
@@ -810,7 +812,7 @@ def _pieces(text: str, size: int, most: int, *, line: int) -> list[Span]:
                 end = pair[0]
         pieces.append((start, end))
         start = end
-    return pieces or [(0, 0)]
+    return pieces
 
 
 def _words_in(
