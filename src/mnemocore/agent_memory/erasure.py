@@ -79,9 +79,22 @@ def _without_length_limit(path: Path) -> Path:
     return Path(f"\\\\?\\{full}")
 
 
+# A file name holds 255 bytes, and SQLite adds "-journal" to that of a copy.
+_MAX_TEMPORARY_STEM_BYTES = 255 - len(f".erase-{'0' * 32}.tmp-journal")
+
+
+def _temporary_stem(path: Path) -> str:
+    """Return how the names of the temporary copies of *path* begin."""
+    stem = f".{path.name}"
+    encoded = os.fsencode(stem)
+    if len(encoded) <= _MAX_TEMPORARY_STEM_BYTES:
+        return stem
+    return f".{hashlib.sha256(encoded).hexdigest()}"
+
+
 def _temporary_copy_path(path: Path) -> Path:
     return _without_length_limit(
-        path.with_name(f".{path.name}.erase-{uuid4().hex}.tmp")
+        path.with_name(f"{_temporary_stem(path)}.erase-{uuid4().hex}.tmp")
     )
 
 
@@ -97,7 +110,7 @@ def remove_stale_erasure_files(path: Path) -> None:
     hold :func:`database_operation_lock`, so no erasure of *path* is running and
     every match is a leftover.
     """
-    prefixes = (f".{path.name}", f".{path.name}.hybrid.db")
+    prefixes = (_temporary_stem(path), _temporary_stem(Path(f"{path}.hybrid.db")))
     try:
         with os.scandir(_without_length_limit(path.parent)) as entries:
             leftovers = [

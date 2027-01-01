@@ -176,6 +176,37 @@ def test_erase_works_wherever_the_database_opens(tmp_path: Path, length: int) ->
     assert not leftover.exists()
 
 
+@pytest.mark.parametrize(
+    "name", ["m" * 220 + ".db", "记忆" * 40 + ".db"], ids=["ascii", "chinese"]
+)
+def test_temporary_copies_of_a_long_file_name_can_be_made_and_found(
+    tmp_path: Path, name: str
+) -> None:
+    """A file name holds 255 characters on Windows and 255 bytes on Linux."""
+    db = tmp_path / name
+    copies = [
+        erasure._temporary_copy_path(path)
+        for path in (db, tmp_path / f"{name}.hybrid.db")
+    ]
+    for copy in copies:
+        assert len(os.fsencode(f"{copy.name}-journal")) <= 255
+        copy.write_text(MARKER, encoding="utf-8")
+    other = erasure._temporary_copy_path(tmp_path / f"n{name}")
+    other.write_text("another database", encoding="utf-8")
+
+    erasure.remove_stale_erasure_files(db)
+    assert not any(copy.exists() for copy in copies)
+    assert other.exists()
+
+
+def test_erase_with_a_long_file_name_outside_ascii(tmp_path: Path) -> None:
+    db = tmp_path / ("记" * 75 + ".db")
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        target = memory.remember(f"{MARKER} about the merger").id
+        assert memory.erase([target]).erased_count == 1
+    assert MARKER.encode() not in _bytes_on_disk(tmp_path)
+
+
 def test_sidecar_failure_leaves_the_main_database_untouched(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
