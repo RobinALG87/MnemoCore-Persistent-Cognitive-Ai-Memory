@@ -122,7 +122,7 @@ def test_erase_keeps_asking_for_the_full_id(db: Path) -> None:
     for words in (["erase", key[:8]], ["erase", key[:8], "--yes"]):
         code, output, errors = _run(db, *words)
         assert (code, output) == (1, "")
-        assert "needs each id in full" in errors and "'mnemocore get'" in errors
+        assert "needs each id in full" in errors and "'mnemocore list'" in errors
     assert _run(db, "erase", f" [{key.upper()}] ", "--yes")[0] == 0
     assert _run(db, "get", key)[0] == 1
 

@@ -1398,7 +1398,7 @@ def test_terminal_safe_normalizes_unicode_line_and_paragraph_separators(
     written = text_out.getvalue()
     assert "\u2028" not in written
     assert "\u2029" not in written
-    assert "zlzp\nsecond\nthird" in written
+    assert "zlzp\n  second\n  third" in written
 
 
 def test_cli_forget_is_honest_and_erase_supports_dry_run_cascade_and_sidecar(
