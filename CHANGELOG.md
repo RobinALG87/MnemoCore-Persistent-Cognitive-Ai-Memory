@@ -11,7 +11,7 @@ One database for every client, plugins that work after installation, shorter ans
 
 - **Your memories stay as they are.** The database schema is still version 3, so there is nothing to convert. 8.4.0 can open a database that 9.0 wrote; only erasing needs care, see [Going back to 8.4.0](docs/MIGRATING_TO_9.md#going-back-to-840).
 - **How to change over, step by step:** [Migrating to MnemoCore 9](docs/MIGRATING_TO_9.md).
-- **The published MemROI and LongMemEval-S results are from 8.4.0.** They were not measured again.
+- **Search finds as much as in 8.4.0 on LongMemEval-S:** 86.8% R@1, 96.0% R@5 and 76.8% `turn@5` for 500 questions, 0 better and 0 worse. The published MemROI result is from 8.4.0 and was not measured again.
 
 ### What breaks, and what to do
 

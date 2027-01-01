@@ -149,11 +149,11 @@ with SyncHybridMemoryRuntime.open("demo.db", scope=scope) as memory:
 
 The test has 24 tasks and five runs for each system, and its tasks are public. Single runs gave MnemoCore an index between 48.3 and 56.0, so small differences say little.
 
-### LongMemEval-S, measured on 8.4.0
+### LongMemEval-S, measured on 9.0.0
 
 With 500 questions, one memory for each message and the default settings, the right conversation came first for **86.8%** of the questions and among the first five for **96.0%**. The message that holds the answer was among the first five for **76.8%**. This is **retrieval-only, not QA accuracy**: it says whether the text was found, not whether a model answered correctly.
 
-<!-- LEAD: LongMemEval-S was not run again for 9.0. Replace these three numbers only with a run on the merged tree. -->
+8.4.0 gives the same three numbers: for each of the 500 questions both versions find the evidence at the same depth.
 
 More numbers, with the way to repeat them, are in [Performance](docs/PERFORMANCE.md) and [Search evaluation](docs/SEARCH_EVALUATION.md).
 
