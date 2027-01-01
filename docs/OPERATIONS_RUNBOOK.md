@@ -107,7 +107,7 @@ mnemocore --db ./restored.db verify
 ## 6. Crash, Lock & Contention Troubleshooting
 
 - **Cooperative sidecar lock (`<db>.lock`):** Physical `erase()` and store operations coordinate via `database_operation_lock` (`fcntl.flock` on POSIX, `msvcrt.locking` with bounded exponential backoff + jitter on Windows). Never access `memory.db` with an uncoordinated raw SQLite writer during `erase()`.
-- **"is in use by another program":** the command waited and gave up, and nothing was changed. Run it again, or close the clients that use the database.
+- **"is in use by another program":** the command waited and gave up, and nothing was changed. Run it again, or close the clients that use the database. Only `onboard --apply` saves in steps, and says that a part may be saved; the next run skips that part.
 - **Filesystems:** Keep `memory.db` on a local filesystem supporting advisory locking (avoid NFS/SMB for concurrent writers).
 - **Interrupted writes:** All write paths execute inside `write_tx()` (`BEGIN IMMEDIATE` / `SAVEPOINT`), rolling back atomically on failure; re-run `mnemocore --db ./memory.db verify` after any unexpected process crash.
 - **HTTP service boundary:** Optional `mnemocore[server]` (`create_v3_app`) runs single-worker per SQLite file behind a TLS reverse proxy and is **not** a pre-audited multi-tenant SaaS server (see [DEPLOYMENT.md](DEPLOYMENT.md) and [SECURITY.md](../SECURITY.md)).

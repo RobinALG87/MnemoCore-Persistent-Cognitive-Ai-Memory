@@ -163,6 +163,30 @@ def test_setup_keeps_the_memory_that_was_named(
     assert any("other.db" in str(word) for word in _entry()["args"])
 
 
+def test_setup_prints_a_path_as_it_is(home: Path) -> None:
+    """The filter for stored text drops and rewrites characters of such a name."""
+    name = "m\u00b2\uff08new\uff09 \u2764\ufe0f.db"
+    assert f"/{name}" in _run("--db", name, "setup", "codex")[1]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="shlex quotes the words elsewhere")
+def test_the_printed_command_survives_both_shells_of_windows(home: Path) -> None:
+    named = ("--db", "R&D;O'Neil(x)^y.db", "--workspace", "a b")
+    entry = _entry(*named)
+    output = _run(*named, "setup", "codex")[1]
+    (line,) = (x for x in output.splitlines() if "codex mcp add" in x)
+    printed = line.split(" -- ", 1)[1]
+    echo = Path("echo.py")
+    echo.write_text("import sys; print(sys.argv[1:])", encoding="utf-8")
+    command = f'"{Path(sys.executable).as_posix()}" echo.py {printed}'
+    for shell in (
+        f'cmd /d /s /c "{command}"',
+        ["powershell", "-NoProfile", "-Command", f"& {command}"],
+    ):
+        done = subprocess.run(shell, capture_output=True, text=True, timeout=120)
+        assert done.stdout.strip() == str([entry["command"], *entry["args"]]), done
+
+
 def test_setup_names_this_installation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

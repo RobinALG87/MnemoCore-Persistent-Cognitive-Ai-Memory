@@ -163,7 +163,7 @@ def _find_damage(conn: sqlite3.Connection) -> str | None:
         if not answers:
             raise
     if answers == ["ok"]:
-        return None if _CHECKS_INDEX else _read_index(conn)
+        return (None if _CHECKS_INDEX else _read_index(conn)) or _find_no_words(conn)
     elsewhere = [answer for answer in answers if not is_index_damage(answer)]
     worst = (elsewhere or answers or ["no answer"])[0]
     return "\n".join(worst.splitlines()[:2])
@@ -183,6 +183,22 @@ def _read_index(conn: sqlite3.Connection) -> str | None:
     except sqlite3.DatabaseError:
         return "malformed inverted index for FTS5 table main.memory_fts"
     return None
+
+
+def _find_no_words(conn: sqlite3.Connection) -> str | None:
+    """Say whether the full-text index lost all its entry points.
+
+    Every search is then empty, and ``integrity_check`` still says "ok": it only
+    follows the entry points that are there.
+    """
+    try:
+        lost = conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM memory_fts_data WHERE id > 10) "
+            "AND NOT EXISTS(SELECT 1 FROM memory_fts_idx)"
+        ).fetchone()[0]
+    except sqlite3.OperationalError:
+        return None  # There is no such index.
+    return "memory_fts_idx of FTS5 table memory_fts is empty" if lost else None
 
 
 def _file_info(path: Path) -> tuple[bool, int]:
@@ -415,7 +431,13 @@ def run_doctor(
         "db_damage": damage,
         "db_unreadable": unreadable,
         "index_repairable": bool(
-            damage and is_index_damage(damage) and chain_valid and commitments_valid
+            chain_valid
+            and commitments_valid
+            and (
+                is_index_damage(damage)
+                if damage
+                else care and care["active_missing_from_index"]
+            )
         ),
         "scope": serialize_scope(scope),
         "bound_scope_total": bound_scope_total,

@@ -82,7 +82,7 @@ from mnemocore.agent_memory.recall_keywords import (
     RECALL_KEYWORDS_KEY,
     normalize_recall_keywords,
 )
-from mnemocore.agent_memory.untrusted import strip_invisible
+from mnemocore.agent_memory.untrusted import _is_invisible_or_control
 from mnemocore.cli import (
     adopt,
     doctor,
@@ -138,7 +138,10 @@ def _read_bounded_answers_text(answers_arg: str) -> str:
         raise ValueError(
             f"--answers file exceeds maximum size of {_MAX_ONBOARD_ANSWERS_BYTES} bytes"
         )
-    return path.read_text(encoding="utf-8-sig")
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"{answers_arg} must be valid UTF-8: {error}") from error
 
 
 def _read_existing_scope_state_readonly(
@@ -1331,7 +1334,12 @@ def _terminal_safe(line: str) -> str:
     ``--json`` output is unaffected because ``json.dumps`` already escapes
     control characters.
     """
-    cleaned = strip_invisible(line, preserve_newlines=True)
+    # Without the NFKC step of strip_invisible, which would show another file name.
+    cleaned = "".join(
+        character
+        for character in line
+        if not _is_invisible_or_control(character, preserve_newlines=True)
+    )
     return cleaned.replace("\u2028", "\n").replace("\u2029", "\n")
 
 
@@ -2069,8 +2077,11 @@ def main(
             if doctor_report["db_error"]:
                 lines.append(f"Database error: {doctor_report['db_error']}")
             if doctor_report["index_repairable"]:
+                fault = (
+                    doctor_report["db_damage"] or "active memories are missing in it"
+                )
                 lines.append(
-                    f"The search index is damaged: {doctor_report['db_damage']}. The "
+                    f"The search index is damaged: {fault}. The "
                     "memories of this scope are intact: 'mnemocore repair'"
                     f"{plain_errors.same_options(args)} builds the index again."
                 )
@@ -2107,7 +2118,12 @@ def main(
             entry, lines = setup(
                 args, db_path, scope, named=db_path_source(args.db) != "default"
             )
-            _emit(out, entry, as_json=as_json, text_lines=lines)
+            if as_json:
+                _emit(out, entry, as_json=True, text_lines=[])
+            else:
+                # To be pasted, so without the filter for stored text: it drops
+                # characters that a path can have, such as half of an emoji.
+                out.write("\n".join(lines) + "\n")
             return 0
 
         if args.command == "stats":
@@ -2549,7 +2565,7 @@ def main(
                 )
             try:
                 raw_bundle = json.loads(bundle_path.read_text(encoding="utf-8-sig"))
-            except json.JSONDecodeError as error:
+            except ValueError as error:  # Also when it is not UTF-8.
                 raise ValueError(f"{bundle_path} is not valid JSON: {error}") from error
             with _open_to_save(db_path, scope, err) as memory:
                 report = memory.import_bundle(

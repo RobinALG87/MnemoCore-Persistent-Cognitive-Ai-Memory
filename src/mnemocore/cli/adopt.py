@@ -35,6 +35,7 @@ from mnemocore.cli.doctor import (
     _readonly_sqlite_uri,
     is_index_damage,
 )
+from mnemocore.cli.setup_client import for_a_shell
 
 _ACTIVE = MemoryStatus.ACTIVE.value
 _MARKED = (
@@ -148,9 +149,10 @@ def _checked_copy(old: Path, copy: Path, scope: MemoryScope) -> None:
         source.backup(made)
         damage = _find_damage(made)
     if damage is not None and is_index_damage(damage):
+        command = for_a_shell(["mnemocore", "--db", str(old), "repair"])
         raise ValueError(
-            f"the search index of {old} is damaged. 'mnemocore --db {old} repair' "
-            "builds it again; then run this again"
+            f"the search index of {old} is damaged. Build it again with the next "
+            f"command, and then run this one again: {command}"
         )
     if damage is not None:
         raise ValueError(f"{old} is damaged: {damage}")

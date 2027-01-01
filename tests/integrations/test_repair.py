@@ -102,6 +102,7 @@ def db(tmp_path: Path) -> Path:
     [
         "DELETE FROM memory_fts_data",
         "DELETE FROM memory_fts_data WHERE id > 10",
+        "DELETE FROM memory_fts_idx",
         _some("docsize"),
         _some("content"),
     ],
@@ -259,6 +260,21 @@ def test_a_store_in_use_is_left_alone(
     assert _run(db, "repair")[0] == 0
 
 
+def test_a_dry_run_gives_up_on_a_locked_store(
+    db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The backup of SQLite itself waits until the lock is gone, however long."""
+    monkeypatch.setattr(repair, "_BUSY_SECONDS", 0.1)
+    with closing(sqlite3.connect(db, isolation_level=None)) as other:
+        other.execute("PRAGMA locking_mode=EXCLUSIVE")
+        other.execute("BEGIN EXCLUSIVE")
+        other.execute("UPDATE memories SET confidence = confidence")
+        code, output, errors = _run(db, "repair", "--dry-run")
+        other.execute("ROLLBACK")
+    assert (code, output) == (1, "")
+    assert "is in use by another program" in errors
+
+
 @pytest.mark.skipif(os.name != "nt", reason="the lock waits without end on POSIX")
 def test_a_held_operation_lock_is_reported(db: Path) -> None:
     with database_operation_lock(db):
@@ -319,3 +335,63 @@ def test_adopt_names_the_repair_of_the_old_file(db: Path, tmp_path: Path) -> Non
     code, _, errors = _run(tmp_path / "new" / "memory.db", "adopt", str(db))
     assert code == 1
     assert f"mnemocore --db {db} repair" in errors
+
+
+def test_adopt_quotes_a_path_with_a_space(db: Path, tmp_path: Path) -> None:
+    _sql(db, "DELETE FROM memory_fts_data")
+    old = db.rename(tmp_path / "old memory.db")
+    errors = _run(tmp_path / "new" / "memory.db", "adopt", str(old))[2]
+    command = errors.strip().rsplit("mnemocore --db ", 1)[1]
+    quoted = f'"{old}"' if os.name == "nt" else f"'{old}'"
+    assert command == f"{quoted} repair"
+
+
+def test_a_failed_check_after_the_repair_names_the_copy(
+    db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy holds all text, so it must never stay without a word."""
+    _sql(db, "DELETE FROM memory_fts_data")
+    find, checks = repair._find_damage, 0
+
+    def fail_at_last(connection: sqlite3.Connection) -> str | None:
+        nonlocal checks
+        checks += 1
+        if checks == 3:  # Before the repair, in its transaction, and after it.
+            raise sqlite3.DatabaseError("database disk image is malformed")
+        return find(connection)
+
+    monkeypatch.setattr(repair, "_find_damage", fail_at_last)
+    code, output, errors = _run(db, "repair")
+    (copy,) = _files(db.parent) - {"memory.db"}
+    assert (code, output) == (1, "")
+    assert str(db.parent / copy) in errors and "holds all text" in errors
+
+
+def test_memories_missing_in_a_sound_index_are_found_and_repaired(db: Path) -> None:
+    """SQLite sees no damage here, so only the deep check can tell."""
+    (key,) = _rows(db, "SELECT id FROM memories WHERE content LIKE 'Kiln 7 %'")[0]
+    _sql(db, f"DELETE FROM memory_fts WHERE memory_id = '{key}'")
+    assert "mnemocore repair" not in _run(db, "doctor")[1]
+    output = _run(db, "doctor", "--deep")[1]
+    assert "'mnemocore repair' with the same --db builds the index again" in output
+    assert _json(db, "doctor", "--deep")["index_repairable"] is True
+    assert "1 memories are missing in it" in _run(db, "repair", "--dry-run")[1]
+    assert _run(db, "repair")[0] == 0
+    assert key in _found(db)
+    assert "mnemocore repair" not in _run(db, "doctor", "--deep")[1]
+
+
+def test_a_link_to_the_database_takes_the_same_lock(db: Path, tmp_path: Path) -> None:
+    """Two locks would let an erasure replace the file in the middle of a repair."""
+    _sql(db, "DELETE FROM memory_fts_data")
+    link = tmp_path / "links" / "link.db"
+    link.parent.mkdir()
+    try:
+        link.symlink_to(db)
+    except OSError:
+        pytest.skip("this user may not make links")
+    assert _run(link, "repair", "--keep-copy")[0] == 0
+    assert [entry.name for entry in link.parent.iterdir()] == ["link.db"]
+    (copy,) = _files(db.parent) - {"memory.db", "links"}
+    hidden = _rows(db, "SELECT id FROM memories WHERE status = 'forgotten'")[0][0]
+    assert copy in _run(link, "erase", hidden, "--yes")[1]

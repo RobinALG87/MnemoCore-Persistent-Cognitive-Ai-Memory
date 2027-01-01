@@ -139,6 +139,7 @@ def _save_copy(path: Path) -> Path:
 
 def copies_left(path: Path) -> list[str]:
     """Return the copies that repairs of *path* left beside it, with all their text."""
+    path = path.resolve()
     pattern = f"{glob.escape(path.stem)}{_COPY_MARK}*{glob.escape(path.suffix)}"
     return sorted(str(found) for found in path.parent.glob(pattern))
 
@@ -149,6 +150,10 @@ def _rehearse(path: Path) -> tuple[str | None, int]:
         closing(_open(path, "ro")) as source,
         closing(sqlite3.connect(":memory:", isolation_level=None)) as trial,
     ):
+        # A backup waits without end for a locked database. A read gives up in time,
+        # and its transaction lets the backup in.
+        source.execute("BEGIN")
+        source.execute("SELECT count(*) FROM sqlite_master").fetchone()
         source.backup(trial)
         trial.execute("BEGIN")
         fault = _examine(trial, path)
@@ -159,7 +164,8 @@ def repair(
     db_path: str, *, dry_run: bool = False, keep_copy: bool = False
 ) -> dict[str, Any]:
     """Build the full-text index of *db_path* again if it is damaged."""
-    path = Path(db_path)
+    # Like the store, which puts its lock file beside the file that a link leads to.
+    path = Path(db_path).resolve()
     report: dict[str, Any] = {
         "action": "nothing_to_do",
         "database": str(path),
@@ -189,13 +195,16 @@ def repair(
             conn.close()
             copy.unlink(missing_ok=True)
             raise
-        # Move the new index into the file, over the old one that it replaces.
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        with closing(_open(path, "ro")) as again:
-            damage = _find_damage(again)
+        try:
+            # Move the new index into the file, over the old one that it replaces.
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            with closing(_open(path, "ro")) as again:
+                damage = _find_damage(again)
+        except (sqlite3.Error, UnicodeDecodeError) as error:
+            damage = str(error)
     if damage is not None:
         raise ValueError(
-            f"{path} is still damaged after the repair: {damage}. {RESTORE} "
+            f"{path} did not pass the check after the repair: {damage}. {RESTORE} "
             + _about_copy(str(copy))
         )
     report["action"] = "rebuilt"

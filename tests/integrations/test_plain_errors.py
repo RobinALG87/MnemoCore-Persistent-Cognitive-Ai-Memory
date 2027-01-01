@@ -176,3 +176,55 @@ def test_a_secret_in_an_export_names_the_option(db: Path, tmp_path: Path) -> Non
 def test_an_error_shows_no_control_characters(db: Path) -> None:
     code, _, errors = _run(db, "get", "\x1b[2Jabc")
     assert code == 1 and "\x1b" not in errors
+
+
+def test_a_path_in_an_error_is_the_one_that_was_typed(db: Path) -> None:
+    """Normalized to "m2(new).json" it would name another file."""
+    name = "m\u00b2\uff08new\uff09.json"
+    assert f"there is no file at {name}" in _fails(db, "import", name)
+
+
+def test_a_broken_name_in_the_schema_is_damage(db: Path) -> None:
+    """SQLite quotes the name in its message, which Python then cannot decode."""
+    data = db.read_bytes()
+    entry = b"trg_memory_events_immutable_deletememory_eventsXXCREATE"
+    start = data.index(entry.split(b"XX")[0])
+    end = data.index(b"CREATE", start)
+    broken = bytearray(data)
+    broken[start], broken[end] = 0xD4, ord("X")
+    db.write_bytes(broken)
+    with closing(sqlite3.connect(db)) as connection:
+        with pytest.raises(UnicodeDecodeError):
+            connection.execute("SELECT count(*) FROM memories")
+    for words in (["list"], ["remember", "x"], ["get", "abcdef12"], ["repair"]):
+        assert f"{db} is damaged. 'mnemocore doctor'" in _fails(db, *words)
+    assert "Restore a backup" in _run(db, "doctor")[1]
+
+
+def test_a_file_that_is_not_utf_8_is_named(db: Path, tmp_path: Path) -> None:
+    other = tmp_path / "latin.json"
+    other.write_bytes('{"a": "malformed \u00e5"}'.encode("latin-1"))
+    for words in (["import", str(other)], ["onboard", "--answers", str(other)]):
+        errors = _fails(db, *words)
+        assert "latin.json" in errors and "damaged" not in errors
+
+
+def test_half_an_onboarding_is_not_called_nothing(
+    db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It saves one piece after the other, and another program can come between."""
+    answers = tmp_path / "a.json"
+    answers.write_text(
+        '{"project_name": "Kiln", "seed_facts": ["The oven is red."]}',
+        encoding="utf-8",
+    )
+
+    def busy(*_: Any, **__: Any) -> None:
+        raise _sqlite_error("database is locked", 5)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite_writes, "_remember_on_conn", busy)
+        errors = _fails(db, "onboard", "--answers", str(answers), "--apply")
+    assert "Kiln" in _run(db, "blocks", "list")[1]
+    assert "nothing was changed" not in errors and "may be saved" in errors
+    assert "skip" in _run(db, "onboard", "--answers", str(answers), "--apply")[1]

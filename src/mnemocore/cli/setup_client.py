@@ -10,8 +10,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
-import subprocess
 import sys
 import sysconfig
 from pathlib import Path
@@ -77,8 +77,17 @@ def _server_words(
     return [*words, "--allow-write", "--admission=strict"]
 
 
-def _for_a_shell(words: list[str]) -> str:
-    return subprocess.list2cmdline(words) if os.name == "nt" else shlex.join(words)
+def for_a_shell(words: list[str]) -> str:
+    """Return *words* as a command line to paste, for cmd and PowerShell on Windows."""
+    if os.name != "nt":
+        return shlex.join(words)
+    # list2cmdline minds spaces only. To a shell, & and ' and ( mean something too.
+    return " ".join(
+        word
+        if re.fullmatch(r"[\w./\\:=~-]+", word)
+        else '"' + word.replace('"', r"\"") + '"'
+        for word in words
+    )
 
 
 def setup(
@@ -95,7 +104,7 @@ def setup(
     for client in [args.client] if args.client else CLIENTS:
         if client in _COMMANDS:
             title, command = _COMMANDS[client]
-            lines += [f"{title}: run", f"  {command} {_for_a_shell(words)}", ""]
+            lines += [f"{title}: run", f"  {command} {for_a_shell(words)}", ""]
         else:
             title, file = _FILES[client]
             config = json.dumps({"mcpServers": {"mnemocore": entry}}, indent=2)

@@ -25,10 +25,10 @@ _CODE_IN_WORDS = (
 )
 #: What a code means for the database at ``{db}``, and what helps.
 _ADVICE = {
-    _BUSY: "{db} is in use by another program, so nothing was changed. Try again in a "
-    "moment, or close the clients that use it.",
-    _FULL: "the disk is full, so nothing was saved in {db}. Free some space and run "
-    "the command again.",
+    _BUSY: "{db} is in use by another program, so {result}. Try again in a moment, or "
+    "close the clients that use it.",
+    _FULL: "the disk is full, so {result}. Free some space for {db} and run the "
+    "command again.",
     _DAMAGED: "{db} is damaged. 'mnemocore doctor'{same} says what is broken and what "
     "helps.",
     _NO_DATABASE: "{db} is not a database. Check the path.",
@@ -50,9 +50,13 @@ def _causes(error: BaseException | None) -> Iterator[BaseException]:
 def _sqlite_code(error: BaseException) -> int | None:
     """Return the primary SQLite error code behind *error*, if there is one."""
     for cause in _causes(error):
-        if not isinstance(cause, sqlite3.Error):
+        if isinstance(cause, UnicodeDecodeError):
+            # SQLite quotes a broken name in its message, which Python cannot read.
+            words = cause.object.decode("utf-8", "replace")
+        elif isinstance(cause, sqlite3.Error):
+            words = str(cause)
+        else:
             continue
-        words = str(cause)
         for known, code in _CODE_IN_WORDS:
             if known in words:
                 return code
@@ -88,12 +92,18 @@ def _storage_problem(
     error: BaseException, db_path: str, args: argparse.Namespace
 ) -> str | None:
     """Return one sentence for a database that cannot be used, and what to do."""
-    if not isinstance(error, (StorageError, sqlite3.Error)):
+    if not isinstance(error, (StorageError, sqlite3.Error, UnicodeDecodeError)):
         return None
     if ".hybrid.db" in str(error):
         return None  # Another file, which the message names.
     advice = _ADVICE.get(_BUSY if is_busy(error) else _sqlite_code(error) or 0)
-    return advice and advice.format(db=db_path, same=same_options(args))
+    # 'onboard --apply' saves one piece after the other. All others save all or nothing.
+    part = getattr(args, "apply", False)
+    return advice and advice.format(
+        db=db_path,
+        same=same_options(args),
+        result="only a part may be saved" if part else "nothing was changed",
+    )
 
 
 def _options(

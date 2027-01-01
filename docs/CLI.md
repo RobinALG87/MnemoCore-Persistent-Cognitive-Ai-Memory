@@ -530,7 +530,7 @@ mnemocore import backup.json \
 | `--allow-secrets` | `false` | Accept text that looks like a secret (the counterpart of `export --allow-secrets`). |
 | `--signing-key-env VAR` | *(none)* | Environment variable holding the HMAC-SHA256 key required to verify `hmac_sha256`. Also required to restore `read_only` blocks and block ownership. |
 
-Without `--signing-key-env` every imported memory is marked `imported-untrusted` and counts as `external_untrusted`, or as `derived_summary` at most when the bundle says more about it. The mark is shown with the memory in search results, in the recall hook, in the session brief and in compiled context. It changes no score and no order, but it takes room: a recall hook that is full shows fewer memories, the best ones first. A marked memory is also listed beside an identical one without the mark instead of being folded into it. When you move your own memories, sign the export and import with the same key, and nothing is marked.
+Without `--signing-key-env` every imported memory is marked `imported-untrusted` and counts as `external_untrusted`, or as `derived_summary` at most when the bundle says more about it. The mark is shown with the memory in search results, in the recall hook, in the session brief and in compiled context. It changes no score and no order, but it takes room: a recall hook that is full shows fewer memories, the best ones first. A marked memory is also listed beside an identical one without the mark instead of being folded into it. Pinned blocks have no such mark: after an unsigned import, read them with `mnemocore blocks list`, or export with `--no-blocks`. When you move your own memories, sign the export and import with the same key, and nothing is marked.
 
 ---
 
@@ -571,7 +571,7 @@ Check the environment, the database and the scope, without writing anything.
 
 It starts with the database: its path, what chose it (`--db`, `MNEMOCORE_DB` or the default), and any `./mnemocore_v3.db` or `./memory.db` in this folder that is not used. Those files are named and not opened. A new installation without a database is healthy. A missing file that `--db` or `MNEMOCORE_DB` names is not, because the path is more likely wrong.
 
-If only the full-text index is damaged and the memories match their journal, it names [`repair`](#repair). For any other damage it says to restore a backup.
+If only the full-text index is damaged and the memories match their journal, it names [`repair`](#repair). With `--deep` it also does so when active memories are missing in an index that is otherwise sound. For any other damage it says to restore a backup.
 
 With `--json` the same is in `db_source`, `old_databases`, `fresh_install`, `db_damage` and `index_repairable`. The exit code is `1` if the result is not healthy, and with `--strict` also if there are warnings.
 
