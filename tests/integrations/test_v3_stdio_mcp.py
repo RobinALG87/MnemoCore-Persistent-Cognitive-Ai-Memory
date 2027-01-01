@@ -640,7 +640,15 @@ def test_stdio_mcp_admission_modes_and_db_directory_error(
     out_strict = io.BytesIO()
     assert (
         main(
-            ["--db", str(db_path), "--allow-write", "--admission", "strict"],
+            [
+                "--db",
+                str(db_path),
+                "--allow-write",
+                "--admission",
+                "strict",
+                "--response-format",
+                "full",
+            ],
             stdin=io.BytesIO(_encode_ndjson(strict_reqs)),
             stdout=out_strict,
         )
@@ -1775,7 +1783,7 @@ def test_stdio_mcp_p1a_out_of_band_approval_blocks_self_approved_writes(
 
     # 1. Ordinary --allow-write client writes a self-approved note + normal notes.
     rc, write_resps, _ = _run_stdio(
-        ["--allow-write"],
+        ["--allow-write", "--response-format", "full"],
         [
             {
                 "jsonrpc": "2.0",
@@ -2391,7 +2399,7 @@ def test_stdio_mcp_robustness_unknown_id_bool_unknown_arg_null_id_and_malformed_
             "method": "tools/call",
             "params": {
                 "name": "memory_get",
-                "arguments": {"memory_id": rec.id, "include_forgotten": "false"},
+                "arguments": {"memory_id": rec.id, "include_forgotten": "no"},
             },
         },
         {
@@ -2400,7 +2408,7 @@ def test_stdio_mcp_robustness_unknown_id_bool_unknown_arg_null_id_and_malformed_
             "method": "tools/call",
             "params": {
                 "name": "memory_export",
-                "arguments": {"include_blocks": "false"},
+                "arguments": {"include_blocks": 0},
             },
         },
         {

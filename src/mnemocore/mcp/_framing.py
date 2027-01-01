@@ -15,17 +15,32 @@ MAX_HEADER_BYTES = 16_384
 # RFC 7230 Content-Length is 1*DIGIT; anything else desyncs framing.
 _CONTENT_LENGTH_RE = re.compile(r"[0-9]{1,20}")
 MAX_DRAIN_BYTES = 2 * 1024 * 1024
+#: What is kept of each end of a message that is too large, to find its id.
+_END_BYTES = 1024
+_ID_MEMBER = rb'"id"\s*:\s*(-?[0-9]{1,18}|"[^"\\]{0,200}")\s*'
+# Only an id of the message itself counts, not one among its arguments: the first is
+# reached over plain members only, and after the last one the message ends.
+_FIRST_ID_RE = re.compile(
+    rb'\s*\{\s*(?:"(?:jsonrpc|method)"\s*:\s*"[^"\\]*"\s*,\s*)*' + _ID_MEMBER + rb"[,}]"
+)
+_LAST_ID_RE = re.compile(rb"(?<!\\)" + _ID_MEMBER + rb"\}\s*\Z")
 
 
 class PayloadTooLargeError(ValueError):
     """Raised when an incoming JSON-RPC line or Content-Length payload exceeds bounds."""
 
     def __init__(
-        self, message: str, *, framing: str = "ndjson", fatal: bool = False
+        self,
+        message: str,
+        *,
+        framing: str = "ndjson",
+        fatal: bool = False,
+        request_id: Any = None,
     ) -> None:
         super().__init__(message)
         self.framing = framing
         self.fatal = fatal
+        self.request_id = request_id
 
 
 class ProtocolParseError(ValueError):
@@ -61,14 +76,47 @@ def _is_valid_jsonrpc_id(value: Any) -> bool:
     return False
 
 
+class _Ends:
+    """The first and the last bytes of a message that is read past, not kept."""
+
+    def __init__(self, start: bytes = b"") -> None:
+        self.head = b""
+        self.tail = b""
+        self.add(start)
+
+    def add(self, chunk: bytes) -> None:
+        self.head += chunk[: _END_BYTES - len(self.head)]
+        self.tail = (self.tail + chunk[-_END_BYTES:])[-_END_BYTES:]
+
+    def request_id(self, *, to_the_end: bool) -> Any:
+        """Return the id of the message, or ``None`` if neither end shows it.
+
+        The SDKs for TypeScript and Python write the id last. *to_the_end* says
+        whether the message was read that far.
+        """
+        found = _FIRST_ID_RE.match(self.head)
+        if found is None and to_the_end:
+            found = _LAST_ID_RE.search(self.tail)
+        try:
+            return json.loads(found.group(1)) if found else None
+        except ValueError:  # No UTF-8.
+            return None
+
+
 def _drain_line(
-    stream: BinaryIO, *, max_drain: int = MAX_DRAIN_BYTES, chunk_size: int = 8192
+    stream: BinaryIO,
+    *,
+    max_drain: int = MAX_DRAIN_BYTES,
+    chunk_size: int = 8192,
+    ends: _Ends | None = None,
 ) -> bool:
     """Drain until newline or EOF, bounded by *max_drain* bytes."""
     drained = 0
     while drained < max_drain:
         to_read = min(chunk_size, max_drain - drained)
         chunk = stream.readline(to_read)
+        if ends is not None:
+            ends.add(chunk)
         if not chunk or chunk.endswith(b"\n"):
             return True
         drained += len(chunk)
@@ -81,6 +129,7 @@ def _drain_bytes(
     *,
     max_drain: int = MAX_DRAIN_BYTES,
     chunk_size: int = 8192,
+    ends: _Ends | None = None,
 ) -> bool:
     """Drain *count* bytes if within *max_drain*; otherwise abort immediately."""
     if count > max_drain:
@@ -90,6 +139,8 @@ def _drain_bytes(
         chunk = stream.read(min(remaining, chunk_size))
         if not chunk:
             return False
+        if ends is not None:
+            ends.add(chunk)
         remaining -= len(chunk)
     return True
 
@@ -132,13 +183,15 @@ def read_framed_message(
         if not first_line:
             return None
         if len(first_line) > max_payload_bytes:
+            ends = _Ends(first_line)
             drained = first_line.endswith(b"\n") or _drain_line(
-                stream, max_drain=drain_limit
+                stream, max_drain=drain_limit, ends=ends
             )
             raise PayloadTooLargeError(
                 f"Message line exceeds maximum size of {max_payload_bytes} bytes",
                 framing="ndjson",
                 fatal=not drained,
+                request_id=ends.request_id(to_the_end=drained),
             )
         # Some Windows clients open the stream with a byte order mark.
         first_line = first_line.removeprefix(b"\xef\xbb\xbf")
@@ -197,11 +250,15 @@ def read_framed_message(
             raise ProtocolParseError("Invalid Content-Length header", fatal=True)
         content_length = int(raw_length)
         if content_length > max_payload_bytes:
-            drained = _drain_bytes(stream, content_length, max_drain=drain_limit)
+            ends = _Ends()
+            drained = _drain_bytes(
+                stream, content_length, max_drain=drain_limit, ends=ends
+            )
             raise PayloadTooLargeError(
                 f"Content-Length {content_length} exceeds maximum of {max_payload_bytes} bytes",
                 framing="content-length",
                 fatal=not drained,
+                request_id=ends.request_id(to_the_end=drained),
             )
         body = _read_exact_bytes(stream, content_length)
         return body, "content-length"

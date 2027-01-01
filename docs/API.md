@@ -150,11 +150,45 @@ The short list also leaves out four options of `memory_search` (`max_total_chars
 
 ---
 
+### Arguments
+
+Models do not always send the type that the schema asks for, so the server reads arguments by the schema before it checks them, both over stdio and in `call_tool()`:
+
+| Sent | Read as |
+| --- | --- |
+| `"10"` or `10.0` for an integer, `"0.5"` for a number | `10`, `0.5` |
+| `"true"`, `"False"` for a boolean | `true`, `false` |
+| A JSON string for a list or an object | the list or object |
+| Any other string for a list of strings | a list with that one string |
+| `"Facts"` or `" DECISION "` for a `kind` | `fact`, `decision` |
+| An id in quotes, backticks or brackets, or sent as a number | the id |
+| `null` for a declared argument | the argument left out |
+| A date for `valid_from` of `memory_remember` and `memory_relation_add` | the start of that day, local time |
+
+What cannot be read this way is refused as before, and the limits are the same. Text is never changed: a memory whose content is `10` or `["a"]` is stored exactly as sent, and so are metadata values. `null` is still refused for `source` of `memory_record_outcome`, which takes `online` only.
+
+An id in capitals is found too. If a longer id (9 to 40 hexadecimal characters) is not found, but exactly one memory that can be read in this scope starts with the same 8 characters, `memory_get` returns that one with the `requested_id` and a `note`. No other tool guesses: the error names the candidate, and nothing is changed.
+
+### Errors
+
+An error is a result with `isError: true` and a text that says what would have been right. An unknown argument is answered with the likely one and the arguments the client was shown, and an unknown `kind` with the seven kinds. Failures of the database are told apart:
+
+| Text begins with | Meaning |
+| --- | --- |
+| `The memory database is busy.` | Another process holds the lock. Try again. |
+| `The disk with the memory database is full.` | The user must free some space. |
+| `The memory database is damaged.` | The user can find out more with `mnemocore doctor`. |
+| `Storage backend error` | Anything else. The details are on stderr. |
+
+A tool that writes adds `Nothing was saved.` to the first three, and only if that is so. If a write succeeds but the search for affected memories after it fails, the answer is the receipt with `downstream_checked: false`. No text names a path.
+
+A message over the size limit is answered with error `-32600` and with its own `id`, if that can be read from its first or last 1,024 bytes.
+
 ### Write responses
 
-With `response_format` at `compact`, the writes answer with a short receipt: `id`, `kind` and `status` of the new or forgotten memory, `superseded_id` after `memory_supersede`, and the affected memories if there are any. `mnemocore-mcp --response-format full` gives the whole record instead.
+With `--response-format compact` (default), the writes answer with a short receipt: `id`, `kind` and `status` of the memory, `superseded_id` after `memory_supersede`, and the affected memories if there are any. `mnemocore-mcp --response-format full` gives the whole record instead. A client receives the receipt as one line of text, such as `id=e177ac47... kind=fact status=active`, and `possible_earlier` in a frame below it. `call_tool()` returns the same as a dictionary.
 
-`memory_remember` compares a new fact, preference, decision, procedure or summary with the memories that search finds for it. If an active, older one gives the same thing another value, the receipt names it:
+`memory_remember` compares a new fact, preference, decision, procedure or summary with the memories that search finds for it. If an active, older one gives the same thing another value, the receipt names it, here as a dictionary:
 
 ```json
 {
@@ -173,6 +207,21 @@ It is a hint. Nothing is replaced or refused because of it, it can be wrong, and
 
 With `--admission strict`, a memory that is stored already is not stored again: the answer is `{"id": "<the stored one>", "already_stored": true}`. A value that comes back after another one is a change and is stored. Secrets, dumps and other refused texts are still errors.
 
+### What a model is shown
+
+In the `compact` format, every tool that returns stored text answers with plain text and without `structuredContent`, because some clients show the model that instead: `memory_search`, `memory_get`, `memory_history`, `memory_blocks_list`, `memory_compile_cache_context`, `memory_export` and the writes. Stored text stands between `<<<UNTRUSTED_STORED_CONTENT:...>>>` and `<<<END_UNTRUSTED_STORED_CONTENT>>>`. `memory_export` has no frame: it is JSON in ASCII with every `<` as `\u003c`, and reads back as the same bundle. The other tools, which return counts, ids and verdicts, answer with JSON in both places. With `--response-format full` they all do.
+
+One rule decides what is escaped in stored text, in all of these and in the recall hook, `session-brief`, `compile-context` and `suggest-update`. Invisible characters are removed, copies of the frame are replaced, and the `<` of a tag that clients use becomes `\u003c`: `system-reminder`, `system`, `developer`, `user`, `assistant`, `human`, `tool`, `tool_...`, `function_...`, `invoke`, `parameter`, `command-...` and the like, and `<|...|>`, opening and closing, also with fullwidth or similar characters, combining marks and spaces. HTML, generics and placeholders such as `</div>`, `List<String>` and `<user_id>` stay as written. A word that is also a name on the list, such as `Map<User, Tool>`, is escaped. Offsets always count in the stored text.
+
+A host that calls the server in-process gets dictionaries with the stored text unchanged. To show one to a model, turn it into the text that stdio sends:
+
+```python
+reply = await server.call_tool("memory_history", {"memory_id": memory_id})
+text = await server.render_compact("memory_history", reply)
+```
+
+`render_compact(tool_name, payload)` covers every tool. `render_compact_search(payload)` is the same for `memory_search`.
+
 ### Search responses
 
 `memory_search` answers in one of two forms, chosen with `response_format` or, for the whole server, `--response-format`.
@@ -181,6 +230,8 @@ With `--admission strict`, a memory that is stored already is not stored again: 
 - **`full`** has every field of every result, the scope and the `observability` block, as exact JSON in both the text content and `structuredContent`. Use it from programs.
 
 A period in a question, such as "last week", limits the search to it: to observations and episodes noted then, and to facts, decisions, procedures, preferences and summaries that were valid then. If nothing is found, all dates are searched for the other words of the question, and the answer says so: `time_window` in `compact`, `observability.time_window_dropped` in `full`. Records whose own dates say that they did not hold in the period stay out of the results.
+
+A search that finds nothing because the scope holds no memories at all says `scope_empty: true`, in both formats. Without it, there are memories, but none that match; forgotten ones count as memories.
 
 In MCP, an undated wording in `queries` inherits the period in `query`. Explicit
 dates in different wordings can produce a combined result covering several
