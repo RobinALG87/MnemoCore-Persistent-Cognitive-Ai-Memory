@@ -73,7 +73,7 @@ def test_a_value_that_was_set_back_is_shown_although_it_was_shown_before() -> No
     assert "is 30 bar" in _share(texts, times=range(7))[6]
 
 
-@pytest.mark.parametrize("total", [1_200, 3_600])
+@pytest.mark.parametrize("total", [1_200, 4_000])
 def test_short_lines_that_repeat_leave_room_for_others(total: int) -> None:
     old = "The pressure limit of the pump is 30 bar.\n" + CHAT
     new = "The pressure limit of the pump is 45 bar.\n"
@@ -104,7 +104,7 @@ def test_a_question_without_a_match_has_no_newest_answer() -> None:
     assert _share(texts, times=[1.0, 2.0]) == _share(texts)
 
 
-@pytest.mark.parametrize("total", [1_000, 1_200, 3_600])
+@pytest.mark.parametrize("total", [1_000, 1_200, 4_000])
 def test_the_newest_answer_stays_inside_the_budget(total: int) -> None:
     texts = [_log(30 + n, 40) for n in range(8)]
     shown = _share(texts, total, times=range(8))

@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -122,6 +123,25 @@ def test_a_memory_is_said_once_in_a_session(db: Path, tmp_path: Path) -> None:
     # The line with ids does not count as the memory.
     assert _run(db, _session(tmp_path, first, second), AGAIN) == second
     assert _run(db, _session(tmp_path, second), AGAIN) == _run(db, None, AGAIN)
+
+
+@pytest.mark.parametrize("digits", ["12345678" * 4, "1e900015" * 4])
+def test_an_id_that_looks_like_a_number_is_not_quoted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, digits: str
+) -> None:
+    path = tmp_path / "memory.db"
+    with monkeypatch.context() as patched:
+        ids = iter([UUID(digits)])
+        patched.setattr(
+            "mnemocore.agent_memory.sqlite_writes.uuid4",
+            lambda: next(ids, None) or uuid4(),
+        )
+        with SyncAgentMemory.open(path, scope=SCOPE) as memory:
+            assert memory.remember(FACT).id == digits
+
+    second = _run(path, _session(tmp_path, _run(path, None)), AGAIN)
+
+    assert f"{SHOWN_EARLIER} {digits[:8]}\n" in second
 
 
 def test_the_filter_can_be_turned_off(db: Path, tmp_path: Path) -> None:

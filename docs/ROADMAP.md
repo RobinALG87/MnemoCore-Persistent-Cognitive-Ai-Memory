@@ -21,8 +21,8 @@ packages to install for the core and no server to run.
 - **One database for every client,** `~/.mnemocore/memory.db`. Until now each way to start MnemoCore had a default of its own. `mnemocore adopt` copies older files there.
 - **Plugins** for Claude Code, Codex, Gemini CLI and Cursor. The first three show the model matching memories with each prompt, and the first two also pinned blocks and standing rules when a session starts.
 - **Shorter answers for the agent.** `memory_get` returns the passages that answer a question, and saving returns a short receipt.
-- **A recall hook for real prompts.** It finds the value that holds now also when the question stands among code, rules and logs, and it says a memory once in a session.
-- **Shorter searches with the newest answer first.** A search shows at most 3,600 characters instead of 6,000, and passages end where a sentence ends.
+- **A recall hook for real prompts.** It says nothing more often when no memory fits, searches each sentence and line of code by itself, and says a memory once in a session. It still finds fewer answers than a search by the agent.
+- **Shorter searches with the newest answer first.** A search shows at most 4,000 characters instead of 6,000, and passages end where a sentence ends.
 - **Calls that work the first time.** Arguments are accepted in the form that models send them, and an error says what was meant.
 - **Better matches** for file names and other exact names, for days in your own time zone, and in Japanese and Chinese. Searches in large stores take less time.
 - **`mnemocore repair` and `mnemocore setup`,** and short ids on the command line.

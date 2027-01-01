@@ -69,7 +69,7 @@ from mnemocore.mcp.v3_stdio import (
     DEFAULT_GUARANTEE_TOP,
     V3StdioMCPServer,
     _adaptive_time_map,
-    _format_header_value,
+    _format_field,
     _later_payload,
     _local_short_id_map,
     _render_entry_lines,
@@ -394,7 +394,7 @@ def _frame_entries(
             )
         )
     if repeated:
-        ids = " ".join(_format_header_value(id_map.get(i, i)) for i in repeated)
+        ids = " ".join(_format_field("id", id_map.get(i, i)) for i in repeated)
         lines.append(escape_tags(f"{_REPEATED} {ids}"))
     lines.append(_END)
     return "\n".join(lines) + "\n"
@@ -1119,12 +1119,12 @@ class _Search:
             self._answers(ask, hit.memory.content, words, extra)
             for hit, words, extra in zip(hits, evidence, keywords)
         ]
-        # A question with as many unknown words asks about something that is not stored;
+        # A question with more unknown words asks about something that is not stored;
         # in code they are only the words around the name.
         known = sum(self.counts.get(word, 0) > 0 for word in asked)
         if not any(passing) and (
             len(_CODE_SIGN.findall(ask)) >= _MIN_CODE_SIGNS
-            or (ask.endswith("?") and 2 * known > len(asked))
+            or (ask.endswith("?") and 2 * known >= len(asked))
         ):
             fts = self._runtime.fts_index
             passing = [

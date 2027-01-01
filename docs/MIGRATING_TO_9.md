@@ -125,7 +125,7 @@ Agents need no change: they read the new answers as they read the old ones. If a
 | `memory_remember` with a new value for something known | nothing | `possible_earlier` with the older memory, and how to connect the two |
 | `memory_supersede` | needs `content` | `content`, or `replacement_id` for an active memory of the same kind that is already saved. That memory gets a new id, and the answer names the old one as `forgotten_id` |
 | `memory_search`, compact | every field of `provenance`, and `valid_from` | only what says something: no default values, and no `valid_from` that equals `observed_at`. Ids in `derived_from` are short |
-| `memory_search`, length | at most 6,000 characters of stored text | at most 3,600, with the newest answer first. `--max-total-chars 6000` gives the old length |
+| `memory_search`, length | at most 6,000 characters of stored text | at most 4,000, with the newest answer first. `--max-total-chars 6000` gives the old length |
 | `memory_search`, times | UTC, as in `2026-12-31T23:30Z` | the time zone of the computer, named once in the answer. `--timezone UTC` gives the old form. `memory_get`, `memory_history` and the date in `possible_earlier` are still in UTC |
 | `memory_history`, memory blocks, `memory_compile_cache_context` | JSON, also as `structuredContent` | framed text. With `--response-format full`: JSON |
 | `memory_export` | JSON, also as `structuredContent` | the same JSON as text only. With `--response-format full`: both |
@@ -136,7 +136,7 @@ Agents need no change: they read the new answers as they read the old ones. If a
 
 **Long memories:** the first page shows less than before, so an answer further down is easier to miss. Agents are told to pass `query`. If your program reads whole memories, pass `max_chars: 0`.
 
-**Searches are shorter:** in our test, an agent saw about 1,100 tokens for each search instead of 1,600, and the first search showed the answer a little less often. It can read the rest with `memory_get`. If your tasks need more text at once, start the server with `--max-total-chars 6000`.
+**Searches are shorter:** in our test, an agent saw about 1,200 tokens for each search instead of 1,600, and the first search showed the answer a little less often. It can read the rest with `memory_get`. If your tasks need more text at once, start the server with `--max-total-chars 6000`.
 
 ---
 

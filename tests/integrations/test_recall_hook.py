@@ -1014,6 +1014,22 @@ def test_pasted_code_finds_a_subject_that_many_memories_are_about(
     assert "löpbandet" not in output
 
 
+def test_a_question_about_two_common_words_is_answered(tmp_path: Path) -> None:
+    """In Swedish a subject is often one word, and the question adds as many more."""
+    db = tmp_path / "memory.db"
+    others = ("bevattningen har starttid", "löpbandet har lutning")
+    notes = [f"Dag {n}: fakturajobbet har köstorlek {n}." for n in range(24, 40)]
+    _store(db, *notes, *(f"Dag {n}: {text} {n}." for n in range(16) for text in others))
+
+    asked = "Något är fel med fakturajobbet, kan det bero på köstorlek?"
+    _, output, _ = _run(db, _event(asked))
+    vague = "Är det fel, trasigt eller ur funktion med fakturajobbets köstorlek?"
+
+    assert "fakturajobbet har köstorlek" in output
+    assert "löpbandet" not in output
+    assert _run(db, _event(vague)) == (0, "", "")
+
+
 @pytest.mark.parametrize("name", ["splitVendorChunks", "split_vendor_chunks"])
 def test_a_rare_name_from_code_is_enough_by_itself(tmp_path: Path, name: str) -> None:
     db = tmp_path / "memory.db"

@@ -72,7 +72,7 @@ def test_the_documented_defaults_are_the_ones_in_use(db: Path) -> None:
     """Changing one of these changes what every installed client receives."""
     flags = build_parser().parse_args(["--db", str(db)])
     assert (flags.tools, flags.response_format) == ("core", "compact")
-    assert (flags.max_total_chars, flags.later_related) == (3_600, 2)
+    assert (flags.max_total_chars, flags.later_related) == (4_000, 2)
 
     line = "The kiln was fired at 1010 degrees and cooled over night. "
     with SyncAgentMemory.open(db, scope=SCOPE) as memory:
@@ -85,7 +85,7 @@ def test_the_documented_defaults_are_the_ones_in_use(db: Path) -> None:
     found, got = _with_server(db, act)
     (hit,) = found["results"]
     assert "trust" not in hit and "observability" not in found
-    assert 3_300 < len(hit["content"]) <= 3_600
+    assert 3_700 < len(hit["content"]) <= 4_000
     assert 3_900 < len(got["content"]) <= 4_000
 
 
