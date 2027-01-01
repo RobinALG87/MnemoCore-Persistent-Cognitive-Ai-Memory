@@ -19,7 +19,7 @@ from mnemocore.agent_memory.erasure import database_operation_lock
 from mnemocore.agent_memory.fts_rows import insert_fts_row
 from mnemocore.agent_memory.models import MemoryStatus
 from mnemocore.agent_memory.schema import _is_up_to_date
-from mnemocore.cli.adopt import ledger_holds
+from mnemocore.cli.adopt import ADOPT_FOLDER, ledger_holds
 from mnemocore.cli.doctor import _find_damage, _readonly_sqlite_uri, is_index_damage
 from mnemocore.cli.plain_errors import is_damage
 
@@ -138,10 +138,17 @@ def _save_copy(path: Path) -> Path:
 
 
 def copies_left(path: Path) -> list[str]:
-    """Return the copies that repairs of *path* left beside it, with all their text."""
+    """Return the copies beside *path* that hold all its text.
+
+    A repair leaves one on purpose, and an adopt that was killed leaves its own.
+    """
     path = path.resolve()
     pattern = f"{glob.escape(path.stem)}{_COPY_MARK}*{glob.escape(path.suffix)}"
-    return sorted(str(found) for found in path.parent.glob(pattern))
+    return sorted(
+        str(found)
+        for pattern in (pattern, f"{ADOPT_FOLDER}*/memory.db")
+        for found in path.parent.glob(pattern)
+    )
 
 
 def _rehearse(path: Path) -> tuple[str | None, int]:

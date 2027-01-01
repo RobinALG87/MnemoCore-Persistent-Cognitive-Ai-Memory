@@ -38,6 +38,7 @@ from mnemocore.cli.doctor import (
 from mnemocore.cli.setup_client import for_a_shell
 
 _ACTIVE = MemoryStatus.ACTIVE.value
+ADOPT_FOLDER = ".adopt-"
 _MARKED = (
     f"Each carries the mark '{IMPORTED_UNTRUSTED_CAVEAT}', because the file may "
     "come from someone else."
@@ -276,7 +277,7 @@ def adopt(
         )
     prepare_default_folder(target_db)
     target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".adopt-", dir=target.parent) as folder:
+    with tempfile.TemporaryDirectory(prefix=ADOPT_FOLDER, dir=target.parent) as folder:
         copy = Path(folder) / "memory.db"
         try:
             _checked_copy(old, copy, scope)

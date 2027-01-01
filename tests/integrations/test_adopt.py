@@ -8,6 +8,8 @@ import io
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -428,6 +430,24 @@ def _try_lock(handle: Any) -> None:
         import fcntl
 
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[attr-defined]
+
+
+def test_erase_names_the_copy_that_a_killed_adopt_left(
+    tmp_path: Path, old: Path
+) -> None:
+    target = tmp_path / "home" / "memory.db"
+    killed = (
+        "import os, sys; from mnemocore.cli import adopt, v3_cli; "
+        "adopt._put_in_place = lambda *_: os._exit(9); v3_cli.main(sys.argv[1:])"
+    )
+    command = [sys.executable, "-c", killed, "--db", str(target), "adopt", str(old)]
+    assert subprocess.run(command, timeout=60).returncode == 9
+    (copy,) = target.parent.glob(".adopt-*/memory.db")
+
+    (memory_id,) = _save(target, "The kiln code is 4417.")
+    code, output, _ = _run("--db", str(target), "erase", memory_id, "--yes")
+    assert code == 0
+    assert "still hold all text" in output and str(copy) in output
 
 
 def test_an_older_schema_is_upgraded_in_the_copy_only(tmp_path: Path) -> None:
