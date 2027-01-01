@@ -1,9 +1,7 @@
 """Bounded, exact-scope LRU cache for precomputed BinaryHDV record vectors.
 
-All entries are ephemeral projections keyed by
-``(record.id, record.updated_at.isoformat(), content_sha256, encoder_version)``
-so any content change, revision update, or encoder upgrade causes an automatic
-cache miss while preventing cross-scope leakage.
+An entry is only used for a record with the same id, ``updated_at`` and content,
+so a changed or revised record is encoded again and no scope sees another.
 """
 
 from __future__ import annotations
@@ -106,15 +104,6 @@ class ScopedHDVCache:
     def encoder_version(self) -> str:
         return self._encoder_version
 
-    @property
-    def _token_sets(self) -> dict[str, frozenset[str]]:
-        with self._lock:
-            return {
-                mid: entry[4]
-                for mid, entry in self._entries.items()
-                if entry[4] is not None
-            }
-
     def __len__(self) -> int:
         with self._lock:
             return len(self._entries)
@@ -137,11 +126,15 @@ class ScopedHDVCache:
             self._encoder_version,
         )
 
-    @staticmethod
-    def _entry_matches(entry: list[Any], record: MemoryRecord) -> bool:
-        return entry[0] is record or (
-            entry[1] == record.updated_at and entry[2] == record.content
-        )
+    def _fresh(self, record: MemoryRecord) -> list[Any] | None:
+        """Return the entry that was made from exactly *record*; needs the lock."""
+        entry = self._entries.get(record.id)
+        if entry is not None and (
+            entry[0] is record
+            or (entry[1] == record.updated_at and entry[2] == record.content)
+        ):
+            return entry
+        return None
 
     def get_or_encode(
         self,
@@ -151,44 +144,28 @@ class ScopedHDVCache:
     ) -> int:
         """Return the cached HDV vector for *record*, encoding only on a miss."""
         self._check_record(record)
-        mid = record.id
         with self._lock:
-            existing = self._entries.get(mid)
-            if existing is not None and self._entry_matches(existing, record):
-                self._entries.move_to_end(mid)
+            entry = self._fresh(record)
+            if entry is not None:
+                self._entries.move_to_end(record.id)
                 self._hits += 1
-                return int(existing[3])
-
+                return int(entry[3])
         if encode is None:
             from .retrieval import BinaryHDV
 
-            encoder: Callable[[str], int] = BinaryHDV.encode
-        else:
-            encoder = encode
-
-        vector = encoder(record.content)
-
+            encode = BinaryHDV.encode
+        vector = encode(record.content)
         with self._lock:
-            existing = self._entries.get(mid)
-            if existing is not None and self._entry_matches(existing, record):
-                self._entries.move_to_end(mid)
-                self._hits += 1
-                return int(existing[3])
-            self._misses += 1
-            self._entries[mid] = [
-                record,
-                record.updated_at,
-                record.content,
-                vector,
-                None,
-            ]
-            self._entries.move_to_end(mid)
-
+            entry = self._fresh(record)
+            if entry is None:
+                self._misses += 1
+                entry = [record, record.updated_at, record.content, vector, None]
+                self._entries[record.id] = entry
+            self._entries.move_to_end(record.id)
             while len(self._entries) > self._max_entries:
                 self._entries.popitem(last=False)
                 self._evictions += 1
-
-            return vector
+            return int(entry[3])
 
     def get_or_tokenize(
         self,
@@ -198,25 +175,19 @@ class ScopedHDVCache:
     ) -> frozenset[str]:
         """Return the cached lexical token set for *record*, tokenizing on a miss.
 
-        Token sets are only kept for records whose HDV vector is cached under
-        the same key, so they are bounded by ``max_entries`` and are evicted
-        or invalidated together with the vector.
+        Token sets are only kept for records whose HDV vector is cached, so they
+        are bounded by ``max_entries`` and leave together with the vector.
         """
         self._check_record(record)
-        mid = record.id
         with self._lock:
-            existing = self._entries.get(mid)
-            if (
-                existing is not None
-                and self._entry_matches(existing, record)
-                and existing[4] is not None
-            ):
-                return existing[4]
+            entry = self._fresh(record)
+            if entry is not None and entry[4] is not None:
+                return entry[4]
         tokens = tokenize(record.content)
         with self._lock:
-            existing = self._entries.get(mid)
-            if existing is not None and self._entry_matches(existing, record):
-                existing[4] = tokens
+            entry = self._fresh(record)
+            if entry is not None:
+                entry[4] = tokens
         return tokens
 
     def get_hdv_and_tokens(
@@ -226,51 +197,10 @@ class ScopedHDVCache:
         encode: Callable[[str], int] | None = None,
         tokenize: Callable[[str], frozenset[str]],
     ) -> tuple[int, frozenset[str]]:
-        """Return ``(hdv_vector, token_set)`` for *record* under one lock."""
-        self._check_record(record)
-        mid = record.id
-        vec: int | None = None
-        toks: frozenset[str] | None = None
-        with self._lock:
-            existing = self._entries.get(mid)
-            if existing is not None and self._entry_matches(existing, record):
-                self._entries.move_to_end(mid)
-                self._hits += 1
-                vec = int(existing[3])
-                toks = existing[4]
-                if toks is not None:
-                    return vec, toks
-
-        if vec is None:
-            if encode is None:
-                from .retrieval import BinaryHDV
-
-                encoder: Callable[[str], int] = BinaryHDV.encode
-            else:
-                encoder = encode
-            vec = encoder(record.content)
-        if toks is None:
-            toks = tokenize(record.content)
-
-        with self._lock:
-            existing = self._entries.get(mid)
-            if existing is not None and self._entry_matches(existing, record):
-                existing[4] = toks
-                self._entries.move_to_end(mid)
-                return int(existing[3]), toks
-            self._misses += 1
-            self._entries[mid] = [
-                record,
-                record.updated_at,
-                record.content,
-                vec,
-                toks,
-            ]
-            self._entries.move_to_end(mid)
-            while len(self._entries) > self._max_entries:
-                self._entries.popitem(last=False)
-                self._evictions += 1
-            return vec, toks
+        """Return ``(hdv_vector, token_set)`` for *record*."""
+        # The vector first: token sets are only kept beside one.
+        vector = self.get_or_encode(record, encode=encode)
+        return vector, self.get_or_tokenize(record, tokenize=tokenize)
 
     def get_many_hdv_and_tokens(
         self,
@@ -279,40 +209,21 @@ class ScopedHDVCache:
         encode: Callable[[str], int] | None = None,
         tokenize: Callable[[str], frozenset[str]],
     ) -> list[tuple[int, frozenset[str]]]:
-        """Batch lookup ``(hdv_vector, token_set)`` for *records* with minimal locking."""
-        out: list[tuple[int, frozenset[str]] | None] = [None] * len(records)
-        misses: list[int] = []
-        scope = self._scope
+        """Return the same for many *records*, with one lock for those in the cache."""
+        found: list[tuple[int, frozenset[str]] | None] = []
         with self._lock:
-            entries = self._entries
-            for idx, record in enumerate(records):
-                if not isinstance(record, MemoryRecord):
-                    raise TypeError("record must be a MemoryRecord")
-                if record.scope != scope:
-                    raise ExactScopeError(
-                        "record scope does not match the ScopedHDVCache scope"
-                    )
-                existing = entries.get(record.id)
-                if (
-                    existing is not None
-                    and (
-                        existing[0] is record
-                        or (
-                            existing[1] == record.updated_at
-                            and existing[2] == record.content
-                        )
-                    )
-                    and existing[4] is not None
-                ):
+            for record in records:
+                self._check_record(record)
+                entry = self._fresh(record)
+                if entry is not None and entry[4] is not None:
                     self._hits += 1
-                    out[idx] = (int(existing[3]), existing[4])
+                    found.append((int(entry[3]), entry[4]))
                 else:
-                    misses.append(idx)
-        for idx in misses:
-            out[idx] = self.get_hdv_and_tokens(
-                records[idx], encode=encode, tokenize=tokenize
-            )
-        return out  # type: ignore[return-value]
+                    found.append(None)
+        return [
+            pair or self.get_hdv_and_tokens(record, encode=encode, tokenize=tokenize)
+            for record, pair in zip(records, found)
+        ]
 
     def invalidate(self, memory_id: str) -> bool:
         """Remove *memory_id* from the cache if present."""

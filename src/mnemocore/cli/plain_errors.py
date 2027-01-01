@@ -36,7 +36,10 @@ _ADVICE = {
     _NOT_OPENED: "{db} cannot be opened. Check the path and the rights on it.",
 }
 #: Options of the library that have another name here.
-_OTHER_NAMES = {"similarity_threshold": "--similarity"}
+_OTHER_NAMES = {
+    "signing_key": "--signing-key-env",
+    "similarity_threshold": "--similarity",
+}
 _SCOPE_OPTIONS = ("db", "tenant", "user", "agent", "workspace")
 _SHORT_HEX = re.compile(r"[0-9a-f]{1,7}", re.IGNORECASE)
 
@@ -126,7 +129,9 @@ def _name_options(message: str, options: dict[str, str]) -> str:
     for name, option in {**options, **_OTHER_NAMES}.items():
         message = re.sub(rf"\b{name}=True\b", option, message)
         if "_" in name:
-            message = re.sub(rf"(?<![\w/\\.-])'?{name}\b'?", option, message)
+            message = re.sub(
+                rf"(?<![\w/\\.-])'?{name}\b(?:'|=(?=\s))?", option, message
+            )
     return message.replace(
         "a valid timezone-aware ISO-8601 string",
         "a time with its zone, such as 2026-05-01T09:00:00Z",

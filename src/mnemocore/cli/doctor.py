@@ -36,6 +36,7 @@ from mnemocore.agent_memory.hashchain import verify_chain, verify_commitments
 from mnemocore.agent_memory.models import MemoryScope, MemoryStatus
 from mnemocore.agent_memory.schema import SCHEMA_VERSION, _is_up_to_date
 from mnemocore.cli.plain_errors import is_damage
+from mnemocore.hybrid.fts_index import fts5_available
 
 _SLUG_UNSAFE_RE = re.compile(r"[^a-z0-9._-]+")
 _GIT_TIMEOUT_SECONDS = 3
@@ -124,15 +125,6 @@ def resolve_auto_workspace(cwd: str | Path | None = None) -> str:
     normalized = os.path.normcase(str(common_dir)).replace("\\", "/")
     digest = hashlib.sha256(os.fsencode(normalized)).hexdigest()[:8]
     return f"{slug}-{digest}"
-
-
-def _probe_fts5() -> bool:
-    try:
-        with closing(sqlite3.connect(":memory:")) as conn:
-            conn.execute("CREATE VIRTUAL TABLE _fts5_probe USING fts5(content)")
-            return True
-    except sqlite3.Error:
-        return False
 
 
 #: ``integrity_check`` reads the full-text index from SQLite 3.44 on.
@@ -239,14 +231,14 @@ def run_doctor(
         f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     )
     python_ok = sys.version_info >= (3, 10)
-    fts5_available = _probe_fts5()
+    has_fts5 = fts5_available()
     db_exists, db_size_bytes = _file_info(path)
     wal_exists, wal_size_bytes = _file_info(wal_path)
 
     warnings: list[str] = []
     if not python_ok:
         warnings.append("python_too_old")
-    if not fts5_available:
+    if not has_fts5:
         warnings.append("fts5_unavailable")
 
     schema_version: int | None = None
@@ -279,8 +271,7 @@ def run_doctor(
                 conn.row_factory = sqlite3.Row
                 # All checks see one snapshot, even during concurrent writes.
                 conn.execute("BEGIN")
-                uv_row = conn.execute("PRAGMA user_version").fetchone()
-                schema_version = int(uv_row[0]) if uv_row is not None else None
+                (schema_version,) = conn.execute("PRAGMA user_version").fetchone()
                 schema_ok = _is_up_to_date(conn, require_optional_indexes=False)
                 if not schema_ok:
                     warnings.append("schema_outdated")
@@ -289,62 +280,44 @@ def run_doctor(
                     warnings.append("database_damaged")
 
                 tables = {
-                    str(row[0])
-                    for row in conn.execute(
+                    name
+                    for (name,) in conn.execute(
                         "SELECT name FROM sqlite_master WHERE type = 'table'"
-                    ).fetchall()
+                    )
                 }
                 if "memories" in tables:
-                    for row in conn.execute(
+                    for status, kind, count in conn.execute(
                         """
-                        SELECT status, kind, COUNT(*) AS cnt
-                        FROM memories
-                        WHERE scope_key = ?
-                        GROUP BY status, kind
+                        SELECT status, kind, COUNT(*) FROM memories
+                        WHERE scope_key = ? GROUP BY status, kind
                         """,
                         (scope.scope_key,),
-                    ).fetchall():
-                        status_val = str(row["status"])
-                        kind_val = str(row["kind"])
-                        cnt = int(row["cnt"])
-                        by_status[status_val] = by_status.get(status_val, 0) + cnt
-                        bound_scope_total += cnt
-                        if status_val == MemoryStatus.ACTIVE.value:
-                            active_by_kind[kind_val] = (
-                                active_by_kind.get(kind_val, 0) + cnt
-                            )
-
-                    newest_row = conn.execute(
-                        """
-                        SELECT MAX(observed_at) AS newest
-                        FROM memories
-                        WHERE scope_key = ?
-                        """,
+                    ):
+                        # A damaged file can return bytes here, which JSON cannot hold.
+                        status, kind = str(status), str(kind)
+                        by_status[status] = by_status.get(status, 0) + count
+                        if status == MemoryStatus.ACTIVE.value:
+                            active_by_kind[kind] = count
+                    bound_scope_total = sum(by_status.values())
+                    (newest,) = conn.execute(
+                        "SELECT MAX(observed_at) FROM memories WHERE scope_key = ?",
                         (scope.scope_key,),
                     ).fetchone()
-                    if newest_row is not None and newest_row["newest"] is not None:
-                        newest_observed_at = str(newest_row["newest"])
-
-                    # Strictly CLI-only aggregate count: never exposes foreign
-                    # scope keys or stored text.
-                    other_row = conn.execute(
+                    newest_observed_at = None if newest is None else str(newest)
+                    # Counts only: the keys and the text of other scopes stay unseen.
+                    other_scopes_total, other_scopes_count = conn.execute(
                         """
-                        SELECT COUNT(*) AS cnt, COUNT(DISTINCT scope_key) AS scopes
-                        FROM memories
+                        SELECT COUNT(*), COUNT(DISTINCT scope_key) FROM memories
                         WHERE scope_key != ?
                         """,
                         (scope.scope_key,),
                     ).fetchone()
-                    if other_row is not None:
-                        other_scopes_total = int(other_row["cnt"])
-                        other_scopes_count = int(other_row["scopes"])
 
                 if "memory_blocks" in tables:
-                    blk_row = conn.execute(
+                    (blocks_count,) = conn.execute(
                         "SELECT COUNT(*) FROM memory_blocks WHERE scope_key = ?",
                         (scope.scope_key,),
                     ).fetchone()
-                    blocks_count = int(blk_row[0]) if blk_row is not None else 0
 
                 if "audit_journal" in tables:
                     chain_res = verify_chain(conn, scope.scope_key)
@@ -368,10 +341,11 @@ def run_doctor(
                         warnings.append("commitments_invalid")
 
                 if bound_scope_total == 0 and blocks_count == 0:
-                    if other_scopes_total > 0:
-                        warnings.append("scope_empty_other_scopes_present")
-                    else:
-                        warnings.append("scope_empty")
+                    warnings.append(
+                        "scope_empty_other_scopes_present"
+                        if other_scopes_total
+                        else "scope_empty"
+                    )
 
                 if (
                     deep
@@ -401,7 +375,7 @@ def run_doctor(
     fresh_install = not db_exists and db_source == "default"
     healthy = bool(
         python_ok
-        and fts5_available
+        and has_fts5
         and (db_exists or fresh_install)
         and db_error is None
         and damage is None
@@ -415,7 +389,7 @@ def run_doctor(
         "python_version": py_ver,
         "python_ok": python_ok,
         "sqlite_version": sqlite3.sqlite_version,
-        "fts5_available": fts5_available,
+        "fts5_available": has_fts5,
         "db_path": str(path),
         "db_source": db_source,
         "fresh_install": fresh_install,

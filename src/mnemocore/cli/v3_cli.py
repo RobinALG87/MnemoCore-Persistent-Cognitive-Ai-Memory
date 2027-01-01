@@ -61,7 +61,6 @@ from mnemocore._timezone import add_timezone_option, resolve_timezone
 from mnemocore._version import __version__
 from mnemocore.agent_memory import (
     AgentMemoryError,
-    BundleError,
     MemoryConflictError,
     MemoryKind,
     MemoryNotFoundError,
@@ -146,83 +145,59 @@ def _read_bounded_answers_text(answers_arg: str) -> str:
         raise ValueError(f"{answers_arg} must be valid UTF-8: {error}") from error
 
 
+def _connect_readonly(db_path: str) -> sqlite3.Connection:
+    return sqlite3.connect(doctor._readonly_sqlite_uri(db_path), uri=True, timeout=10)
+
+
 def _read_existing_scope_state_readonly(
     db_path: str, scope: MemoryScope, *, candidate_budget: int = 5_000
 ) -> tuple[list[dict[str, Any]], list[str], list[str]]:
-    """Inspect existing blocks & memories strictly read-only without creating/migrating."""
-    path = Path(db_path)
-    if not path.exists():
+    """Read existing blocks and memories without creating or migrating the database."""
+    if not Path(db_path).exists():
         return [], [], []
-    resolved = path.resolve()
-    uri = f"{resolved.as_uri()}?mode=ro"
     blocks: list[dict[str, Any]] = []
-    active_contents: list[str] = []
-    quarantined_contents: list[str] = []
-    try:
-        with closing(sqlite3.connect(uri, uri=True, timeout=10)) as conn:
-            conn.row_factory = sqlite3.Row
-            tables = {
-                str(row[0])
+    contents: dict[MemoryStatus, list[str]] = {
+        MemoryStatus.ACTIVE: [],
+        MemoryStatus.QUARANTINED: [],
+    }
+    with closing(_connect_readonly(db_path)) as conn:
+        conn.row_factory = sqlite3.Row
+        tables = {
+            row["name"]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        if "memory_blocks" in tables:
+            owner = (
+                "(SELECT owner_agent_id FROM memory_block_owners AS o "
+                "WHERE o.scope_key = b.scope_key AND o.label = b.label)"
+                if "memory_block_owners" in tables
+                else "NULL"
+            )
+            blocks = [
+                {**dict(row), "read_only": bool(row["read_only"])}
                 for row in conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type = 'table'"
-                ).fetchall()
-            }
-            if "memory_blocks" in tables:
-                if "memory_block_owners" in tables:
-                    block_rows = conn.execute(
+                    f"SELECT label, value, read_only, {owner} AS owner_agent_id "
+                    "FROM memory_blocks AS b WHERE scope_key = ?",
+                    (scope.scope_key,),
+                )
+            ]
+        if "memories" in tables:
+            for status, found in contents.items():
+                found.extend(
+                    row["content"]
+                    for row in conn.execute(
                         """
-                        SELECT b.label, b.value, b.read_only, o.owner_agent_id
-                        FROM memory_blocks AS b
-                        LEFT JOIN memory_block_owners AS o
-                          ON o.scope_key = b.scope_key AND o.label = b.label
-                        WHERE b.scope_key = ?
+                        SELECT content FROM memories
+                        WHERE scope_key = ? AND status = ?
+                        ORDER BY created_at DESC, id DESC
+                        LIMIT ?
                         """,
-                        (scope.scope_key,),
-                    ).fetchall()
-                else:
-                    block_rows = conn.execute(
-                        """
-                        SELECT label, value, read_only, NULL AS owner_agent_id
-                        FROM memory_blocks
-                        WHERE scope_key = ?
-                        """,
-                        (scope.scope_key,),
-                    ).fetchall()
-                for row in block_rows:
-                    blocks.append(
-                        {
-                            "label": row["label"],
-                            "value": row["value"],
-                            "read_only": bool(row["read_only"]),
-                            "owner_agent_id": row["owner_agent_id"],
-                        }
+                        (scope.scope_key, status.value, candidate_budget),
                     )
-            if "memories" in tables:
-                for row in conn.execute(
-                    """
-                    SELECT content FROM memories
-                    WHERE scope_key = ? AND status = ?
-                    ORDER BY created_at DESC, id DESC
-                    LIMIT ?
-                    """,
-                    (scope.scope_key, MemoryStatus.ACTIVE.value, candidate_budget),
-                ).fetchall():
-                    active_contents.append(str(row["content"]))
-                for row in conn.execute(
-                    """
-                    SELECT content FROM memories
-                    WHERE scope_key = ? AND status = ?
-                    ORDER BY created_at DESC, id DESC
-                    LIMIT ?
-                    """,
-                    (scope.scope_key, MemoryStatus.QUARANTINED.value, candidate_budget),
-                ).fetchall():
-                    quarantined_contents.append(str(row["content"]))
-    except sqlite3.Error as error:
-        raise AgentMemoryError(
-            f"failed to inspect existing database read-only: {error}"
-        ) from error
-    return blocks, active_contents, quarantined_contents
+                )
+    return blocks, contents[MemoryStatus.ACTIVE], contents[MemoryStatus.QUARANTINED]
 
 
 def _add_common_options(
@@ -271,6 +246,39 @@ def _add_language_option(parser: argparse.ArgumentParser) -> None:
             "Search profile. 'nordic' (or 'sv'/'no') links Swedish and Norwegian "
             "word forms (default: default)."
         ),
+    )
+
+
+def _add_max_depth_option(
+    parser: argparse.ArgumentParser, purpose: str = " for revision verdicts"
+) -> None:
+    parser.add_argument(
+        "--max-depth",
+        type=int,
+        default=DEFAULT_MAX_LINEAGE_DEPTH,
+        help=(
+            f"Maximum derivation lineage depth{purpose} "
+            f"(1..{MAX_LINEAGE_DEPTH}, default: {DEFAULT_MAX_LINEAGE_DEPTH})."
+        ),
+    )
+
+
+def _add_save_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--confidence",
+        type=float,
+        default=1.0,
+        help="Confidence score in [0.0, 1.0] (default: 1.0).",
+    )
+    parser.add_argument(
+        "--metadata",
+        default=None,
+        help="Optional JSON object string for memory metadata.",
+    )
+    parser.add_argument(
+        "--idempotency-key",
+        default=None,
+        help="Optional idempotency key for deduplicating writes.",
     )
 
 
@@ -423,22 +431,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=[k.value for k in MemoryKind],
         help="Memory kind (default: observation).",
     )
-    p_remember.add_argument(
-        "--confidence",
-        type=float,
-        default=1.0,
-        help="Confidence score in [0.0, 1.0] (default: 1.0).",
-    )
-    p_remember.add_argument(
-        "--metadata",
-        default=None,
-        help="Optional JSON object string for memory metadata.",
-    )
-    p_remember.add_argument(
-        "--idempotency-key",
-        default=None,
-        help="Optional idempotency key for deduplicating writes.",
-    )
+    _add_save_options(p_remember)
     p_remember.add_argument(
         "--source",
         action="append",
@@ -497,22 +490,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="ISO-8601 time at which the new value took effect (default: now).",
     )
     p_supersede.add_argument("--reason", default=None, help="Optional reason.")
-    p_supersede.add_argument(
-        "--confidence",
-        type=float,
-        default=1.0,
-        help="Confidence score in [0.0, 1.0] (default: 1.0).",
-    )
-    p_supersede.add_argument(
-        "--metadata",
-        default=None,
-        help="Optional JSON object string for memory metadata.",
-    )
-    p_supersede.add_argument(
-        "--idempotency-key",
-        default=None,
-        help="Optional idempotency key for deduplicating writes.",
-    )
+    _add_save_options(p_supersede)
 
     p_get = subparsers.add_parser("get", help="Show one memory.")
     _add_common_options(p_get, suppress_defaults=True)
@@ -574,15 +552,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=[k.value for k in MemoryKind],
         help="Optional memory kind filter.",
     )
-    p_recall.add_argument(
-        "--max-depth",
-        type=int,
-        default=DEFAULT_MAX_LINEAGE_DEPTH,
-        help=(
-            f"Maximum derivation lineage depth for revision verdicts "
-            f"(1..{MAX_LINEAGE_DEPTH}, default: {DEFAULT_MAX_LINEAGE_DEPTH})."
-        ),
-    )
+    _add_max_depth_option(p_recall)
 
     p_hook = subparsers.add_parser(
         "recall-hook",
@@ -659,15 +629,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=0,
         help="Pagination offset (default: 0).",
     )
-    p_list.add_argument(
-        "--max-depth",
-        type=int,
-        default=DEFAULT_MAX_LINEAGE_DEPTH,
-        help=(
-            f"Maximum derivation lineage depth for revision verdicts "
-            f"(1..{MAX_LINEAGE_DEPTH}, default: {DEFAULT_MAX_LINEAGE_DEPTH})."
-        ),
-    )
+    _add_max_depth_option(p_list)
 
     p_brief = subparsers.add_parser(
         "session-brief",
@@ -695,15 +657,7 @@ def build_parser() -> argparse.ArgumentParser:
             "(default: pinned blocks and standing rules only for prompt-cache stability)."
         ),
     )
-    p_brief.add_argument(
-        "--max-depth",
-        type=int,
-        default=DEFAULT_MAX_LINEAGE_DEPTH,
-        help=(
-            f"Maximum derivation lineage depth for revision verdicts "
-            f"(1..{MAX_LINEAGE_DEPTH}, default: {DEFAULT_MAX_LINEAGE_DEPTH})."
-        ),
-    )
+    _add_max_depth_option(p_brief)
 
     p_doctor = subparsers.add_parser(
         "doctor",
@@ -990,15 +944,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional caller model ID; records hidden for it are excluded.",
     )
-    p_compile.add_argument(
-        "--max-depth",
-        type=int,
-        default=DEFAULT_MAX_LINEAGE_DEPTH,
-        help=(
-            f"Maximum derivation lineage depth for revision verdicts "
-            f"(1..{MAX_LINEAGE_DEPTH}, default: {DEFAULT_MAX_LINEAGE_DEPTH})."
-        ),
-    )
+    _add_max_depth_option(p_compile)
     for _flag, _label in (
         ("max-pinned-bytes", "UTF-8 bytes for pinned core blocks"),
         ("max-pinned-lines", "lines for pinned core blocks"),
@@ -1043,15 +989,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_revalidate.add_argument(
         "--actor", default=None, help="Optional identifier of who revalidated."
     )
-    p_revalidate.add_argument(
-        "--max-depth",
-        type=int,
-        default=DEFAULT_MAX_LINEAGE_DEPTH,
-        help=(
-            f"Maximum derivation lineage depth (1..{MAX_LINEAGE_DEPTH}, "
-            f"default: {DEFAULT_MAX_LINEAGE_DEPTH})."
-        ),
-    )
+    _add_max_depth_option(p_revalidate, purpose="")
 
     p_trace = subparsers.add_parser(
         "trace-downstream",
@@ -1071,15 +1009,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="MEMORY_ID",
         help=f"One or more memory record IDs (at most {MAX_OBSERVATION_IDS} distinct).",
     )
-    p_observe.add_argument(
-        "--max-depth",
-        type=int,
-        default=DEFAULT_MAX_LINEAGE_DEPTH,
-        help=(
-            f"Maximum derivation lineage depth (1..{MAX_LINEAGE_DEPTH}, "
-            f"default: {DEFAULT_MAX_LINEAGE_DEPTH})."
-        ),
-    )
+    _add_max_depth_option(p_observe, purpose="")
 
     p_relation = subparsers.add_parser(
         "relation",
@@ -1152,11 +1082,8 @@ def build_parser() -> argparse.ArgumentParser:
     return root
 
 
-# Integrity commands must never create a database: on a mistyped or moved path
-# they would otherwise report a freshly created empty file as a valid chain
-# ("Chain valid=True entries=0") and exit 0.
 # These never create a database: on a mistyped path the answer would be an empty
-# bundle or "not found", which looks like a result.
+# bundle, "not found" or a valid chain of 0 entries, which looks like a result.
 _EXISTING_DB_REQUIRED_COMMANDS = frozenset(
     {
         "erase",
@@ -1196,10 +1123,9 @@ _SAVE_FIRST = "Save a first memory with 'mnemocore remember \"TEXT\"'."
 def _names_the_hook(words: Sequence[str]) -> bool:
     """Whether *words* were meant to run a hook command, misspelled or in one piece."""
     tokens = {token.lower() for word in words for token in word.split()}
-    return (
-        any("hook" in token or "brief" in token for token in tokens)
-        or bool(difflib.get_close_matches(_HOOK_COMMAND, tokens, cutoff=0.8))
-        or bool(difflib.get_close_matches(_BRIEF_COMMAND, tokens, cutoff=0.8))
+    return any("hook" in token or "brief" in token for token in tokens) or any(
+        difflib.get_close_matches(command, tokens, cutoff=0.8)
+        for command in (_HOOK_COMMAND, _BRIEF_COMMAND)
     )
 
 
@@ -1261,20 +1187,17 @@ def _resolve_common(
             )
         if args.command != "list":
             raise ValueError(f"there is no database at {db_path} yet. {_SAVE_FIRST}")
-    tenant = args.tenant if args.tenant is not None else "local"
-    user = args.user if args.user is not None else "default"
-    agent = args.agent if args.agent is not None else "default"
-    workspace = args.workspace
-    if workspace == "auto":
-        workspace = doctor.resolve_auto_workspace()
-    as_json = bool(args.json) if args.json is not None else False
     scope = MemoryScope(
-        tenant_id=tenant,
-        user_id=user,
-        agent_id=agent,
-        project_id=workspace,
+        tenant_id="local" if args.tenant is None else args.tenant,
+        user_id="default" if args.user is None else args.user,
+        agent_id="default" if args.agent is None else args.agent,
+        project_id=(
+            doctor.resolve_auto_workspace()
+            if args.workspace == "auto"
+            else args.workspace
+        ),
     )
-    return db_path, scope, as_json
+    return db_path, scope, bool(args.json)
 
 
 def _read_signing_key_from_env(env_var: str | None) -> str | None:
@@ -1395,6 +1318,30 @@ def _possible_earlier(
             f"{plain_errors.same_options(args)}. If both hold, do nothing."
         ),
     }
+
+
+def _scope_line(scope: MemoryScope) -> str:
+    return (
+        f"Scope: tenant={scope.tenant_id} user={scope.user_id} "
+        f"agent={scope.agent_id} workspace={scope.project_id or '-'}"
+    )
+
+
+def _downstream_warning(notice: Mapping[str, Any], memory_id: str) -> list[str]:
+    """Say which active memories were derived from the one that just changed."""
+    if not notice:
+        return []
+    return [
+        f"Warning: {notice['affected_downstream_total']} active derived "
+        f"memory record(s) depend on {memory_id} or an earlier value: "
+        + ", ".join(notice["affected_downstream_ids"])
+        + " (inspect or run 'mnemocore revalidate <id>')."
+    ]
+
+
+def _check_limit(limit: int, highest: int = _MAX_LIMIT) -> None:
+    if not 1 <= limit <= highest:
+        raise ValueError(f"--limit must be between 1 and {highest}")
 
 
 def _format_jsonl_records(records: Sequence[Mapping[str, Any]]) -> str:
@@ -1645,13 +1592,7 @@ def main(
                 f"Superseded {args.memory_id} -> {record.id}: "
                 + _marked_content(record.content)
             ]
-            if notice:
-                lines.append(
-                    f"Warning: {notice['affected_downstream_total']} active derived "
-                    f"memory record(s) depend on {args.memory_id} or an earlier value: "
-                    + ", ".join(notice["affected_downstream_ids"])
-                    + " (inspect or run 'mnemocore revalidate <id>')."
-                )
+            lines += _downstream_warning(notice, args.memory_id)
             _emit(
                 out,
                 {**serialize_record(record), "superseded_id": args.memory_id, **notice},
@@ -1686,13 +1627,7 @@ def main(
                 f"Forgot {record.id} (status={record.status.value}): hidden from recall; "
                 f"text remains in SQLite. Run 'mnemocore erase {record.id}' to physically erase it."
             ]
-            if notice:
-                lines.append(
-                    f"Warning: {notice['affected_downstream_total']} active derived "
-                    f"memory record(s) depend on {args.memory_id} or an earlier value: "
-                    + ", ".join(notice["affected_downstream_ids"])
-                    + " (inspect or run 'mnemocore revalidate <id>')."
-                )
+            lines += _downstream_warning(notice, args.memory_id)
             _emit(
                 out,
                 {**serialize_record(record), **notice},
@@ -1708,15 +1643,14 @@ def main(
             if not requested_ids or any(not mid for mid in requested_ids):
                 raise ValueError("MEMORY_ID values must be non-empty strings")
             if not args.yes:
-                uri = f"{Path(db_path).resolve().as_uri()}?mode=ro"
-                with closing(sqlite3.connect(uri, uri=True, timeout=10)) as conn:
+                with closing(_connect_readonly(db_path)) as conn:
                     placeholders = ",".join("?" for _ in requested_ids)
                     owned = {
                         str(row[0])
                         for row in conn.execute(
                             f"SELECT id FROM memories WHERE scope_key = ? AND id IN ({placeholders})",
                             (scope.scope_key, *requested_ids),
-                        ).fetchall()
+                        )
                     }
                     if owned != set(requested_ids):
                         raise MemoryNotFoundError(
@@ -1735,11 +1669,10 @@ def main(
                             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_blocks'"
                         ).fetchone()
                         if has_blocks is not None:
-                            row = conn.execute(
+                            (blocks_count,) = conn.execute(
                                 "SELECT COUNT(*) FROM memory_blocks WHERE scope_key = ?",
                                 (scope.scope_key,),
                             ).fetchone()
-                            blocks_count = int(row[0]) if row is not None else 0
                 payload = {
                     "dry_run": True,
                     "scope_key": scope.scope_key,
@@ -1792,8 +1725,7 @@ def main(
             return 0
 
         if args.command == "recall":
-            if not 1 <= args.limit <= _MAX_LIMIT:
-                raise ValueError(f"--limit must be between 1 and {_MAX_LIMIT}")
+            _check_limit(args.limit)
             max_depth = validate_max_lineage_depth(args.max_depth, "--max-depth")
             embedder, weight = local_search_options(args)
             with (
@@ -1857,8 +1789,7 @@ def main(
             return 0
 
         if args.command == _HOOK_COMMAND:
-            if not 1 <= args.limit <= _MAX_HOOK_LIMIT:
-                raise ValueError(f"--limit must be between 1 and {_MAX_HOOK_LIMIT}")
+            _check_limit(args.limit, _MAX_HOOK_LIMIT)
             low, high = recall_hook.MIN_OUTPUT_CHARS, recall_hook.MAX_OUTPUT_CHARS
             if not low <= args.max_chars <= high:
                 raise ValueError(f"--max-chars must be between {low} and {high}")
@@ -1942,8 +1873,7 @@ def main(
             return 0
 
         if args.command == "list":
-            if not 1 <= args.limit <= _MAX_LIMIT:
-                raise ValueError(f"--limit must be between 1 and {_MAX_LIMIT}")
+            _check_limit(args.limit)
             if args.offset < 0:
                 raise ValueError("--offset must be a non-negative integer")
             max_depth = validate_max_lineage_depth(args.max_depth, "--max-depth")
@@ -2075,8 +2005,7 @@ def main(
                 f"size={doctor_report['db_size_bytes']}B, wal={doctor_report['wal_size_bytes']}B, "
                 f"schema={doctor_report['schema_version']}/{doctor_report['expected_schema_version']})",
                 *doctor.format_database_choice(doctor_report),
-                f"Scope: tenant={scope.tenant_id} user={scope.user_id} "
-                f"agent={scope.agent_id} workspace={scope.project_id or '-'}",
+                _scope_line(scope),
                 f"Records in scope: {doctor_report['bound_scope_total']} | "
                 f"pinned blocks: {doctor_report['blocks_count']} | "
                 f"newest observed_at: {doctor_report['newest_observed_at'] or '-'}",
@@ -2147,8 +2076,7 @@ def main(
             with SyncAgentMemory.open(db_path, scope=scope) as memory:
                 payload = collect_stats_sync(memory, scope)
             lines = [
-                f"Scope: tenant={scope.tenant_id} user={scope.user_id} "
-                f"agent={scope.agent_id} workspace={scope.project_id or '-'}",
+                _scope_line(scope),
                 f"Total records: {payload['total']}",
                 "By status: "
                 + ", ".join(f"{k}={v}" for k, v in payload["by_status"].items()),
@@ -2171,33 +2099,14 @@ def main(
             )
 
             settings = DreamSettings.from_env()
-            similarity = (
-                args.similarity
-                if args.similarity is not None
-                else settings.similarity_threshold
-            )
-            batch_size = (
-                args.batch_size if args.batch_size is not None else settings.batch_size
-            )
-            max_clusters = (
-                args.max_clusters
-                if args.max_clusters is not None
-                else settings.max_clusters
-            )
-            include_superseded = (
-                bool(args.include_superseded)
-                if args.include_superseded is not None
-                else settings.include_superseded
-            )
-            model_name = (
-                args.model
-                if args.model is not None
-                else (settings.model or "gpt-4.1-nano")
-            )
-            max_usd = (
-                args.max_usd if args.max_usd is not None else settings.budget.max_usd
-            )
 
+            def chosen(option: Any, setting: Any) -> Any:
+                return setting if option is None else option
+
+            include_superseded = bool(
+                chosen(args.include_superseded, settings.include_superseded)
+            )
+            model_name = chosen(args.model, settings.model or "gpt-4.1-nano")
             try:
                 model_profile = resolve_model(model_name)
             except DreamProviderError as error:
@@ -2206,7 +2115,7 @@ def main(
             budget = DreamBudget(
                 max_input_tokens=settings.budget.max_input_tokens,
                 max_output_tokens=settings.budget.max_output_tokens,
-                max_usd=max_usd,
+                max_usd=chosen(args.max_usd, settings.budget.max_usd),
                 max_calls=settings.budget.max_calls,
             )
 
@@ -2232,9 +2141,11 @@ def main(
 
             plan = plan_dream(
                 records,
-                similarity_threshold=similarity,
-                batch_size=batch_size,
-                max_clusters=max_clusters,
+                similarity_threshold=chosen(
+                    args.similarity, settings.similarity_threshold
+                ),
+                batch_size=chosen(args.batch_size, settings.batch_size),
+                max_clusters=chosen(args.max_clusters, settings.max_clusters),
                 include_superseded=include_superseded,
                 model=model_profile,
                 max_records=candidate_budget,
@@ -2268,8 +2179,7 @@ def main(
                 ),
             }
             lines = [
-                f"Scope: tenant={scope.tenant_id} user={scope.user_id} "
-                f"agent={scope.agent_id} workspace={scope.project_id or '-'}",
+                _scope_line(scope),
                 f"Records considered: {plan.considered_records} "
                 f"(exact duplicates collapsed: {plan.skipped_exact_duplicates})",
                 f"Consolidatable clusters: {len(plan.clusters)} "
@@ -2341,21 +2251,18 @@ def main(
             else:
                 with _open_to_save(db_path, scope, err) as memory:
                     existing_blocks_live = memory.list_blocks()
-                    existing_contents = []
-                    quarantined_contents = []
-                    for status_filter, bucket in (
-                        (MemoryStatus.ACTIVE, existing_contents),
-                        (MemoryStatus.QUARANTINED, quarantined_contents),
-                    ):
-                        bucket.extend(
+                    existing_contents, quarantined_contents = (
+                        [
                             record.content
                             for record in list_all_sync(
                                 memory,
-                                status=status_filter,
+                                status=status,
                                 max_records=candidate_budget,
                                 page_size=500,
                             )
-                        )
+                        ]
+                        for status in (MemoryStatus.ACTIVE, MemoryStatus.QUARANTINED)
+                    )
                     onboarding_plan = plan_onboarding(
                         answers,
                         existing_blocks=existing_blocks_live,
@@ -2412,8 +2319,7 @@ def main(
                 "commitments": (None if commitments is None else asdict(commitments)),
             }
             lines = [
-                f"Scope: tenant={scope.tenant_id} user={scope.user_id} "
-                f"agent={scope.agent_id} workspace={scope.project_id or '-'}",
+                _scope_line(scope),
                 f"Planned writes: {onboarding_plan.writes} | "
                 f"skipped: {len(onboarding_plan.skipped)}",
             ]
@@ -2619,9 +2525,7 @@ def main(
                         if blocks
                         else ["No pinned blocks found."]
                     )
-                    _emit(out, payload, as_json=as_json, text_lines=lines)
-                    return 0
-                if args.blocks_command == "set":
+                elif args.blocks_command == "set":
                     block = memory.upsert_block(
                         args.label,
                         args.value,
@@ -2631,16 +2535,11 @@ def main(
                         caller_agent_id=scope.agent_id,
                     )
                     payload = serialize_block(block)
-                    _emit(
-                        out,
-                        payload,
-                        as_json=as_json,
-                        text_lines=[
-                            f"Set block {block.label!r} v{block.version} (read_only={block.read_only})"
-                        ],
-                    )
-                    return 0
-                if args.blocks_command == "append":
+                    lines = [
+                        f"Set block {block.label!r} v{block.version} "
+                        f"(read_only={block.read_only})"
+                    ]
+                else:
                     block = memory.append_block(
                         args.label,
                         args.text,
@@ -2648,19 +2547,12 @@ def main(
                         caller_agent_id=scope.agent_id,
                     )
                     payload = serialize_block(block)
-                    _emit(
-                        out,
-                        payload,
-                        as_json=as_json,
-                        text_lines=[
-                            f"Appended block {block.label!r} -> v{block.version}"
-                        ],
-                    )
-                    return 0
+                    lines = [f"Appended block {block.label!r} -> v{block.version}"]
+            _emit(out, payload, as_json=as_json, text_lines=lines)
+            return 0
 
         if args.command == "compile-context":
-            if not 1 <= args.limit <= _MAX_LIMIT:
-                raise ValueError(f"--limit must be between 1 and {_MAX_LIMIT}")
+            _check_limit(args.limit)
             max_depth = validate_max_lineage_depth(args.max_depth, "--max-depth")
             model_id = (
                 None
@@ -2707,13 +2599,7 @@ def main(
                 downstream = collect_active_downstream_sync(memory, args.memory_id)
             notice = downstream_notice_fields(downstream)
             lines = [f"Quarantined {record.id} (status={record.status.value})"]
-            if notice:
-                lines.append(
-                    f"Warning: {notice['affected_downstream_total']} active derived "
-                    f"memory record(s) depend on {args.memory_id} or an earlier value: "
-                    + ", ".join(notice["affected_downstream_ids"])
-                    + " (inspect or run 'mnemocore revalidate <id>')."
-                )
+            lines += _downstream_warning(notice, args.memory_id)
             _emit(
                 out,
                 {**serialize_record(record), **notice},
@@ -2743,17 +2629,12 @@ def main(
                 else validate_identifier_text(args.actor, "--actor")
             )
             with SyncAgentMemory.open(db_path, scope=scope) as memory:
-                if max_depth == DEFAULT_MAX_LINEAGE_DEPTH:
-                    revision = memory.revalidate(
-                        args.memory_id, reason=args.reason or "", actor=actor
-                    )
-                else:
-                    revision = memory.revalidate(
-                        args.memory_id,
-                        reason=args.reason or "",
-                        actor=actor,
-                        max_depth=max_depth,
-                    )
+                revision = memory.revalidate(
+                    args.memory_id,
+                    reason=args.reason or "",
+                    actor=actor,
+                    max_depth=max_depth,
+                )
             line = f"Revalidated {revision.memory_id}"
             if revision.eligibility_changed_since_review:
                 line = f"{line} {REVIEW_STALE_MARKER}"
@@ -2825,80 +2706,62 @@ def main(
                         valid_to=args.valid_to,
                         confidence=args.confidence,
                     )
-                    _emit(
-                        out,
-                        rel.to_dict(),
-                        as_json=as_json,
-                        text_lines=[
-                            f"Relation {rel.id}: {rel.source_id} -[{rel.relation_type}]-> {rel.target_id}"
-                        ],
-                    )
-                    return 0
-                if args.relation_command == "invalidate":
+                    payload = rel.to_dict()
+                    lines = [
+                        f"Relation {rel.id}: {rel.source_id} "
+                        f"-[{rel.relation_type}]-> {rel.target_id}"
+                    ]
+                elif args.relation_command == "invalidate":
                     rel = memory.invalidate_relation(
                         args.relation_id,
                         effective_at=args.effective_at,
                         reason=args.reason,
                     )
-                    _emit(
-                        out,
-                        rel.to_dict(),
-                        as_json=as_json,
-                        text_lines=[f"Invalidated relation {rel.id} at {rel.valid_to}"],
-                    )
-                    return 0
-                if args.relation_command == "supersede":
-                    prev_rel, curr_rel = memory.supersede_relation(
+                    payload = rel.to_dict()
+                    lines = [f"Invalidated relation {rel.id} at {rel.valid_to}"]
+                elif args.relation_command == "supersede":
+                    previous, current = memory.supersede_relation(
                         args.relation_id,
                         new_target_id=args.new_target,
                         effective_at=args.effective_at,
                         relation_type=args.relation_type,
                         confidence=args.confidence,
                     )
-                    _emit(
-                        out,
-                        {"previous": prev_rel.to_dict(), "current": curr_rel.to_dict()},
-                        as_json=as_json,
-                        text_lines=[
-                            f"Superseded {prev_rel.id} -> {curr_rel.id} ({curr_rel.target_id})"
-                        ],
-                    )
-                    return 0
-                if args.relation_command == "timeline":
-                    rels = memory.relation_timeline(
+                    payload = {
+                        "previous": previous.to_dict(),
+                        "current": current.to_dict(),
+                    }
+                    lines = [
+                        f"Superseded {previous.id} -> {current.id} ({current.target_id})"
+                    ]
+                else:
+                    relations = memory.relation_timeline(
                         memory_id=args.memory_id,
                         relation_type=args.relation_type,
                         valid_at=args.valid_at,
                         limit=args.limit,
                         offset=args.offset,
                     )
-                    _emit(
-                        out,
-                        {
-                            "scope_key": scope.scope_key,
-                            "count": len(rels),
-                            "relations": [r.to_dict() for r in rels],
-                        },
-                        as_json=as_json,
-                        text_lines=[
-                            f"{r.id}: {r.source_id} -[{r.relation_type}]-> {r.target_id} [{r.valid_from}, {r.valid_to})"
-                            for r in rels
-                        ]
-                        or ["No relations found."],
-                    )
-                    return 0
+                    payload = {
+                        "scope_key": scope.scope_key,
+                        "count": len(relations),
+                        "relations": [rel.to_dict() for rel in relations],
+                    }
+                    lines = [
+                        f"{rel.id}: {rel.source_id} -[{rel.relation_type}]-> "
+                        f"{rel.target_id} [{rel.valid_from}, {rel.valid_to})"
+                        for rel in relations
+                    ] or ["No relations found."]
+            _emit(out, payload, as_json=as_json, text_lines=lines)
+            return 0
 
         parser.error(f"Unknown command: {args.command}")
-        return 2
     except (
         AgentMemoryError,
-        BundleError,
-        FileNotFoundError,
         OSError,
         OverflowError,
         RecursionError,
         ValueError,
-        json.JSONDecodeError,
         sqlite3.Error,
     ) as exc:
         told = plain_errors.explain(exc, db_path=db_path, args=args, parser=parser)

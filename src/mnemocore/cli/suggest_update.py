@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from mnemocore._surface import serialize_scope
+from mnemocore.agent_memory._util import reject_surrogates
 from mnemocore.agent_memory.admission import _normalize_text, records_valid_at
 from mnemocore.agent_memory.client import AgentMemory
 from mnemocore.agent_memory.conflicts import (
@@ -44,15 +45,6 @@ _T = TypeVar("_T")
 _CANDIDATE_LIMIT = 32
 
 
-def _reject_surrogates(value: str, label: str) -> None:
-    try:
-        value.encode("utf-8")
-    except UnicodeEncodeError as error:
-        raise ValidationError(
-            f"{label} must not contain lone UTF-16 surrogates"
-        ) from error
-
-
 class _PreviewStore(SQLiteMemoryStore):
     """Keep the detector's recall and list workers on our read-only connection.
 
@@ -66,12 +58,7 @@ class _PreviewStore(SQLiteMemoryStore):
 
     async def _run(self, worker: Callable[..., _T], /, *args: Any, **kwargs: Any) -> _T:
         with _bind_connection(self._path, self._snapshot), _read_snapshot(self._path):
-            try:
-                return worker(self._path, *args, **kwargs)
-            except UnicodeEncodeError as error:
-                raise ValidationError(
-                    "text must not contain lone UTF-16 surrogates"
-                ) from error
+            return worker(self._path, *args, **kwargs)
 
 
 async def _matches(
@@ -122,15 +109,10 @@ async def _matches(
 def _current(
     conn: sqlite3.Connection, path: Path, scope: MemoryScope, mid: str, now: datetime
 ) -> MemoryRecord | None:
-    try:
-        row = conn.execute(
-            "SELECT * FROM memories WHERE scope_key = ? AND id = ? AND status = 'active'",
-            (scope.scope_key, mid),
-        ).fetchone()
-    except UnicodeEncodeError as error:
-        raise ValidationError(
-            "previous_id must not contain lone UTF-16 surrogates"
-        ) from error
+    row = conn.execute(
+        "SELECT * FROM memories WHERE scope_key = ? AND id = ? AND status = 'active'",
+        (scope.scope_key, mid),
+    ).fetchone()
     if row is None:
         return None
     record = _row_to_record(path, row, expected_scope=scope)
@@ -143,9 +125,8 @@ def preview(
     db_path: str | Path, scope: MemoryScope, content: str, *, previous_id: str | None
 ) -> dict[str, Any]:
     """Report one candidate or abstain. Never infer a replacement from a fragment."""
-    _reject_surrogates(content, "content")
-    if previous_id is not None:
-        _reject_surrogates(previous_id, "previous_id")
+    for name, text in (("content", content), ("previous_id", previous_id or "")):
+        reject_surrogates(text, "{} must not contain lone UTF-16 surrogates", name)
     if not content.strip() or len(content) > MAX_CONTENT_LENGTH:
         raise ValueError(
             f"Provide a nonblank correction up to {MAX_CONTENT_LENGTH} characters."
