@@ -27,7 +27,7 @@ flowchart TD
     CLI --> Py
     HTTP --> Py
 
-    subgraph Engine["Pure-Stdlib Cognitive Engine (v8.x)"]
+    subgraph Engine["Pure-Stdlib Cognitive Engine (v9.x)"]
         Admission["Admission Control<br/>AdmissionFilter"]
         Store["SQLiteMemoryStore<br/>Schema v3 + WAL"]
         Hybrid["HybridRetriever<br/>FTS5 BM25 + ScopedHDVCache + Bitemporal PPR"]
@@ -56,7 +56,7 @@ All state is persisted in a single local SQLite database (`SCHEMA_VERSION = 3`) 
 | Table | Purpose |
 | --- | --- |
 | `memories` | Current memory state (`id`, `scope_key`, `tenant_id`, `user_id`, `agent_id`, `project_id`, `session_id`, `kind`, `content`, `metadata_json`, `status`, `confidence`, `observed_at`, `valid_from`, `valid_to`, `created_at`, `updated_at`). Supersession bookkeeping (`superseded_at`, `previous_valid_to`) lives on `MemoryRecord`, not in this table. |
-| `memory_events` | Immutable append-only event log (`remembered`, `superseded`, `quarantined`, `forgotten`, `restored` are emitted; `reinforced` and `contradicted` are reserved and not emitted in 8.x) guarded by `UPDATE`/`DELETE` triggers. |
+| `memory_events` | Immutable append-only event log (`remembered`, `superseded`, `quarantined`, `forgotten`, `restored` are emitted; `reinforced` and `contradicted` are reserved and not emitted) guarded by `UPDATE`/`DELETE` triggers. |
 | `memory_lifecycle` | Bitemporal event-time and transaction-time intervals (`valid_from`, `valid_to`, `known_from`, `known_to`, `status`) enabling point-in-time (`known_at`, `as_of`) reconstruction. |
 | `memory_fts` | Standalone FTS5 virtual table (`tokenize='unicode61'`, `memory_id UNINDEXED`) with shadow tables for fast BM25 lexical candidate retrieval. |
 | `memory_relations` | Directed typed edges (`supersedes`, `derived_from`, `related`, etc.) scoped per `scope_key`. |

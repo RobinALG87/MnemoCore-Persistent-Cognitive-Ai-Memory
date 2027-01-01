@@ -47,6 +47,36 @@ def test_canonical_docs_match_package_version() -> None:
     assert f"## Current Status (`v{version}`)" in roadmap
 
 
+def test_install_lines_name_this_version_and_no_database_in_the_project() -> None:
+    """People copy these lines: an old pin reads another database than the plugins."""
+    pages = (
+        "README.md",
+        "spaces/hf_demo/README.md",
+        "spaces/hf_demo/app.py",
+        "spaces/hf_static/README.md",
+        "spaces/hf_static/index.html",
+    )
+    for page in pages:
+        text = _read(page)
+        pins = set(re.findall(r"mnemocore==([\w.]+)", text))
+        assert pins == {mnemocore.__version__}, page
+        assert "./memory.db" not in text, page
+        assert "mnemocore_v3.db" not in text, page
+
+
+def test_install_lines_in_the_guides_are_pinned_to_this_version() -> None:
+    """Without a version, uvx can go on using a stored one that reads another database."""
+    for page in (
+        "docs/AGENT_MEMORY_INTEGRATIONS.md",
+        "integrations/README.md",
+        "examples/mnemocore_demo.py",
+    ):
+        text = _read(page)
+        pins = set(re.findall(r"mnemocore==([\w.]+)", text))
+        assert pins == {mnemocore.__version__}, page
+        assert not re.search(r"""--from"?,? "?mnemocore[" ]""", text), page
+
+
 def test_export_surface_counts_match_code() -> None:
     stable_count = len(mnemocore.__all__)
     exp_count = len(experimental.__all__)
@@ -57,6 +87,7 @@ def test_export_surface_counts_match_code() -> None:
     assert f"len(mnemocore.__all__) == {stable_count}" in features
     assert f"{exp_count} names" in readme
     assert f"({exp_count} names)" in features
+    assert f"len(mnemocore.experimental.__all__) == {exp_count}" in _read("docs/API.md")
 
 
 def test_stability_policy_does_not_contradict_production_classifier() -> None:

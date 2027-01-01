@@ -157,7 +157,7 @@ There is **no `.env` loader**: nothing under `src/mnemocore` reads a `.env` file
 | `MNEMOCORE_DREAM_MAX_CLUSTERS` | `DreamSettings.from_env()` | Maximum clusters per plan (default `200`). |
 | `MNEMOCORE_DREAM_BATCH_SIZE` | `DreamSettings.from_env()` | Clusters per batch (default `16`). |
 | `MNEMOCORE_DREAM_INCLUDE_SUPERSEDED` | `DreamSettings.from_env()` | Also consider `SUPERSEDED` records as candidates (default off). |
-| `MNEMOCORE_DREAM_ALLOW_WRITE` | `DreamSettings.from_env()` | Parsed into `DreamSettings.allow_write` (default off). Reserved: nothing in 8.x writes consolidated memories. |
+| `MNEMOCORE_DREAM_ALLOW_WRITE` | `DreamSettings.from_env()` | Parsed into `DreamSettings.allow_write` (default off). Reserved: nothing writes consolidated memories. |
 | `OPENAI_API_KEY` | `OpenAICompatibleDreamer` | API key for the `openai-compat` dream provider, read when a request is made and no `api_key` was passed to `build_dreamer()` / `OpenAICompatibleDreamer`. Never read unless that provider is actually used. |
 | *(name you choose)* | `mnemocore export` / `import --signing-key-env VAR` | Holds the HMAC-SHA256 bundle signing key. The docs use `MNEMOCORE_BUNDLE_KEY` by convention; the CLI fails if the named variable is unset or empty. |
 

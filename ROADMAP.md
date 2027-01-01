@@ -2,16 +2,10 @@
 
 This file moved. The roadmap is maintained in one place:
 
-**→ [docs/ROADMAP.md](docs/ROADMAP.md)**
+**[docs/ROADMAP.md](docs/ROADMAP.md)**
 
-Quick status (`v8.4.0`): local-first, zero-dependency, bitemporal SQLite memory
-engine for AI agents (`dependencies = []`, SQLite schema v3, `3,272` offline
-tests) — exact-scope isolation, hash-chained audit, physical `erase()`,
-submodular context packing, compact plain-text MCP search, `session-brief`,
-`doctor --deep`, `suggest-update`, `history` / `memory_history`, opt-in
-`--semantic` local embeddings, `weak_match`, `--workspace auto`, CLI and
-portable verified bundles. Conformal abstention, contradiction detection,
-dreamer model execution, and sleep-with-ground-truth live in
-`mnemocore.experimental`.
-See [`docs/ROADMAP.md`](docs/ROADMAP.md) for current channel status and
+Quick status: `9.0.0` is being prepared and is not released. The published
+version is `8.4.0`. 9.0 gives every client the same database, adds plugins for
+Claude Code, Codex, Gemini CLI and Cursor, and shortens what the agent reads.
+See [Migrating to MnemoCore 9](docs/MIGRATING_TO_9.md) for what changes and
 [`CHANGELOG.md`](CHANGELOG.md) for the full release record.

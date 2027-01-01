@@ -8,24 +8,51 @@ sdk_version: 5.9.1
 app_file: app.py
 pinned: false
 license: mit
-short_description: Interactive demo of MnemoCore v8.4.0 zero-dep SQLite AI agent memory
+short_description: Try MnemoCore 9.0.0, local memory for coding agents
 ---
 
 # MnemoCore Interactive Demo
 
-Live interactive sandbox for **[MnemoCore v8.4.0](https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory)** — a local-first, zero-dependency, bitemporal SQLite memory engine for AI agents.
+Try **[MnemoCore 9.0.0](https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory)**: long-term memory for coding agents, in one SQLite file. It saves, finds, corrects and erases memories without calling a model, and the core needs only Python 3.10 or newer.
+
+This demo runs the real library. Each browser session has a database of its own in a temporary folder:
+
+1. **Remember, replace and search.** A replaced value stops answering and stays in the history.
+2. **Context for the prompt cache.** Pinned blocks and older notes keep their place, so the start of the prompt does not change between turns.
+3. **Sources, quarantine and erasing.** Notes carry the trust of their sources, and `erase` removes the text from the file while the journal stays valid.
+4. **Connect your agent.** Configurations to copy.
+
+## Install
+
+```bash
+claude plugin marketplace add RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory
+claude plugin install mnemocore@mnemocore
+```
+
+There are plugins for Codex, Gemini CLI and Cursor too. For any other MCP client:
+
+```json
+{
+  "mcpServers": {
+    "mnemocore": {
+      "command": "uvx",
+      "args": [
+        "--from", "mnemocore==9.0.0", "python", "-I", "-m", "mnemocore", "mcp",
+        "--allow-write", "--admission=strict"
+      ]
+    }
+  }
+}
+```
+
+For the command line and Python:
 
 ```bash
 pip install mnemocore
+mnemocore doctor
 ```
 
-- **GitHub:** [RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory](https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory)
+Everything uses one database, `~/.mnemocore/memory.db`, unless `--db` or `MNEMOCORE_DB` names another. Leave out `--allow-write` for a server that only reads.
+
+- **Guide and limits:** [README](https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory#readme)
 - **PyPI:** [pypi.org/project/mnemocore](https://pypi.org/project/mnemocore/)
-- **Zero core dependencies:** Pure Python 3.10+ standard library + SQLite FTS5. No Docker, no external vector DB, no daemon.
-
-Each browser session runs against its own ephemeral SQLite database inside a temporary directory and lets you explore:
-
-1. **Remember, Supersede & Hybrid Recall (~4 ms):** FTS5 BM25 + cached 256-bit BinaryHDV retrieval with channel-specific abstention and kind-aware decay.
-2. **Prompt-Cache-Stable Context Compiler:** Append-only prefix stability (`100%` preserved ratio across turns) with `<25 KiB / 200-line` pinned blocks and `CACHE_BREAKPOINT_MARKER`.
-3. **OWASP ASI06 Provenance Taint, Quarantine & Cryptographic GDPR Erase:** Monotonic taint propagation, transitive blast-radius tracing, and raw-byte physical erasure preserving hash-chain integrity.
-4. **Zero-Daemon Stdio MCP Config:** Copy-paste read-only-by-default configs for Claude Code and OpenAI Codex.

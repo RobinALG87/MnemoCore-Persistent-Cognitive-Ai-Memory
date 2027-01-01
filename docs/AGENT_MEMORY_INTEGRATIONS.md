@@ -139,14 +139,15 @@ Using `uvx` (no global install needed) or a local `mnemocore-mcp` binary:
     "mnemocore": {
       "command": "uvx",
       "args": [
-        "--from", "mnemocore", "mnemocore-mcp", "--admission=strict"
+        "--from", "mnemocore==9.0.0", "python", "-I", "-m", "mnemocore", "mcp",
+        "--admission=strict"
       ]
     }
   }
 }
 ```
 
-If you already installed `mnemocore` into your environment, replace `"command": "uvx"` and the first two args with `"command": "mnemocore-mcp"`.
+If you already installed `mnemocore` into your environment, use `"command": "mnemocore-mcp"` and keep only `"--admission=strict"` in `args`.
 
 - **One memory:** without `--db` and scope options, the server uses the database and the scope of the CLI, the hooks and the other clients. Scopes are exact: with `--agent cursor` here, Cursor has a memory of its own. If you name a file, use an absolute path, so that a start from a subfolder does not open another one. On Windows, use forward slashes (or escaped `\\`) in JSON.
 - **Read-only by default:** Without `--allow-write`, the agent can search, inspect history, and verify commitments, but cannot mutate or delete stored memories.
@@ -179,7 +180,7 @@ Without a configured `scope_authorizer`, all `/v3/memories` routes fail closed w
 
 ---
 
-## 6. OpenAI Agents SDK and Pydantic AI
+## 7. OpenAI Agents SDK and Pydantic AI
 
 Both frameworks can start a stdio MCP server, so they need no adapter from MnemoCore: the agent gets the same search, limits and warnings as any other MCP client. **These examples have not been run here against the real packages**, so check the class and argument names against the version you install.
 

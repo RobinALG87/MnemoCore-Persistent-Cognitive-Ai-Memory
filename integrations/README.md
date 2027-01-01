@@ -2,7 +2,7 @@
 
 Connect MnemoCore's persistent bitemporal memory to your AI coding tools.
 
-MnemoCore (`v8.4.0`) ships **zero-daemon** surfaces that run directly against a local
+MnemoCore (`v9.0.0`) ships **zero-daemon** surfaces that run directly against a local
 SQLite file — no REST server, no API key, no Docker required:
 
 | Surface | Where it lives | What it is |
@@ -71,7 +71,7 @@ Read-only by default, so a new database stays empty until something else fills i
 <!-- END GENERATED: mcp-tools -->
 
 `--admission=strict` is the pre-write admission gate. Without `--db` and scope options, the server, the CLI and the hooks share one database (see [Which database](../docs/CLI.md#which-database)); if you give one of them an option like that, give it to all. Without
-`mnemocore-mcp` on `PATH`, run `uvx --from mnemocore mnemocore-mcp` or `python -m mnemocore.mcp.v3_stdio` with
+`mnemocore-mcp` on `PATH`, run `uvx --from mnemocore==9.0.0 python -I -m mnemocore mcp` or `python -m mnemocore.mcp.v3_stdio` with
 `PYTHONPATH=src`.
 
 ## 2. v3 CLI (`mnemocore`)

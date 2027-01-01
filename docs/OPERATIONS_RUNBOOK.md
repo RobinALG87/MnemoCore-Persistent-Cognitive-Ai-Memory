@@ -98,7 +98,7 @@ mnemocore --db ./restored.db verify
 ## 5. Upgrade & Rollback
 
 1. **Pre-upgrade:** Take a verified online backup (Section 2) and record `mnemocore --db ./memory.db manifest --json`.
-2. **Schema v3 compatibility:** All `v7.x` and `v8.x` releases keep `SCHEMA_VERSION == 3` frozen. Opening an existing Schema v3 database requires no destructive migration.
+2. **Schema v3 compatibility:** All `v7.x`, `v8.x` and `v9.x` releases keep `SCHEMA_VERSION == 3` frozen. Opening an existing Schema v3 database requires no destructive migration.
 3. **Fail-closed version guard:** If an older binary encounters a newer `PRAGMA user_version`, opening fails closed with `StorageError` rather than silently corrupting rows.
 4. **Rollback:** Stop writers, restore the pre-upgrade snapshot (Section 3), remove `<db>.hybrid.db*`, downgrade the wheel (`pip install mnemocore==<prev>`), and run `mnemocore --db ./memory.db verify`.
 
