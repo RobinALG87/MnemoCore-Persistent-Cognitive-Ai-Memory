@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import os
-import subprocess
 from pathlib import Path
-from typing import Any
 
 from .errors import ValidationError
 
@@ -115,56 +113,150 @@ def _current_windows_user_sid(error_cls: type[Exception] = ValidationError) -> s
         kernel32.CloseHandle(token)
 
 
+def _set_windows_bundle_acl(path: Path, sid: str) -> None:
+    """Replace the entire DACL, including pre-existing explicit grants."""
+    import ctypes
+    from ctypes import wintypes as wt
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    security = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined]
+    ptr = ctypes.c_void_p
+    kernel.CreateFileW.argtypes = [
+        wt.LPCWSTR,
+        wt.DWORD,
+        wt.DWORD,
+        ptr,
+        wt.DWORD,
+        wt.DWORD,
+        wt.HANDLE,
+    ]
+    kernel.CreateFileW.restype = wt.HANDLE
+    kernel.CloseHandle.argtypes = [wt.HANDLE]
+    kernel.LocalFree.argtypes = [ptr]
+    kernel.LocalFree.restype = ptr
+    convert = security.ConvertStringSecurityDescriptorToSecurityDescriptorW
+    convert.argtypes = [wt.LPCWSTR, wt.DWORD, ctypes.POINTER(ptr), ptr]
+    convert.restype = wt.BOOL
+    get_acl = security.GetSecurityDescriptorDacl
+    get_acl.argtypes = [
+        ptr,
+        ctypes.POINTER(wt.BOOL),
+        ctypes.POINTER(ptr),
+        ctypes.POINTER(wt.BOOL),
+    ]
+    get_acl.restype = wt.BOOL
+    security.SetSecurityInfo.argtypes = [
+        wt.HANDLE,
+        wt.DWORD,
+        wt.DWORD,
+        ptr,
+        ptr,
+        ptr,
+        ptr,
+    ]
+    security.SetSecurityInfo.restype = wt.DWORD
+    security.GetSecurityInfo.argtypes = [
+        wt.HANDLE,
+        wt.DWORD,
+        wt.DWORD,
+        ptr,
+        ptr,
+        ctypes.POINTER(ptr),
+        ptr,
+        ctypes.POINTER(ptr),
+    ]
+    security.GetSecurityInfo.restype = wt.DWORD
+    get_control = security.GetSecurityDescriptorControl
+    get_control.argtypes = [ptr, ctypes.POINTER(wt.WORD), ctypes.POINTER(wt.DWORD)]
+    get_control.restype = wt.BOOL
+    get_info = security.GetAclInformation
+    get_info.argtypes = [ptr, ptr, wt.DWORD, wt.DWORD]
+    get_info.restype = wt.BOOL
+
+    def entries(value: ctypes.c_void_p) -> bytes:
+        # ACL_SIZE_INFORMATION gives bytes in use, excluding allocator padding.
+        info = (wt.DWORD * 3)()
+        if not value.value or not get_info(value, info, ctypes.sizeof(info), 2):
+            raise OSError("cannot read bundle ACL")
+        # Skip the fixed ACL header (revision, allocated size, count, padding).
+        if info[0] != 1 or info[1] <= 8:
+            raise OSError("expected a single bundle permission")
+        return ctypes.string_at(value.value + 8, info[1] - 8)
+
+    descriptor = ptr()
+    if not convert(f"D:P(A;;FA;;;{sid})", 1, ctypes.byref(descriptor), None):
+        raise ctypes.WinError()  # type: ignore[attr-defined]
+    try:
+        present, defaulted, acl = wt.BOOL(), wt.BOOL(), ptr()
+        if not get_acl(
+            descriptor,
+            ctypes.byref(present),
+            ctypes.byref(acl),
+            ctypes.byref(defaulted),
+        ):
+            raise ctypes.WinError()  # type: ignore[attr-defined]
+        if not present.value or not acl.value:
+            raise OSError("missing bundle DACL")
+        # READ_CONTROL | WRITE_DAC, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT. Do not follow
+        # a link substituted between the symlink check and opening the file.
+        handle = kernel.CreateFileW(str(path), 0x60000, 0, None, 3, 0x00200000, None)
+        if handle == wt.HANDLE(-1).value:
+            raise ctypes.WinError()  # type: ignore[attr-defined]
+        try:
+            # SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION
+            result = security.SetSecurityInfo(
+                handle, 1, 0x80000004, None, None, acl, None
+            )
+            if result:
+                raise ctypes.WinError(result)  # type: ignore[attr-defined]
+            # Some filesystems report success without applying permissions.
+            actual, saved = ptr(), ptr()
+            result = security.GetSecurityInfo(
+                handle,
+                1,
+                4,
+                None,
+                None,
+                ctypes.byref(actual),
+                None,
+                ctypes.byref(saved),
+            )
+            if result:
+                raise ctypes.WinError(result)  # type: ignore[attr-defined]
+            try:
+                control, revision = wt.WORD(), wt.DWORD()
+                if not get_control(
+                    saved, ctypes.byref(control), ctypes.byref(revision)
+                ):
+                    raise ctypes.WinError()  # type: ignore[attr-defined]
+                if not control.value & 0x1000 or entries(actual) != entries(acl):
+                    raise OSError("bundle ACL was not applied")
+            finally:
+                kernel.LocalFree(saved)
+        finally:
+            kernel.CloseHandle(handle)
+    finally:
+        kernel.LocalFree(descriptor)
+
+
 def restrict_bundle_file_permissions(
     path: Path,
     *,
     error_cls: type[Exception] = ValidationError,
-    sid_resolver: Any = None,
-    run_fn: Any = None,
-    os_mod: Any = None,
 ) -> None:
     """Restrict an exported bundle file to the current user only."""
-    active_os = os if os_mod is None else os_mod
-    active_run = subprocess.run if run_fn is None else run_fn
     if path.is_symlink():
         raise error_cls(f"bundle path must not be a symlink: {path}")
-    if active_os.name == "nt":
-        sid = (
-            sid_resolver()
-            if sid_resolver is not None
-            else _current_windows_user_sid(error_cls=error_cls)
-        )
-        system_root = active_os.environ.get("SystemRoot", r"C:\Windows")
-        icacls_exe = Path(system_root) / "System32" / "icacls.exe"
+    if os.name == "nt":
         try:
-            result = active_run(
-                [
-                    str(icacls_exe),
-                    str(path),
-                    "/L",
-                    "/inheritance:r",
-                    "/grant:r",
-                    f"*{sid}:F",
-                ],
-                capture_output=True,
-                text=True,
-                errors="replace",
-                check=False,
-                timeout=15,
-            )
-        except (OSError, subprocess.TimeoutExpired) as error:
+            _set_windows_bundle_acl(path, _current_windows_user_sid(error_cls))
+        except (AttributeError, OSError) as error:
             raise error_cls(
                 f"failed to restrict bundle file ACLs on Windows for {path}: {error}"
             ) from error
-        if result.returncode != 0:
-            detail = (result.stderr or result.stdout or "").strip()
-            raise error_cls(
-                f"failed to restrict bundle file ACLs on Windows for {path}: "
-                f"{detail or 'icacls exited with code ' + str(result.returncode)}"
-            )
         return
     try:
         if path.exists():
-            active_os.chmod(path, 0o600)
+            os.chmod(path, 0o600)
     except OSError:
         pass

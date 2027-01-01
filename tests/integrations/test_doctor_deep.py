@@ -19,6 +19,34 @@ from mnemocore.cli.v3_cli import main
 SCOPE = MemoryScope(user_id="default", agent_id="default")
 
 
+def test_doctor_survives_wal_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "store.db"
+    with SyncAgentMemory.open(db, scope=SCOPE) as mem:
+        mem.remember("A committed observation")
+
+    # Model the last writer closing immediately after the first WAL stat.
+    wal = Path(f"{db}-wal")
+    original_stat = Path.stat
+    snapshot = db.stat()
+    reads = 0
+
+    def stat_once(path: Path, **kwargs):
+        nonlocal reads
+        if path == wal:
+            reads += 1
+            if reads > 1:
+                raise FileNotFoundError(wal)
+            return snapshot
+        return original_stat(path, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat_once)
+    report = doctor.run_doctor(db, SCOPE, deep=True)
+    assert report["healthy"] and report["bound_scope_total"] == 1
+    assert report["wal_exists"] and report["wal_size_bytes"] == snapshot.st_size
+
+
 def test_deep_review_is_scoped_read_only_and_content_free(tmp_path: Path) -> None:
     db = tmp_path / "store.db"
     text = "PrivateWidget primary region is us-east-1"

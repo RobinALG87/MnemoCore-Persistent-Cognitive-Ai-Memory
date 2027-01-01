@@ -21,6 +21,7 @@ import hashlib
 import os
 import re
 import sqlite3
+import stat
 import subprocess
 import sys
 from contextlib import closing
@@ -140,6 +141,15 @@ def _find_damage(conn: sqlite3.Connection) -> str | None:
     return None if answer == "ok" else answer
 
 
+def _file_info(path: Path) -> tuple[bool, int]:
+    # SQLite can unlink the WAL between is_file() and a second stat().
+    try:
+        info = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False, 0
+    return (True, info.st_size) if stat.S_ISREG(info.st_mode) else (False, 0)
+
+
 def run_doctor(
     db_path: str | Path, scope: MemoryScope, *, deep: bool = False
 ) -> dict[str, Any]:
@@ -151,10 +161,8 @@ def run_doctor(
     )
     python_ok = sys.version_info >= (3, 10)
     fts5_available = _probe_fts5()
-    db_exists = path.is_file()
-    db_size_bytes = path.stat().st_size if db_exists else 0
-    wal_exists = wal_path.is_file()
-    wal_size_bytes = wal_path.stat().st_size if wal_exists else 0
+    db_exists, db_size_bytes = _file_info(path)
+    wal_exists, wal_size_bytes = _file_info(wal_path)
 
     warnings: list[str] = []
     if not python_ok:

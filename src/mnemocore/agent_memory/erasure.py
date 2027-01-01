@@ -999,7 +999,9 @@ def physically_erase_proposals(
     and atomic ``os.replace()``.
     """
     remove_stale_erasure_files(path)
-    temporary = path.with_name(f".{path.name}.erase-proposals-{uuid4().hex}.tmp")
+    # Share the regular erasure naming scheme so SQLite has room for its
+    # -journal suffix on Windows. Cleanup still recognizes older proposal files.
+    temporary = path.with_name(f".{path.name}.erase-{uuid4().hex}.tmp")
     try:
         with closing(sqlite3.connect(path, timeout=10)) as checkpoint_conn:
             checkpoint = checkpoint_conn.execute(

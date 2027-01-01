@@ -6,10 +6,8 @@ import hashlib
 import hmac
 import json
 import math
-import os
 import re
 import sqlite3
-import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -2103,24 +2101,11 @@ def import_bundle(
     )
 
 
-def _current_windows_user_sid() -> str:
-    """Resolve the current process token user SID via Win32 advapi32."""
-    from ._portable_acl import _current_windows_user_sid as _resolve_sid
-
-    return _resolve_sid(error_cls=BundleError)
-
-
 def restrict_bundle_file_permissions(path: Path) -> None:
     """Restrict an exported bundle file to the current user only."""
     from ._portable_acl import restrict_bundle_file_permissions as _restrict_acl
 
-    _restrict_acl(
-        path,
-        error_cls=BundleError,
-        sid_resolver=_current_windows_user_sid,
-        run_fn=subprocess.run,
-        os_mod=os,
-    )
+    _restrict_acl(path, error_cls=BundleError)
 
 
 __all__ = [

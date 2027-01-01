@@ -26,6 +26,19 @@ def test_ci_lints_with_ruff_only_and_gates_on_packaging_smoke() -> None:
     assert "tests/deployment" in workflow
     assert "packaging-smoke:" in workflow
     assert "needs.packaging-smoke.result" in workflow
+    assert "needs.windows-storage.result" in workflow
+
+
+def test_release_covers_ci_suites_and_wheel_rollback() -> None:
+    ci = read(".github/workflows/ci.yml")
+    release = read(".github/workflows/release-publish.yml")
+    selection = ci.split("pytest tests/agent_memory", 1)[1].split("--cov=", 1)[0]
+    release_selection = release.split("python -m pytest", 1)[1].split(" -q", 1)[0]
+    for path in selection.split():
+        if path.startswith(("tests/", "benchmarks/")):
+            assert path in release_selection.split()
+    for workflow in (ci, release):
+        assert "python scripts/ops/lts_compatibility.py" in workflow
 
 
 def test_published_release_pipeline_builds_then_publishes_to_pypi_and_huggingface() -> (

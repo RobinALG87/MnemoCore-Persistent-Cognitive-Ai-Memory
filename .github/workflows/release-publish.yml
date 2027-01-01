@@ -50,12 +50,33 @@ jobs:
             tests/deployment \
             tests/test_version_contract.py \
             tests/test_binary_hdv_properties.py \
-            benchmarks/test_agent_memory_baseline.py -q
+            tests/test_security_and_core_properties.py \
+            benchmarks/test_agent_memory_baseline.py \
+            benchmarks/test_public_eval_harness.py \
+            benchmarks/test_longmemeval_retrieval.py \
+            benchmarks/test_source_revision_eval.py \
+            benchmarks/test_asi06_security_eval.py \
+            benchmarks/test_wave2_evals.py \
+            benchmarks/test_aba_comparison_bench.py \
+            benchmarks/test_changed_values_eval.py -q
 
       - name: Build and validate distributions
         run: |
           python -m build
           twine check dist/*
+
+      - name: Check out the 8.4.0 compatibility baseline
+        uses: actions/checkout@v7
+        with:
+          ref: c6189d872a0a6da39d497a547aacb10e94cbe41c
+          path: build/lts-baseline
+          persist-credentials: false
+          sparse-checkout: src
+
+      - name: Verify SQLite upgrade and rollback with the built wheel
+        run: |
+          python -m zipfile -e dist/*.whl build/lts-wheel
+          python scripts/ops/lts_compatibility.py build/lts-baseline/src build/lts-wheel "${{ steps.version.outputs.value }}"
 
       - uses: actions/upload-artifact@v7
         with:

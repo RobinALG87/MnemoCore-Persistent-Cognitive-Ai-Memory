@@ -44,11 +44,31 @@ def test_canonical_docs_and_manifests_match_package_version() -> None:
     roadmap = _read("docs/ROADMAP.md")
     server = json.loads(_read("server.json"))
 
-    assert f"Released version:** {version}" in readme
+    assert f"Package version:** {version}" in readme
     assert f"Version: {version}" in roadmap
     assert f"## Current Status (`v{version}`)" in roadmap
     assert server["version"] == version
     assert server["packages"][0]["version"] == version
+    arguments = server["packages"][0]["runtimeArguments"]
+    assert [arg["value"] for arg in arguments if arg.get("name") == "--from"] == [
+        f"mnemocore=={version}"
+    ]
+
+
+def test_extension_manifests_launch_the_matching_read_only_server() -> None:
+    version = mnemocore.__version__
+    for path in (
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        "gemini-extension.json",
+    ):
+        manifest = json.loads(_read(path))
+        assert manifest["version"] == version, path
+        server = manifest["mcpServers"]["mnemocore"]
+        assert server["command"] == "uvx", path
+        args = server["args"]
+        assert args[:3] == ["--from", f"mnemocore=={version}", "mnemocore-mcp"], path
+        assert "--allow-write" not in args and "--allow-export" not in args, path
 
 
 def test_export_surface_counts_match_code() -> None:

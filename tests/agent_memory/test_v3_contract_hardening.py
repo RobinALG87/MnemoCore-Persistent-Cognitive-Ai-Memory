@@ -445,35 +445,33 @@ def test_sync_agent_memory_concurrent_threads_are_safe(tmp_path):
 
 @pytest.mark.skipif(os.name != "nt", reason="runs the real icacls path on Windows")
 def test_restrict_bundle_file_permissions_applies_user_only_acl_on_windows(tmp_path):
-    import getpass
     import subprocess
 
+    from mnemocore.agent_memory._portable_acl import _current_windows_user_sid
     from mnemocore.agent_memory.portable import restrict_bundle_file_permissions
 
     target = tmp_path / "bundle.json"
     target.write_text("{}", encoding="utf-8")
-
-    restrict_bundle_file_permissions(target)
-
-    listing = subprocess.run(
-        ["icacls", str(target)],
-        capture_output=True,
-        text=True,
-        errors="replace",
+    # Seed an explicit SYSTEM entry. Removing inheritance alone leaves it behind.
+    subprocess.run(
+        ["icacls", str(target), "/grant:r", "*S-1-5-18:R"],
         check=True,
-    ).stdout
-    # Inherited ACEs are gone ...
-    assert "(I)" not in listing
-    # ... and only the current user holds an explicit full-control grant.
-    user = getpass.getuser()
-    assert user in listing
-    assert "(F)" in listing
+        capture_output=True,
+    )
+    restrict_bundle_file_permissions(target)
+    saved = tmp_path / "acl.txt"
+    subprocess.run(
+        ["icacls", str(target), "/save", str(saved)], check=True, capture_output=True
+    )
+    descriptor = saved.read_text(encoding="utf-16-le").splitlines()[1]
+    dacl = descriptor.split("S:", 1)[0]
+    assert dacl.startswith("D:P")
+    assert dacl[dacl.index("(") :] == f"(A;;FA;;;{_current_windows_user_sid()})"
 
 
 def test_restrict_bundle_file_permissions_posix_0600_and_chmod_failure_is_best_effort(
     tmp_path, monkeypatch
 ):
-    from mnemocore.agent_memory import portable as portable_mod
     from mnemocore.agent_memory.portable import (
         restrict_bundle_file_permissions,
     )
@@ -482,10 +480,8 @@ def test_restrict_bundle_file_permissions_posix_0600_and_chmod_failure_is_best_e
     target.write_text("{}", encoding="utf-8")
 
     chmod_calls: list[tuple[str, int]] = []
-    monkeypatch.setattr(portable_mod.os, "name", "posix")
-    monkeypatch.setattr(
-        portable_mod.os, "chmod", lambda p, m: chmod_calls.append((str(p), m))
-    )
+    monkeypatch.setattr(os, "name", "posix")
+    monkeypatch.setattr(os, "chmod", lambda p, m: chmod_calls.append((str(p), m)))
     restrict_bundle_file_permissions(target)
     assert chmod_calls == [(str(target), 0o600)]
 
@@ -493,7 +489,7 @@ def test_restrict_bundle_file_permissions_posix_0600_and_chmod_failure_is_best_e
     def fail_chmod(_p, _m):
         raise OSError("chmod unsupported on mount")
 
-    monkeypatch.setattr(portable_mod.os, "chmod", fail_chmod)
+    monkeypatch.setattr(os, "chmod", fail_chmod)
     restrict_bundle_file_permissions(target)
 
 
@@ -502,7 +498,6 @@ def test_restrict_bundle_file_permissions_posix_0600_and_chmod_failure_is_best_e
     reason="Windows-only: exercises the nt branch via _ctypes.FormatError",
 )
 def test_restrict_bundle_file_permissions_nt_failure_is_loud(tmp_path, monkeypatch):
-    from mnemocore.agent_memory import portable as portable_mod
     from mnemocore.agent_memory.portable import (
         BundleError,
         restrict_bundle_file_permissions,
@@ -511,15 +506,11 @@ def test_restrict_bundle_file_permissions_nt_failure_is_loud(tmp_path, monkeypat
     target = tmp_path / "bundle.json"
     target.write_text("{}", encoding="utf-8")
 
-    # On Windows a failed ACL restriction fails closed instead of silently
-    # leaving a world-readable bundle.
-    monkeypatch.setattr(portable_mod.os, "name", "nt")
+    from mnemocore.agent_memory import _portable_acl
 
-    class _FailedRun:
-        returncode = 1
-        stdout = ""
-        stderr = "icacls is not recognized"
+    def fail_acl(path, sid):
+        raise PermissionError("could not set permissions")
 
-    monkeypatch.setattr(portable_mod.subprocess, "run", lambda *a, **k: _FailedRun())
+    monkeypatch.setattr(_portable_acl, "_set_windows_bundle_acl", fail_acl)
     with pytest.raises(BundleError, match="ACL"):
         restrict_bundle_file_permissions(target)

@@ -548,7 +548,10 @@ def test_erase_proposals_physically_scrubs_raw_bytes_and_salts(
 
     from mnemocore.agent_memory.proposal_queue import PersistentProposalQueue
 
-    db = tmp_path / "erase_proposals_raw.db"
+    # A 201-character database path used to push the proposal rewrite's
+    # SQLite journal past the Windows path limit.
+    name = "erase_proposals_raw.db"
+    db = tmp_path / name.rjust(201 - len(str(tmp_path)) - 1, "x")
     scope = _scope()
     with SyncAgentMemory.open(db, scope=scope) as mem:
         queue = PersistentProposalQueue.for_memory(mem)
