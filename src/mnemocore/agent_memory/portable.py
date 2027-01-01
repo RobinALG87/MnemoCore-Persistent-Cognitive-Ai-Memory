@@ -1895,7 +1895,8 @@ def import_bundle(
             owner,
         ) in prepared_blocks:
             as_sent = (value, char_limit)
-            if not bundle_attested:
+            # A cleared block says nothing, so there is nothing to mark.
+            if not bundle_attested and (value + description).strip():
                 value = _marked_block_value(value)
                 char_limit = max(char_limit, len(value))
                 if char_limit > _MAX_CHAR_LIMIT:
