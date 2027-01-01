@@ -119,6 +119,46 @@ def test_the_first_and_the_last_day_there_is(query: str, hours: int) -> None:
     assert period_text(parsed, now=datetime.now(UTC))
 
 
+@pytest.mark.parametrize("hours", [-12, 14])
+def test_the_edges_of_time_are_no_error_in_another_zone(hours: int) -> None:
+    zone = timezone(timedelta(hours=hours))
+    for query in (
+        "between 9999-12-31T23:59:59Z and 2026-01-01",
+        "between 0001-01-01T00:00:00Z and 2026-01-01",
+    ):
+        parsed = parse_temporal_query(query, time_zone=zone)
+        assert parsed.window_start is not None and parsed.window_end is not None
+        assert parsed.window_start < parsed.window_end
+        assert period_text(parsed, now=datetime.now(UTC))
+    for moment in (datetime.min, datetime.max):
+        now = moment.replace(tzinfo=UTC)
+        assert zoned_text(now, zone, "seconds")
+        assert parse_temporal_query(
+            "kiln yesterday", reference_time=now, time_zone=zone
+        )
+
+
+@pytest.mark.parametrize(
+    ("name", "day", "hours"),
+    [("America/Santiago", "2026-09-06", 23), ("America/Havana", "2026-11-01", 25)],
+)
+def test_a_day_whose_midnight_is_missing_or_comes_twice(
+    name: str, day: str, hours: int
+) -> None:
+    """There the clock changes at midnight."""
+    try:
+        zone = zoneinfo.ZoneInfo(name)
+    except zoneinfo.ZoneInfoNotFoundError:
+        pytest.skip("this computer has no time zone database")
+    parsed = parse_temporal_query(f"what is on {day}", time_zone=zone)
+
+    assert parsed.window_start is not None and parsed.window_end is not None
+    assert parsed.window_end - parsed.window_start == timedelta(hours=hours)
+    assert period_text(parsed, now=datetime.now(UTC)) == f"{day}..{day}"
+    named = names_of_period(parsed)
+    assert named is not None and named(f"The fair is on {day}.")
+
+
 def test_without_a_zone_nothing_has_changed() -> None:
     now = datetime(2026, 12, 30, 23, 30, tzinfo=UTC)
     for query in ("yesterday", "this week", "in May 2026", "since 2026-12-01", "port"):

@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any, Literal
 
+from mnemocore._timezone import in_zone
 from mnemocore.agent_memory import utc_now
 
 TagMatchMode = Literal["any", "all", "any_strict", "all_strict", "exact"]
@@ -438,7 +439,7 @@ def parse_temporal_query(
 
     # Sums of days and months are made on the clock of the zone, where a day can
     # last 23 or 25 hours. The bounds become UTC before they are compared.
-    here = ref.astimezone(zone)
+    here = in_zone(ref, zone)
     day_start = _midnight(here)
 
     # Candidate match: (signal_priority, confidence, span, phrase, valid_at, start, end)
@@ -458,7 +459,7 @@ def parse_temporal_query(
             if (
                 start_dt > end_dt
                 if end_has_time
-                else start_dt.astimezone(zone).date() > end_dt.date()
+                else in_zone(start_dt, zone).date() > end_dt.date()
             ):
                 start_dt, end_dt = end_dt, start_dt
                 start_has_time, end_has_time = end_has_time, start_has_time

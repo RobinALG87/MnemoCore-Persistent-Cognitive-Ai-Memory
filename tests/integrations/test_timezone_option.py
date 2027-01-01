@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from mnemocore._timezone import SYSTEM_ZONE, TIMEZONE_ENV
-from mnemocore.agent_memory import MemoryScope, SyncAgentMemory
+from mnemocore.agent_memory import MemoryKind, MemoryScope, SyncAgentMemory
 from mnemocore.cli import v3_cli
 from mnemocore.cli.recall_hook import MIN_OUTPUT_CHARS
 from mnemocore.mcp import v3_stdio
@@ -169,6 +169,29 @@ def test_the_name_of_the_zone_counts_towards_the_size_of_the_hook(
 
     assert "timezone=Far/East" in output
     assert len(output) <= MIN_OUTPUT_CHARS
+
+
+@pytest.mark.parametrize(
+    ("bound", "hours"),
+    [
+        ({"valid_to": "9999-12-31T23:59:59Z"}, 1),
+        ({"valid_from": "0001-01-01T00:00:00Z"}, -8),
+    ],
+)
+def test_a_time_that_does_not_exist_in_the_zone_is_shown_in_utc(
+    db: Path, monkeypatch: pytest.MonkeyPatch, bound: dict[str, str], hours: int
+) -> None:
+    """ "For ever" is often written as the last second of the year 9999."""
+    zone = timezone(timedelta(hours=hours), "Some/Where")
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        memory.remember("The kiln has a firing permit.", kind=MemoryKind.FACT, **bound)
+
+    _, text = _search(db, zone, "kiln firing permit")
+    assert " valid_to=9999-12-31T23:59:59Z" in text or " valid_from=0001-01-01" in text
+
+    monkeypatch.setattr(v3_cli, "resolve_timezone", lambda option: zone)
+    code, output, errors = _command(db, "recall-hook", stdin=PROMPT)
+    assert (code, errors) == (0, "") and "firing permit" in output
 
 
 # --- The period that was applied ---------------------------------------------

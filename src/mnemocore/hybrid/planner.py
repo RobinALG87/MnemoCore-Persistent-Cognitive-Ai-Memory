@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from types import MappingProxyType
 from typing import Literal
 
@@ -31,6 +31,7 @@ from .graph_builder import extract_entities
 from .query_parser import (
     _MONTHS,
     ParsedTemporalQuery,
+    _in_utc,
     _midnight,
     parse_temporal_query,
 )
@@ -179,6 +180,15 @@ def plan_retrieval(
     )
 
 
+def _day_beginning_at(moment: datetime, zone: tzinfo) -> date | None:
+    """Return the day in *zone* that begins at *moment*, or None if none does.
+
+    Where the clock changes at midnight, a day can begin at one o'clock.
+    """
+    there = moment.astimezone(zone)
+    return there.date() if _in_utc(_midnight(there)) == moment else None
+
+
 def names_of_period(temporal: ParsedTemporalQuery) -> Callable[[str], bool] | None:
     """Return a test for texts that name the day or month that *temporal* covers.
 
@@ -189,17 +199,17 @@ def names_of_period(temporal: ParsedTemporalQuery) -> Callable[[str], bool] | No
     if temporal.window_start is None or temporal.window_end is None:
         return None
     try:
-        first = temporal.window_start.astimezone(temporal.time_zone)
-        after = temporal.window_end.astimezone(temporal.time_zone)
+        first = _day_beginning_at(temporal.window_start, temporal.time_zone)
+        after = _day_beginning_at(temporal.window_end, temporal.time_zone)
     except OverflowError:
         return None
-    if first != _midnight(first) or after != _midnight(after):
+    if first is None or after is None:
         return None
     year, month = str(first.year), first.month
     names = {list(_MONTHS)[month - 1], _SWEDISH_MONTHS[month - 1]}
     names |= {name[:3] for name in names} | ({"sept"} if month == 9 else set())
     name = rf"(?:{'|'.join(sorted(names, key=len, reverse=True))})\.?"
-    if first.date() + timedelta(days=1) == after.date():
+    if after - first == timedelta(days=1):
         day = rf"0?{first.day}"
         forms: tuple[str, ...] = (
             rf"(?<!\d){year}(?P<sep>[-/.])0?{month}(?P=sep){day}(?!\d)",
@@ -229,8 +239,9 @@ def period_text(temporal: ParsedTemporalQuery, *, now: datetime) -> str:
             return ""
         try:
             there = moment.astimezone(temporal.time_zone)
-            if there == _midnight(there):
-                return str(there.date() - timedelta(days=last))
+            day = _day_beginning_at(moment, temporal.time_zone)
+            if day is not None:
+                return str(day - timedelta(days=last))
         except OverflowError:
             return ""
         if last and timedelta(0) <= now - moment < timedelta(minutes=1):

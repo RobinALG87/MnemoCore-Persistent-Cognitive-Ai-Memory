@@ -95,6 +95,18 @@ def resolve_timezone(option: str | None) -> tzinfo:
     )
 
 
+def in_zone(moment: datetime, zone: tzinfo) -> datetime:
+    """Return *moment* on the clock of *zone*, or in UTC where the calendar ends.
+
+    "For ever" is often written as the last second of the year 9999, which east of
+    UTC would be in the year 10000.
+    """
+    try:
+        return moment.astimezone(zone)
+    except OverflowError:
+        return moment.astimezone(timezone.utc)
+
+
 def zone_label(zone: tzinfo) -> str:
     """Return a name for *zone* that says which days and times are meant."""
     if zone is not SYSTEM_ZONE:
@@ -105,8 +117,8 @@ def zone_label(zone: tzinfo) -> str:
 
 def zoned_text(moment: datetime, zone: tzinfo, unit: str) -> str:
     """Write *moment* in *zone*, without an offset where :func:`zone_label` gives it."""
-    there = moment.astimezone(zone)
-    if zone is timezone.utc:
+    there = in_zone(moment, zone)
+    if there.tzinfo is timezone.utc:
         return there.isoformat(timespec=unit).replace("+00:00", "Z")
     if zone is SYSTEM_ZONE and there.utcoffset() != datetime.now(zone).utcoffset():
         return there.isoformat(timespec=unit)

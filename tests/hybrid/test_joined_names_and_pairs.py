@@ -8,7 +8,10 @@ large scope leaves outside the in-memory index.
 from __future__ import annotations
 
 import sqlite3
+import time
+import unicodedata
 from collections.abc import Callable
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -153,6 +156,14 @@ def test_few_names_are_looked_for_and_none_of_endless_length() -> None:
     assert _names("_".join(f"w{number}" for number in range(65))) == []
 
 
+@pytest.mark.parametrize("letter", ["a", "漢"])
+def test_an_endless_word_takes_no_time(letter: str) -> None:
+    """A pasted blob has no breaks: each letter was tried as the start of a name."""
+    begin = time.perf_counter()
+    assert _names(letter * 20_000 + " src/a.py") == ["src a py", "a py"]
+    assert time.perf_counter() - begin < 2  # It took 20 seconds.
+
+
 def test_a_name_cannot_carry_search_syntax(search: Search) -> None:
     hostile = 'a_b" OR "secret" NEAR(x y) *_^'
 
@@ -186,6 +197,24 @@ def test_a_word_inside_a_run_is_found(
     found = search([TOKYO, BACKUP, *OTHERS], query, language)
 
     assert found[0] == answer
+
+
+@pytest.mark.parametrize("use_fts5", [True, False])
+@pytest.mark.parametrize("language", ["default", "nordic"])
+@pytest.mark.parametrize(
+    ("written", "asked"),
+    [
+        # "ガ" as "カ" and a separate mark, as macOS writes it in file names.
+        (unicodedata.normalize("NFD", "ガギグの話"), "ガギグ"),
+        # Two characters that exist twice, and one that is their normal form.
+        ("\uf900\uf901の文書", "\uf900\uf901"),
+        ("\uf900\uf901の文書", "\u8c48\u66f4"),
+    ],
+)
+def test_the_same_characters_written_in_another_way_are_found(
+    written: str, asked: str, language: str, use_fts5: bool
+) -> None:
+    assert _in_memory(use_fts5)([written, *OTHERS], asked, language) == [written]
 
 
 MIXED = "サーバーtokyo01のバックアップ"
@@ -308,3 +337,18 @@ def test_a_saved_index_from_before_is_built_again(
         assert [match.memory_id for match in index.search(SCOPE, "サーバー")] == [
             record.id
         ]
+
+
+@pytest.mark.parametrize("language", ["default", "nordic"])
+def test_an_open_saved_index_is_not_written_to(tmp_path: Path, language: str) -> None:
+    """It can lie in a folder without write access, or be in use elsewhere."""
+    path = tmp_path / "index.db"
+    record = _record(1, ABOUT_BILLING)
+    with ScopedFTSIndex(SCOPE, db_path=path, use_fts5=True, language=language) as index:
+        index.rebuild([record])
+    with closing(sqlite3.connect(path, isolation_level=None)) as busy:
+        busy.execute("BEGIN IMMEDIATE")
+        with ScopedFTSIndex(
+            SCOPE, db_path=path, use_fts5=True, language=language
+        ) as index:
+            assert len(index.search(SCOPE, "billing.py")) == 1

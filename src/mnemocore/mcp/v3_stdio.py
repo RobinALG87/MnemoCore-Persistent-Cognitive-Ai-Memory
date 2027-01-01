@@ -61,6 +61,7 @@ from mnemocore._surface import (
 )
 from mnemocore._timezone import (
     add_timezone_option,
+    in_zone,
     resolve_timezone,
     zone_label,
     zoned_text,
@@ -710,7 +711,7 @@ def _adaptive_time_map(
             return {}
         parsed[val] = dt.astimezone(timezone.utc)
     distinct_moments = len(set(parsed.values()))
-    there = {raw: dt.astimezone(time_zone) for raw, dt in parsed.items()}
+    there = {raw: in_zone(dt, time_zone) for raw, dt in parsed.items()}
     clock = {(dt.hour, dt.minute, dt.second) for dt in there.values()}
     too_coarse: set[str] = set()
     if key in _BOUNDARY_KEYS:

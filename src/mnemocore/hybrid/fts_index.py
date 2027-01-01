@@ -36,8 +36,9 @@ from .eligibility import dedupe_latest_revisions, is_retrievable
 
 _TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _MAX_QUERY_TERMS = 64
-# A name written together: a path, file name, identifier, version or id.
-_JOINED_RE = re.compile(r"[^\W_]+(?:[_./\\:@-]+[^\W_]+)+", re.UNICODE)
+# A name written together: a path, file name, identifier, version or id. It starts
+# where a word does: trying each letter of a long word would take quadratic time.
+_JOINED_RE = re.compile(r"(?<![^\W_])[^\W_]+(?:[_./\\:@-]+[^\W_]+)+", re.UNICODE)
 # "well-known" and "e.g" are joined as well, but they are ordinary words.
 _ORDINARY_RE = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)+|[^\W\d_](?:\.[^\W\d_])+")
 _MAX_COMPOUNDS = 8
@@ -327,16 +328,17 @@ def _tokenize(
 def _prepare_fts_text(text: str, *, stem_nordic: bool) -> str:
     """Return text prepared for FTS5 indexing.
 
-    For default/English mode, folds ``ß``/``ẞ`` to ``ss`` and splits Japanese
-    and Chinese to match :func:`_tokens`, since SQLite FTS5 ``unicode61`` does
-    neither.
+    For default/English mode, composes marks, folds ``ß``/``ẞ`` to ``ss`` and
+    splits Japanese and Chinese to match :func:`_tokens`, since SQLite FTS5
+    ``unicode61`` does none of it.
     """
     if not text:
         return text
     if not stem_nordic:
         if text.isascii():
             return text
-        return CJK_RE.sub(_pairs, text.replace("ß", "ss").replace("ẞ", "ss"))
+        text = normalize_text("NFC", text).replace("ß", "ss").replace("ẞ", "ss")
+        return CJK_RE.sub(_pairs, text)
     tokens = _tokens(text)
     if not tokens:
         return text
@@ -691,7 +693,8 @@ class ScopedFTSIndex:
                 )
             else:
                 conn.execute(create_sql)
-            conn.execute(f"PRAGMA user_version = {_INDEX_TEXT_VERSION}")
+            if stored_version != _INDEX_TEXT_VERSION:
+                conn.execute(f"PRAGMA user_version = {_INDEX_TEXT_VERSION}")
             count_row = conn.execute("SELECT COUNT(*) FROM fts_docs").fetchone()
             self._doc_count = int(count_row[0]) if count_row is not None else 0
 
