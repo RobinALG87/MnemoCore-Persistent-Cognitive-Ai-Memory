@@ -949,7 +949,7 @@ def test_cli_compile_context_shares_mcp_options_and_output(tmp_path: Path) -> No
     assert tuned == _mcp(None, {"tail_token_budget": 50, "max_pinned_lines": 5})
     rc, _, err = _run_cli_json(db_path, "compile-context", "--max-pinned-bytes", "0")
     assert rc == 1
-    assert "'max_pinned_bytes' must be an integer between 1 and" in err
+    assert "--max-pinned-bytes must be an integer between 1 and" in err
 
 
 def test_cli_mcp_subcommand_forwards_every_stdio_flag(
