@@ -58,7 +58,7 @@ KEYWORD_COLUMN_WEIGHT = 0.5
 # (non-Nordic English queries only; Nordic queries already use stem_nordic_token).
 PLURAL_VARIANT_WEIGHT = 0.75
 _PLURAL_VARIANT_LIMIT = 80
-_CREATE_FTS_MEMORIES = """
+_CREATE_SAVED_FTS = """
     CREATE VIRTUAL TABLE IF NOT EXISTS fts_memories
     USING fts5(
         memory_id UNINDEXED,
@@ -66,24 +66,9 @@ _CREATE_FTS_MEMORIES = """
         keywords,
         observed UNINDEXED,
         created UNINDEXED,
-        tokenize='unicode61'
+        tokenize='{tokenizer}'
     )
 """
-_CREATE_FTS_MEMORIES_NO_DIACRITIC_FOLD = """
-    CREATE VIRTUAL TABLE IF NOT EXISTS fts_memories
-    USING fts5(
-        memory_id UNINDEXED,
-        content,
-        keywords,
-        observed UNINDEXED,
-        created UNINDEXED,
-        tokenize='unicode61 remove_diacritics 0'
-    )
-"""
-_INSERT_FTS_MEMORY = (
-    "INSERT INTO fts_memories (memory_id, content, keywords, observed, created) "
-    "VALUES (?, ?, ?, ?, ?)"
-)
 #: Search profiles. ``sv``, ``no`` and ``nordic`` are the same profile, and so are
 #: ``en`` and ``default``.
 SEARCH_LANGUAGES = ("default", "en", "nordic", "no", "sv")
@@ -367,9 +352,7 @@ def _prepare_fts_text(text: str, *, stem_nordic: bool) -> str:
 
 def _keyword_text(record: MemoryRecord) -> str:
     """Indexed keyword text for *record* (empty when it has none or invalid ones)."""
-    if not record.metadata:
-        return ""
-    return " ".join(recall_keywords_of(record.metadata))
+    return " ".join(recall_keywords_of(record.metadata)) if record.metadata else ""
 
 
 _EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -472,13 +455,17 @@ def _novel_variant_fraction(
     return new_v / tot_v
 
 
+def _quoted(terms: Iterable[str]) -> str:
+    """Return an FTS5 expression for any of *terms*, none of them read as syntax."""
+    return " OR ".join('"' + term.replace('"', '""') + '"' for term in terms)
+
+
 def _any_of(words: Sequence[str]) -> str:
-    """Return an FTS5 expression for content with one of *words*, all quoted."""
-    quoted = " OR ".join('"' + word.replace('"', '""') + '"' for word in words)
-    return f"content : ({quoted})"
+    """Return an FTS5 expression for content with one of *words*."""
+    return f"content : ({_quoted(words)})"
 
 
-def _calibrated_scores(magnitudes: list[float], top_score: float) -> list[float]:
+def _calibrated_scores(magnitudes: Sequence[float]) -> list[float]:
     """Scale BM25 magnitudes linearly below the top match.
 
     ``m / (m + 1)`` saturates: two strong matches with magnitudes 8 and 16 map
@@ -487,10 +474,10 @@ def _calibrated_scores(magnitudes: list[float], top_score: float) -> list[float]
     (abstention thresholds see the same value as before); every other match
     gets ``top_score * m / m_top``, which preserves BM25's relative distances.
     """
-    top_magnitude = magnitudes[0] if magnitudes else 0.0
-    if top_magnitude <= 0.0:
-        return [top_score for _ in magnitudes]
-    return [top_score * (magnitude / top_magnitude) for magnitude in magnitudes]
+    top = magnitudes[0] if magnitudes else 0.0
+    if top <= 0.0:
+        return [0.0 for _ in magnitudes]
+    return [_normalize_bm25(top) * (magnitude / top) for magnitude in magnitudes]
 
 
 def _normalize_bm25(positive_bm25: float) -> float:
@@ -498,6 +485,12 @@ def _normalize_bm25(positive_bm25: float) -> float:
     if positive_bm25 <= 0.0:
         return 0.0
     return positive_bm25 / (positive_bm25 + 1.0)
+
+
+def _collapsed_score(magnitude: float, terms: int) -> float:
+    """Score a match on words that most records hold, which BM25 puts near zero."""
+    share = magnitude / (1e-6 * terms) if magnitude > 0.0 else 1.0 / terms
+    return max(_normalize_bm25(magnitude), _FTS5_COLLAPSED_FLOOR * min(1.0, share) ** 3)
 
 
 @dataclass(frozen=True, slots=True)
@@ -516,6 +509,16 @@ class FTSMatch:
             raise ValueError("score must be between 0 and 1")
         if self.rank < 1:
             raise ValueError("rank must be >= 1")
+
+
+def _as_matches(
+    ranked: Sequence[tuple[str, float]], scores: Sequence[float]
+) -> tuple[FTSMatch, ...]:
+    """Number the ``(memory_id, bm25_raw)`` of *ranked* from the best one."""
+    return tuple(
+        FTSMatch(memory_id=memory_id, bm25_raw=raw, score=score, rank=rank)
+        for rank, ((memory_id, raw), score) in enumerate(zip(ranked, scores), start=1)
+    )
 
 
 class ScopedFTSIndex:
@@ -565,10 +568,8 @@ class ScopedFTSIndex:
         self._stopwords = (
             language_stopwords(language) if stopwords is None else stopwords
         )
-        want_fts5 = (
-            fts5_available() if use_fts5 is None else (use_fts5 and fts5_available())
-        )
-        self._use_fts5 = want_fts5
+        self._tokenizer = f"unicode61{' remove_diacritics 0' if self._nordic else ''}"
+        self._use_fts5 = use_fts5 is not False and fts5_available()
         self._is_memory = str(db_path) == ":memory:"
         self._use_contentless = (
             bool(contentless)
@@ -630,28 +631,16 @@ class ScopedFTSIndex:
 
     def _init_memory_schema(self) -> None:
         conn = self._require_open_conn()
-        tokenizer = "unicode61 remove_diacritics 0" if self._nordic else "unicode61"
+        storage = "content='', contentless_delete=1, " if self._use_contentless else ""
         with conn:
-            if self._use_contentless:
-                conn.execute(
-                    f"CREATE VIRTUAL TABLE fts_memories "
-                    f"USING fts5(content, keywords, content='', contentless_delete=1, "
-                    f"tokenize='{tokenizer}')"
-                )
-                conn.execute(
-                    "INSERT INTO fts_memories(fts_memories, rank) "
-                    f"VALUES('rank', 'bm25(1.0, {KEYWORD_COLUMN_WEIGHT})')"
-                )
-            else:
-                conn.execute(
-                    f"CREATE VIRTUAL TABLE fts_memories "
-                    f"USING fts5(memory_id UNINDEXED, content, keywords, "
-                    f"tokenize='{tokenizer}')"
-                )
-                conn.execute(
-                    "INSERT INTO fts_memories(fts_memories, rank) "
-                    f"VALUES('rank', 'bm25(0.0, 1.0, {KEYWORD_COLUMN_WEIGHT})')"
-                )
+            conn.execute(
+                "CREATE VIRTUAL TABLE fts_memories USING fts5("
+                f"content, keywords, {storage}tokenize='{self._tokenizer}')"
+            )
+            conn.execute(
+                "INSERT INTO fts_memories(fts_memories, rank) "
+                f"VALUES('rank', 'bm25(1.0, {KEYWORD_COLUMN_WEIGHT})')"
+            )
 
     def _init_schema(self) -> None:
         conn = self._require_open_conn()
@@ -692,40 +681,23 @@ class ScopedFTSIndex:
             existing = conn.execute(
                 "SELECT sql FROM sqlite_master WHERE name = 'fts_memories'"
             ).fetchone()
-            create_sql = (
-                _CREATE_FTS_MEMORIES_NO_DIACRITIC_FOLD
-                if self._nordic
-                else _CREATE_FTS_MEMORIES
-            )
-            existing_sql = str(existing[0]) if existing is not None else ""
             # A saved index holds split and stemmed words, so other rules make
             # it unsearchable.
-            stored_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-            needs_rebuild = existing is not None and (
-                "observed" not in existing_sql
-                or (self._nordic and "remove_diacritics 0" not in existing_sql)
-                or (not self._nordic and "remove_diacritics 0" in existing_sql)
-                or stored_version != _INDEX_TEXT_VERSION
-            )
-            if needs_rebuild:
-                self._migrate_keyword_column(
-                    conn, create_sql=create_sql, stem_nordic=self._nordic
-                )
-            else:
-                conn.execute(create_sql)
-            if stored_version != _INDEX_TEXT_VERSION:
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            if existing is None:
+                conn.execute(_CREATE_SAVED_FTS.format(tokenizer=self._tokenizer))
+            elif (
+                version != _INDEX_TEXT_VERSION
+                or f"'{self._tokenizer}'" not in existing[0]
+            ):
+                self._build_saved_index_again(conn)
+            if version != _INDEX_TEXT_VERSION:
                 conn.execute(f"PRAGMA user_version = {_INDEX_TEXT_VERSION}")
             count_row = conn.execute("SELECT COUNT(*) FROM fts_docs").fetchone()
             self._doc_count = int(count_row[0]) if count_row is not None else 0
 
-    @staticmethod
-    def _migrate_keyword_column(
-        conn: sqlite3.Connection,
-        *,
-        create_sql: str = _CREATE_FTS_MEMORIES,
-        stem_nordic: bool = False,
-    ) -> None:
-        """Recreate a legacy or mismatched-tokenizer ``fts_memories`` atomically.
+    def _build_saved_index_again(self, conn: sqlite3.Connection) -> None:
+        """Write the words of a saved index anew, by the rules of this version.
 
         Runs in one explicit transaction (SQLite DDL is transactional), so a
         crash leaves either the old layout, which is migrated again on the next
@@ -737,17 +709,14 @@ class ScopedFTSIndex:
         conn.execute("BEGIN IMMEDIATE")
         try:
             conn.execute("DROP TABLE fts_memories")
-            conn.execute(create_sql)
+            conn.execute(_CREATE_SAVED_FTS.format(tokenizer=self._tokenizer))
             for memory_id, content in conn.execute(
                 "SELECT memory_id, content FROM fts_docs ORDER BY memory_id"
             ).fetchall():
                 cur = conn.execute(
                     "INSERT INTO fts_memories (memory_id, content, keywords) "
                     "VALUES (?, ?, '')",
-                    (
-                        memory_id,
-                        _prepare_fts_text(str(content), stem_nordic=stem_nordic),
-                    ),
+                    (memory_id, _prepare_fts_text(content, stem_nordic=self._nordic)),
                 )
                 conn.execute(
                     "UPDATE fts_docs SET fts_rowid = ? WHERE memory_id = ?",
@@ -780,129 +749,82 @@ class ScopedFTSIndex:
         Duplicate record IDs are deduplicated deterministically by keeping the
         latest record for each ID.
         """
-        validated: list[MemoryRecord] = []
-        for record in records:
+        validated = list(records)
+        for record in validated:
             self._check_record(record)
-            validated.append(record)
-        deduped = dedupe_latest_revisions(validated)
-        materialized = tuple(
-            r for r in deduped.values() if is_retrievable(r, historical=historical)
-        )
-
+        kept = [
+            record
+            for record in dedupe_latest_revisions(validated).values()
+            if is_retrievable(record, historical=historical)
+        ]
         with self._lock:
-            if self._use_fts5:
-                conn = self._require_open_conn()
-                if self._is_memory:
-                    nordic = self._nordic
-                    rowid_meta: dict[int, tuple[str, int, int]] = {}
-                    id_to_rowid: dict[str, int] = {}
-                    mem_content: dict[str, str] = {}
-                    if self._use_contentless:
-                        rows_cd: list[tuple[int, str, str]] = []
-                        for rid, record in enumerate(materialized, start=1):
-                            obs, crt = _arrival(record)
-                            rowid_meta[rid] = (record.id, obs, crt)
-                            id_to_rowid[record.id] = rid
-                            mem_content[record.id] = record.content
-                            kw = (
-                                _prepare_fts_text(
-                                    _keyword_text(record), stem_nordic=nordic
-                                )
-                                if record.metadata
-                                else ""
-                            )
-                            rows_cd.append(
-                                (
-                                    rid,
-                                    _prepare_fts_text(
-                                        record.content, stem_nordic=nordic
-                                    ),
-                                    kw,
-                                )
-                            )
-                        with conn:
-                            if self._doc_count > 0:
-                                conn.execute("DROP TABLE fts_memories")
-                                self._init_memory_schema()
-                            if rows_cd:
-                                conn.executemany(
-                                    "INSERT INTO fts_memories (rowid, content, keywords) "
-                                    "VALUES (?, ?, ?)",
-                                    rows_cd,
-                                )
-                    else:
-                        rows_mem: list[tuple[int, str, str, str]] = []
-                        for rid, record in enumerate(materialized, start=1):
-                            obs, crt = _arrival(record)
-                            rowid_meta[rid] = (record.id, obs, crt)
-                            id_to_rowid[record.id] = rid
-                            mem_content[record.id] = record.content
-                            kw = (
-                                _prepare_fts_text(
-                                    _keyword_text(record), stem_nordic=nordic
-                                )
-                                if record.metadata
-                                else ""
-                            )
-                            rows_mem.append(
-                                (
-                                    rid,
-                                    record.id,
-                                    _prepare_fts_text(
-                                        record.content, stem_nordic=nordic
-                                    ),
-                                    kw,
-                                )
-                            )
-                        with conn:
-                            if self._doc_count > 0:
-                                conn.execute("DELETE FROM fts_memories")
-                            if rows_mem:
-                                conn.executemany(
-                                    "INSERT INTO fts_memories "
-                                    "(rowid, memory_id, content, keywords) "
-                                    "VALUES (?, ?, ?, ?)",
-                                    rows_mem,
-                                )
-                    self._rowid_meta = rowid_meta
-                    self._id_to_rowid = id_to_rowid
-                    self._mem_content = mem_content
-                    self._next_rowid = len(materialized) + 1
-                else:
-                    with conn:
-                        conn.execute("DELETE FROM fts_docs")
-                        conn.execute("DELETE FROM fts_memories")
-                        doc_rows: list[tuple[str, str, int | None]] = []
-                        for record in materialized:
-                            indexed_content = _prepare_fts_text(
-                                record.content, stem_nordic=self._nordic
-                            )
-                            indexed_keywords = _prepare_fts_text(
-                                _keyword_text(record), stem_nordic=self._nordic
-                            )
-                            cur = conn.execute(
-                                _INSERT_FTS_MEMORY,
-                                (
-                                    record.id,
-                                    indexed_content,
-                                    indexed_keywords,
-                                    *_arrival(record),
-                                ),
-                            )
-                            doc_rows.append((record.id, record.content, cur.lastrowid))
-                        conn.executemany(
-                            "INSERT INTO fts_docs (memory_id, content, fts_rowid) VALUES (?, ?, ?)",
-                            doc_rows,
-                        )
-            else:
+            if not self._use_fts5:
                 self._fallback_docs.clear()
                 self._fallback_arrival.clear()
                 self._fallback_lengths.clear()
-                for record in materialized:
+                for record in kept:
                     self._index_fallback(record)
-
-            self._doc_count = len(materialized)
+                self._doc_count = len(kept)
+                return self._doc_count
+            conn = self._require_open_conn()
+            with conn:
+                if not self._is_memory:
+                    conn.execute("DELETE FROM fts_docs")
+                    conn.execute("DELETE FROM fts_memories")
+                elif self._next_rowid > 1:
+                    conn.execute("DROP TABLE fts_memories")
+                    self._init_memory_schema()
+                    self._rowid_meta, self._id_to_rowid, self._mem_content = {}, {}, {}
+                    self._next_rowid = 1
+                for record in kept:
+                    self._add(conn, record)
+            self._id_to_rowid = {
+                memory_id: rowid for rowid, (memory_id, *_) in self._rowid_meta.items()
+            }
+            self._doc_count = len(kept)
             return self._doc_count
+
+    def _add(self, conn: sqlite3.Connection, record: MemoryRecord) -> None:
+        """Write one record, which the index does not hold, to SQLite."""
+        content = _prepare_fts_text(record.content, stem_nordic=self._nordic)
+        keywords = _prepare_fts_text(_keyword_text(record), stem_nordic=self._nordic)
+        if self._is_memory:
+            conn.execute(
+                "INSERT INTO fts_memories (rowid, content, keywords) VALUES (?, ?, ?)",
+                (self._next_rowid, content, keywords),
+            )
+            self._rowid_meta[self._next_rowid] = (record.id, *_arrival(record))
+            self._mem_content[record.id] = record.content
+            self._next_rowid += 1
+            return
+        cur = conn.execute(
+            "INSERT INTO fts_memories (memory_id, content, keywords, observed, created) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (record.id, content, keywords, *_arrival(record)),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO fts_docs (memory_id, content, fts_rowid) "
+            "VALUES (?, ?, ?)",
+            (record.id, record.content, cur.lastrowid),
+        )
+
+    def _drop(self, conn: sqlite3.Connection, memory_id: str) -> bool:
+        """Take one record out of SQLite, and return whether it was there."""
+        if self._is_memory:
+            rowid = self._id_to_rowid.pop(memory_id, None)
+            if rowid is None:
+                return False
+            conn.execute("DELETE FROM fts_memories WHERE rowid = ?", (rowid,))
+            del self._rowid_meta[rowid], self._mem_content[memory_id]
+            return True
+        row = conn.execute(
+            "SELECT fts_rowid FROM fts_docs WHERE memory_id = ?", (memory_id,)
+        ).fetchone()
+        if row is None:
+            return False
+        conn.execute("DELETE FROM fts_memories WHERE rowid = ?", row)
+        conn.execute("DELETE FROM fts_docs WHERE memory_id = ?", (memory_id,))
+        return True
 
     def upsert(self, record: MemoryRecord, *, historical: bool = False) -> None:
         """Insert or replace one canonical record in the index."""
@@ -913,90 +835,15 @@ class ScopedFTSIndex:
         with self._lock:
             if self._use_fts5:
                 conn = self._require_open_conn()
+                with conn:
+                    known = self._drop(conn, record.id)
+                    self._add(conn, record)
                 if self._is_memory:
-                    old_rid = self._id_to_rowid.pop(record.id, None)
-                    rid = self._next_rowid
-                    self._next_rowid += 1
-                    indexed_content = _prepare_fts_text(
-                        record.content, stem_nordic=self._nordic
-                    )
-                    indexed_keywords = (
-                        _prepare_fts_text(
-                            _keyword_text(record), stem_nordic=self._nordic
-                        )
-                        if record.metadata
-                        else ""
-                    )
-                    with conn:
-                        if old_rid is not None:
-                            conn.execute(
-                                "DELETE FROM fts_memories WHERE rowid = ?",
-                                (old_rid,),
-                            )
-                            self._rowid_meta.pop(old_rid, None)
-                        if self._use_contentless:
-                            conn.execute(
-                                "INSERT INTO fts_memories (rowid, content, keywords) "
-                                "VALUES (?, ?, ?)",
-                                (rid, indexed_content, indexed_keywords),
-                            )
-                        else:
-                            conn.execute(
-                                "INSERT INTO fts_memories "
-                                "(rowid, memory_id, content, keywords) "
-                                "VALUES (?, ?, ?, ?)",
-                                (rid, record.id, indexed_content, indexed_keywords),
-                            )
-                    obs, crt = _arrival(record)
-                    self._rowid_meta[rid] = (record.id, obs, crt)
-                    self._id_to_rowid[record.id] = rid
-                    self._mem_content[record.id] = record.content
-                    self._doc_count = len(self._id_to_rowid)
-                else:
-                    existed = False
-                    with conn:
-                        existing_row = conn.execute(
-                            "SELECT fts_rowid FROM fts_docs WHERE memory_id = ?",
-                            (record.id,),
-                        ).fetchone()
-                        existed = existing_row is not None
-                        if existed:
-                            old_rowid = existing_row[0]
-                            if old_rowid is not None:
-                                conn.execute(
-                                    "DELETE FROM fts_memories WHERE rowid = ?",
-                                    (int(old_rowid),),
-                                )
-                            else:
-                                conn.execute(
-                                    "DELETE FROM fts_memories WHERE memory_id = ?",
-                                    (record.id,),
-                                )
-                        indexed_content = _prepare_fts_text(
-                            record.content, stem_nordic=self._nordic
-                        )
-                        indexed_keywords = _prepare_fts_text(
-                            _keyword_text(record), stem_nordic=self._nordic
-                        )
-                        cur = conn.execute(
-                            _INSERT_FTS_MEMORY,
-                            (
-                                record.id,
-                                indexed_content,
-                                indexed_keywords,
-                                *_arrival(record),
-                            ),
-                        )
-                        conn.execute(
-                            "INSERT OR REPLACE INTO fts_docs (memory_id, content, fts_rowid) VALUES (?, ?, ?)",
-                            (record.id, record.content, cur.lastrowid),
-                        )
-                    if not existed:
-                        self._doc_count += 1
+                    self._id_to_rowid[record.id] = self._next_rowid - 1
             else:
-                if record.id not in self._fallback_docs:
-                    self._doc_count += 1
+                known = record.id in self._fallback_docs
                 self._index_fallback(record)
+            self._doc_count += not known
 
     def _index_fallback(self, record: MemoryRecord) -> None:
         """Index content tokens at weight 1 and keyword tokens at the keyword weight."""
@@ -1030,49 +877,13 @@ class ScopedFTSIndex:
         with self._lock:
             if self._use_fts5:
                 conn = self._require_open_conn()
-                if self._is_memory:
-                    old_rid = self._id_to_rowid.pop(memory_id, None)
-                    if old_rid is not None:
-                        with conn:
-                            conn.execute(
-                                "DELETE FROM fts_memories WHERE rowid = ?",
-                                (old_rid,),
-                            )
-                        self._rowid_meta.pop(old_rid, None)
-                        self._mem_content.pop(memory_id, None)
-                        self._doc_count = len(self._id_to_rowid)
-                else:
-                    deleted = False
-                    with conn:
-                        existing_row = conn.execute(
-                            "SELECT fts_rowid FROM fts_docs WHERE memory_id = ?",
-                            (memory_id,),
-                        ).fetchone()
-                        if existing_row is not None:
-                            conn.execute(
-                                "DELETE FROM fts_docs WHERE memory_id = ?",
-                                (memory_id,),
-                            )
-                            old_rowid = existing_row[0]
-                            if old_rowid is not None:
-                                conn.execute(
-                                    "DELETE FROM fts_memories WHERE rowid = ?",
-                                    (int(old_rowid),),
-                                )
-                            else:
-                                conn.execute(
-                                    "DELETE FROM fts_memories WHERE memory_id = ?",
-                                    (memory_id,),
-                                )
-                            deleted = True
-                    if deleted:
-                        self._doc_count = max(0, self._doc_count - 1)
+                with conn:
+                    known = self._drop(conn, memory_id)
             else:
-                if memory_id in self._fallback_docs:
-                    del self._fallback_docs[memory_id]
-                    del self._fallback_arrival[memory_id]
-                    del self._fallback_lengths[memory_id]
-                    self._doc_count = max(0, self._doc_count - 1)
+                known = self._fallback_docs.pop(memory_id, None) is not None
+                self._fallback_arrival.pop(memory_id, None)
+                self._fallback_lengths.pop(memory_id, None)
+            self._doc_count -= known
 
     def informative_terms(self, query: str) -> tuple[str, ...]:
         """Return the unique non-stopword terms of *query* as this index stores them.
@@ -1154,17 +965,14 @@ class ScopedFTSIndex:
                     for key, doc in self._fallback_docs.items()
                     if any(w in doc for w in first) and any(w in doc for w in second)
                 }
-            if self._is_memory:
-                rows = self._require_open_conn().execute(
-                    "SELECT rowid FROM fts_memories WHERE fts_memories MATCH ?",
-                    (f"{_any_of(first)} AND {_any_of(second)}",),
-                )
-                return {self._rowid_meta[int(row[0])][0] for row in rows}
+            column = "rowid" if self._is_memory else "memory_id"
             rows = self._require_open_conn().execute(
-                "SELECT memory_id FROM fts_memories WHERE fts_memories MATCH ?",
+                f"SELECT {column} FROM fts_memories WHERE fts_memories MATCH ?",
                 (f"{_any_of(first)} AND {_any_of(second)}",),
             )
-            return {str(row[0]) for row in rows}
+            if self._is_memory:
+                return {self._rowid_meta[rowid][0] for (rowid,) in rows}
+            return {memory_id for (memory_id,) in rows}
 
     @contextmanager
     def overlay(self, records: Iterable[MemoryRecord]) -> Iterator[None]:
@@ -1193,97 +1001,29 @@ class ScopedFTSIndex:
                     self._doc_count = before
                 return
             conn = self._require_open_conn()
-            if self._is_memory:
-                before_next = self._next_rowid
-                added_rids: list[int] = []
-                prev_content: dict[str, str | None] = {}
-                conn.execute("BEGIN")
-                try:
-                    for record in materialized:
-                        rid = self._next_rowid
-                        self._next_rowid += 1
-                        kw = (
-                            _prepare_fts_text(
-                                _keyword_text(record), stem_nordic=self._nordic
-                            )
-                            if record.metadata
-                            else ""
-                        )
-                        if self._use_contentless:
-                            conn.execute(
-                                "INSERT INTO fts_memories (rowid, content, keywords) "
-                                "VALUES (?, ?, ?)",
-                                (
-                                    rid,
-                                    _prepare_fts_text(
-                                        record.content, stem_nordic=self._nordic
-                                    ),
-                                    kw,
-                                ),
-                            )
-                        else:
-                            conn.execute(
-                                "INSERT INTO fts_memories "
-                                "(rowid, memory_id, content, keywords) "
-                                "VALUES (?, ?, ?, ?)",
-                                (
-                                    rid,
-                                    record.id,
-                                    _prepare_fts_text(
-                                        record.content, stem_nordic=self._nordic
-                                    ),
-                                    kw,
-                                ),
-                            )
-                        obs, crt = _arrival(record)
-                        self._rowid_meta[rid] = (record.id, obs, crt)
-                        added_rids.append(rid)
-                        if record.id not in prev_content:
-                            prev_content[record.id] = self._mem_content.get(record.id)
-                        self._mem_content[record.id] = record.content
-                    self._doc_count = before + len(materialized)
-                    yield
-                finally:
-                    conn.rollback()
-                    for rid in added_rids:
-                        self._rowid_meta.pop(rid, None)
-                    for mid, old_text in prev_content.items():
-                        if old_text is None:
-                            self._mem_content.pop(mid, None)
-                        else:
-                            self._mem_content[mid] = old_text
-                    self._next_rowid = before_next
-                    self._doc_count = before
-                return
+            first = self._next_rowid
+            hidden = {
+                record.id: self._mem_content[record.id]
+                for record in materialized
+                if record.id in self._mem_content
+            }
             conn.execute("BEGIN")
             try:
                 for record in materialized:
-                    cur = conn.execute(
-                        _INSERT_FTS_MEMORY,
-                        (
-                            record.id,
-                            _prepare_fts_text(record.content, stem_nordic=self._nordic),
-                            _prepare_fts_text(
-                                _keyword_text(record), stem_nordic=self._nordic
-                            ),
-                            *_arrival(record),
-                        ),
-                    )
-                    conn.execute(
-                        "INSERT OR REPLACE INTO fts_docs (memory_id, content, fts_rowid) "
-                        "VALUES (?, ?, ?)",
-                        (record.id, record.content, cur.lastrowid),
-                    )
+                    self._add(conn, record)
                 self._doc_count = before + len(materialized)
                 yield
             finally:
                 conn.rollback()
+                for rowid in range(first, self._next_rowid):
+                    self._mem_content.pop(self._rowid_meta.pop(rowid)[0], None)
+                self._mem_content.update(hidden)
+                self._next_rowid = first
                 self._doc_count = before
 
     def has_search_words(self, text: str) -> bool:
         """Return whether *text* holds a word that a search looks for."""
-        tokens = _tokens(text)
-        return any(token not in self.stopwords for token in tokens)
+        return any(token not in self._stopwords for token in _tokens(text))
 
     def search(
         self,
@@ -1330,28 +1070,24 @@ class ScopedFTSIndex:
     ) -> dict[str, AbstractSet[str]]:
         resolved: dict[str, AbstractSet[str]] = {}
         missing: list[str] = []
-        if token_sets is not None:
-            for mid in memory_ids:
-                toks = token_sets(mid)
-                if toks is not None:
-                    resolved[mid] = toks
-                else:
-                    missing.append(mid)
-        else:
-            missing = list(memory_ids)
-        if missing:
-            if self._is_memory:
-                for mid in missing:
-                    content = self._mem_content.get(mid)
-                    if content is not None:
-                        resolved[mid] = frozenset(_tokens(content))
+        for memory_id in memory_ids:
+            known = token_sets(memory_id) if token_sets is not None else None
+            if known is None:
+                missing.append(memory_id)
             else:
-                placeholders = ",".join("?" for _ in missing)
-                for mid, content in conn.execute(
-                    f"SELECT memory_id, content FROM fts_docs WHERE memory_id IN ({placeholders})",
-                    tuple(missing),
-                ).fetchall():
-                    resolved[str(mid)] = frozenset(_tokens(str(content)))
+                resolved[memory_id] = known
+        contents = self._mem_content
+        if missing and not self._is_memory:
+            marks = ",".join("?" * len(missing))
+            contents = dict(
+                conn.execute(
+                    f"SELECT memory_id, content FROM fts_docs WHERE memory_id IN ({marks})",
+                    missing,
+                )
+            )
+        for memory_id in missing:
+            if memory_id in contents:
+                resolved[memory_id] = frozenset(_tokens(contents[memory_id]))
         return resolved
 
     def _query_fts5_ranked(
@@ -1413,104 +1149,54 @@ class ScopedFTSIndex:
         token_sets: Callable[[str], AbstractSet[str] | None] | None = None,
     ) -> tuple[FTSMatch, ...]:
         conn = self._require_open_conn()
-        # Quote every token so FTS5 operators / punctuation never break syntax,
-        # and bound unique query terms to prevent query-explosion DoS.
+        # Bound the query terms to prevent query-explosion DoS.
         unique_terms = list(dict.fromkeys(query_tokens))[:_MAX_QUERY_TERMS]
-        fts_expr = " OR ".join(
-            f'"{term.replace(chr(34), chr(34) * 2)}"'
-            for term in (*unique_terms, *phrases)
-        )
-        rows = self._query_fts5_ranked(conn, fts_expr, limit)
-
-        exact_to_vars: dict[str, tuple[str, ...]] = {}
-        var_terms: list[str] = []
-        if not self._nordic:
-            exact_to_vars, var_terms = _plural_variant_groups(unique_terms)
+        rows = self._query_fts5_ranked(conn, _quoted((*unique_terms, *phrases)), limit)
 
         var_rows: list[tuple[str, float, int, int]] = []
+        exact_to_vars, var_terms = self._plural_variants(unique_terms)
         if var_terms:
-            var_expr = " OR ".join(
-                f'"{term.replace(chr(34), chr(34) * 2)}"' for term in var_terms
+            var_rows = self._query_fts5_ranked(
+                conn, _quoted(var_terms), min(limit, _PLURAL_VARIANT_LIMIT)
             )
-            var_limit = min(limit, _PLURAL_VARIANT_LIMIT)
-            var_rows = self._query_fts5_ranked(conn, var_expr, var_limit)
 
+        ranked = [(memory_id, raw) for memory_id, raw, *_ in rows]
         if var_rows:
-            mags: dict[str, float] = {}
-            arrivals: dict[str, tuple[int, int]] = {}
-            for s_mid, raw_bm25, obs, crt in rows:
-                mags[s_mid] = max(0.0, -raw_bm25)
-                arrivals[s_mid] = (obs, crt)
-
-            var_ids = [row[0] for row in var_rows]
-            doc_tokens_map = self._resolve_doc_tokens_for_variants(
-                conn, var_ids, token_sets
+            arrivals = {row[0]: row[2:] for row in (*rows, *var_rows)}
+            magnitudes = {memory_id: max(0.0, -raw) for memory_id, raw in ranked}
+            doc_tokens = self._resolve_doc_tokens_for_variants(
+                conn, [row[0] for row in var_rows], token_sets
             )
-            for s_mid, raw_bm25, obs, crt in var_rows:
-                vg = max(0.0, -raw_bm25)
-                if vg <= 0.0:
-                    continue
-                doc_toks = doc_tokens_map.get(s_mid)
-                if doc_toks is None:
-                    continue
-                frac = _novel_variant_fraction(doc_toks, exact_to_vars)
-                if frac > 0.0:
-                    mags[s_mid] = (
-                        mags.get(s_mid, 0.0) + PLURAL_VARIANT_WEIGHT * vg * frac
-                    )
-                    arrivals.setdefault(s_mid, (obs, crt))
-
-            ordered_rows: list[tuple[str, float]] = [
-                (mid, -mag)
-                for mid, mag in sorted(
-                    mags.items(),
-                    key=lambda kv: (
-                        -kv[1],
-                        -arrivals[kv[0]][0],
-                        -arrivals[kv[0]][1],
-                        self._mem_content.get(kv[0], ""),
-                        kv[0],
-                    ),
-                )[:limit]
-            ]
-        else:
-            ordered_rows = [(row[0], row[1]) for row in rows]
-
-        if not ordered_rows:
-            return ()
-
-        n_terms = max(1, len(unique_terms))
-        magnitudes = [max(0.0, -raw_bm25) for _, raw_bm25 in ordered_rows]
-        if magnitudes[0] >= _FTS5_COLLAPSED_THRESHOLD:
-            # Calibrated linear BM25 scaling: construct FTSMatch objects once.
-            top_score = _normalize_bm25(magnitudes[0])
-            scores = _calibrated_scores(magnitudes, top_score)
-        else:
-            # Collapsed-IDF scoring (every match below threshold).
-            scores = []
-            for magnitude in magnitudes:
-                if magnitude > 0.0:
-                    est_ratio = min(1.0, magnitude / (1e-6 * n_terms))
-                else:
-                    est_ratio = 1.0 / n_terms
-                scores.append(
-                    max(
-                        _normalize_bm25(magnitude),
-                        _FTS5_COLLAPSED_FLOOR * (est_ratio**3),
-                    )
+            for memory_id, raw, *_ in var_rows:
+                novel = _novel_variant_fraction(
+                    doc_tokens.get(memory_id, frozenset()), exact_to_vars
                 )
+                if raw < 0.0 < novel:
+                    magnitudes[memory_id] = (
+                        magnitudes.get(memory_id, 0.0)
+                        + PLURAL_VARIANT_WEIGHT * -raw * novel
+                    )
 
-        return tuple(
-            FTSMatch(
-                memory_id=memory_id,
-                bm25_raw=raw_bm25,
-                score=score,
-                rank=idx,
-            )
-            for idx, ((memory_id, raw_bm25), score) in enumerate(
-                zip(ordered_rows, scores), start=1
-            )
-        )
+            def order(memory_id: str) -> tuple[float, int, int, str, str]:
+                observed, created = arrivals[memory_id]
+                content = self._mem_content.get(memory_id, "")
+                return -magnitudes[memory_id], -observed, -created, content, memory_id
+
+            best = sorted(magnitudes, key=order)[:limit]
+            ranked = [(memory_id, -magnitudes[memory_id]) for memory_id in best]
+        if not ranked:
+            return ()
+        found = [max(0.0, -raw) for _, raw in ranked]
+        if found[0] >= _FTS5_COLLAPSED_THRESHOLD:
+            return _as_matches(ranked, _calibrated_scores(found))
+        terms = len(unique_terms)
+        return _as_matches(ranked, [_collapsed_score(m, terms) for m in found])
+
+    def _plural_variants(
+        self, terms: Sequence[str]
+    ) -> tuple[dict[str, tuple[str, ...]], list[str]]:
+        """Return the other number of English *terms*; Nordic stems have none."""
+        return ({}, []) if self._nordic else _plural_variant_groups(terms)
 
     def _fallback_phrase_counts(
         self, phrase: str, query_tokens: AbstractSet[str]
@@ -1539,91 +1225,58 @@ class ScopedFTSIndex:
         self, query_tokens: tuple[str, ...], phrases: Sequence[str], limit: int
     ) -> tuple[FTSMatch, ...]:
         """Pure-Python Okapi BM25 (k1=1.5, b=0.75) fallback."""
-        k1 = 1.5
-        b = 0.75
         n_docs = len(self._fallback_docs)
-        if n_docs == 0:
-            return ()
         avg_dl = sum(self._fallback_lengths.values()) / n_docs
         if avg_dl <= 0.0:
             return ()
 
         unique_terms = tuple(dict.fromkeys(query_tokens))[:_MAX_QUERY_TERMS]
-        exact_to_vars: dict[str, tuple[str, ...]] = {}
-        var_terms: list[str] = []
-        if not self._nordic:
-            exact_to_vars, var_terms = _plural_variant_groups(unique_terms)
-
-        all_lookup_terms = tuple(dict.fromkeys((*unique_terms, *var_terms)))
-        df: dict[str, int] = {
-            term: sum(
-                1 for counts in self._fallback_docs.values() if counts.get(term, 0) > 0
-            )
-            for term in all_lookup_terms
+        exact_to_vars, var_terms = self._plural_variants(unique_terms)
+        found_in = {
+            term: sum(term in counts for counts in self._fallback_docs.values())
+            for term in (*unique_terms, *var_terms)
         }
         phrase_counts = [
             self._fallback_phrase_counts(phrase, frozenset(query_tokens))
             for phrase in phrases
         ]
 
-        scored: list[tuple[float, str]] = []
-        for memory_id, counts in self._fallback_docs.items():
-            dl = self._fallback_lengths[memory_id]
-            bm25_val = 0.0
-            matched_any = False
-            for tf, found_in in (
-                *((counts.get(term, 0), df[term]) for term in unique_terms),
-                *((found.get(memory_id, 0), len(found)) for found in phrase_counts),
-            ):
-                if tf <= 0:
-                    continue
-                matched_any = True
+        def bm25(met: Iterable[tuple[float, int]], length: float) -> float:
+            """Sum over *met*: how often a term is in a record, and in how many."""
+            k1, b = 1.5, 0.75
+            total = 0.0
+            for tf, records in met:
                 # Standard Robertson-Sparck Jones IDF with +1 smoothing so
                 # single-document and universal terms stay strictly positive.
-                idf = math.log(1.0 + (n_docs - found_in + 0.5) / (found_in + 0.5))
-                denom = tf + k1 * (1.0 - b + b * (dl / avg_dl))
-                bm25_val += idf * (tf * (k1 + 1.0)) / denom
+                idf = math.log(1.0 + (n_docs - records + 0.5) / (records + 0.5))
+                denom = tf + k1 * (1.0 - b + b * (length / avg_dl))
+                total += idf * (tf * (k1 + 1.0)) / denom
+            return total
 
-            if var_terms:
-                var_bm25 = 0.0
-                for term in var_terms:
-                    tf = counts.get(term, 0)
-                    if tf <= 0:
-                        continue
-                    idf = math.log(1.0 + (n_docs - df[term] + 0.5) / (df[term] + 0.5))
-                    denom = tf + k1 * (1.0 - b + b * (dl / avg_dl))
-                    var_bm25 += idf * (tf * (k1 + 1.0)) / denom
-                if var_bm25 > 0.0:
-                    frac = _novel_variant_fraction(counts.keys(), exact_to_vars)
-                    if frac > 0.0:
-                        matched_any = True
-                        bm25_val += PLURAL_VARIANT_WEIGHT * var_bm25 * frac
+        scored: list[tuple[str, float]] = []
+        for memory_id, counts in self._fallback_docs.items():
+            length = self._fallback_lengths[memory_id]
+            met = [(counts[t], found_in[t]) for t in unique_terms if t in counts]
+            met += [(f[memory_id], len(f)) for f in phrase_counts if memory_id in f]
+            score = bm25(met, length)
+            variants = [(counts[t], found_in[t]) for t in var_terms if t in counts]
+            if variants:
+                score += (
+                    PLURAL_VARIANT_WEIGHT
+                    * bm25(variants, length)
+                    * _novel_variant_fraction(counts.keys(), exact_to_vars)
+                )
+            if score > 0.0:
+                scored.append((memory_id, -score))
 
-            if matched_any:
-                scored.append((bm25_val, memory_id))
-
-        def rank(item: tuple[float, str]) -> tuple[float, int, int, str, str]:
-            score, mid = item
-            observed, created, content, _ = self._fallback_arrival[mid]
-            return (-score, -observed, -created, content, mid)
+        def rank(item: tuple[str, float]) -> tuple[float, int, int, str, str]:
+            memory_id, raw = item
+            observed, created, content, _ = self._fallback_arrival[memory_id]
+            return raw, -observed, -created, content, memory_id
 
         scored.sort(key=rank)
-        top_hits = scored[:limit]
-        scaled = _calibrated_scores(
-            [bm25_val for bm25_val, _ in top_hits],
-            _normalize_bm25(top_hits[0][0]) if top_hits else 0.0,
-        )
-        return tuple(
-            FTSMatch(
-                memory_id=memory_id,
-                bm25_raw=-bm25_val,
-                score=score,
-                rank=idx,
-            )
-            for idx, ((bm25_val, memory_id), score) in enumerate(
-                zip(top_hits, scaled), start=1
-            )
-        )
+        top = scored[:limit]
+        return _as_matches(top, _calibrated_scores([-raw for _, raw in top]))
 
     def close(self) -> None:
         with self._lock:

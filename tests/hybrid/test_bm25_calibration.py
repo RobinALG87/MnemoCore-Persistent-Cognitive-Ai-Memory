@@ -25,7 +25,7 @@ def _rec(mid: str, text: str) -> MemoryRecord:
 
 def test_calibrated_scores_keep_the_top_value_and_bm25_ratios() -> None:
     top = _normalize_bm25(16.0)
-    scores = _calibrated_scores([16.0, 8.0, 4.0], top)
+    scores = _calibrated_scores([16.0, 8.0, 4.0])
     assert scores[0] == top
     assert scores[1] == pytest.approx(top / 2)
     assert scores[2] == pytest.approx(top / 4)

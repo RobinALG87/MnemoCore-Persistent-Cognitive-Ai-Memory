@@ -409,92 +409,49 @@ def evaluate_abstention(
     cfg = AbstentionConfig() if config is None else config
     if not results:
         return AbstentionDecision(
-            abstained=True,
-            reason="no_candidates",
-            top_score=0.0,
-            margin=0.0,
+            abstained=True, reason="no_candidates", top_score=0.0, margin=0.0
         )
 
     top = results[0]
     second_score = results[1].score if len(results) > 1 else 0.0
-    margin = round(max(0.0, top.score - second_score), 6)
+    lead = top.score - second_score
 
-    if not cfg.enabled:
+    def decision(reason: str, *, margin: float = lead) -> AbstentionDecision:
         return AbstentionDecision(
-            abstained=False,
-            reason="abstention_disabled",
+            abstained=reason not in ("confident", "abstention_disabled"),
+            reason=reason,
             top_score=top.score,
-            margin=margin,
+            margin=round(max(0.0, margin), 6),
         )
 
-    top_semantic = (
-        semantic_scores.get(top.memory.id) if semantic_scores is not None else None
-    )
-    strong_semantic = (
-        top_semantic is not None and top_semantic >= cfg.min_hdv_only_score
-    )
+    if not cfg.enabled:
+        return decision("abstention_disabled")
 
+    semantic = semantic_scores or {}
+    strong_semantic = (
+        top.memory.id in semantic and semantic[top.memory.id] >= cfg.min_hdv_only_score
+    )
     lexical_present = (
         has_lexical_evidence
         if has_lexical_evidence is not None
         else top.lexical_score > 0.0
     )
     if not lexical_present:
-        if strong_semantic and top_semantic is not None and semantic_scores is not None:
-            if len(results) >= cfg.min_flat_candidates:
-                med_sem = statistics.median(
-                    semantic_scores.get(r.memory.id, 0.0) for r in results
-                )
-                spread = top_semantic - med_sem
-                if spread < cfg.min_spread:
-                    return AbstentionDecision(
-                        abstained=True,
-                        reason="flat_score_distribution",
-                        top_score=top.score,
-                        margin=round(max(0.0, spread), 6),
-                    )
-            return AbstentionDecision(
-                abstained=False,
-                reason="confident",
-                top_score=top.score,
-                margin=margin,
-            )
-        if top.hdv_score < cfg.min_hdv_only_score:
-            reason = (
-                "below_score_floor"
-                if top.score < cfg.min_top_score
-                else "weak_hdv_only_match"
-            )
-            return AbstentionDecision(
-                abstained=True,
-                reason=reason,
-                top_score=top.score,
-                margin=margin,
-            )
-        if len(results) >= cfg.min_flat_candidates:
-            med_hdv = statistics.median(r.hdv_score for r in results)
-            spread = top.hdv_score - med_hdv
-            if spread < cfg.min_spread:
-                return AbstentionDecision(
-                    abstained=True,
-                    reason="flat_score_distribution",
-                    top_score=top.score,
-                    margin=round(max(0.0, spread), 6),
-                )
-        return AbstentionDecision(
-            abstained=False,
-            reason="confident",
-            top_score=top.score,
-            margin=margin,
-        )
+        if strong_semantic:
+            similarities = [semantic.get(r.memory.id, 0.0) for r in results]
+        elif top.hdv_score >= cfg.min_hdv_only_score:
+            similarities = [r.hdv_score for r in results]
+        elif top.score < cfg.min_top_score:
+            return decision("below_score_floor")
+        else:
+            return decision("weak_hdv_only_match")
+        spread = similarities[0] - statistics.median(similarities)
+        if len(results) >= cfg.min_flat_candidates and spread < cfg.min_spread:
+            return decision("flat_score_distribution", margin=spread)
+        return decision("confident")
 
     if top.score < cfg.min_top_score:
-        return AbstentionDecision(
-            abstained=True,
-            reason="below_score_floor",
-            top_score=top.score,
-            margin=margin,
-        )
+        return decision("below_score_floor")
 
     if query is not None and not strong_semantic:
         matched, total, coverage = informative_query_coverage(
@@ -503,27 +460,11 @@ def evaluate_abstention(
             stopwords=stopwords,
             stem_nordic=stem_nordic,
         )
-        if total >= 2 and cfg.require_multi_term_match and matched < 2:
-            return AbstentionDecision(
-                abstained=True,
-                reason="insufficient_query_coverage",
-                top_score=top.score,
-                margin=margin,
-            )
-        if total >= 1 and coverage < cfg.min_query_term_coverage:
-            return AbstentionDecision(
-                abstained=True,
-                reason="insufficient_query_coverage",
-                top_score=top.score,
-                margin=margin,
-            )
-
-    return AbstentionDecision(
-        abstained=False,
-        reason="confident",
-        top_score=top.score,
-        margin=margin,
-    )
+        if (total >= 2 and cfg.require_multi_term_match and matched < 2) or (
+            total >= 1 and coverage < cfg.min_query_term_coverage
+        ):
+            return decision("insufficient_query_coverage")
+    return decision("confident")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1127,7 +1068,6 @@ class HybridRetriever:
                 decay_active=decay_active,
                 ref_time=ref_time,
                 access_counts=access_counts,
-                strategy_boosts=strategy_boosts,
                 lexical_divisor=lexical_divisor,
                 hdv_divisor=hdv_divisor,
             )
@@ -1387,18 +1327,7 @@ class HybridRetriever:
                 }
             )
 
-        if strategy_boosts is not None and self._fusion_mode == "convex":
-            eff_fts = self._fts_weight * lexical_divisor
-            eff_lex = self._lexical_weight * lexical_divisor
-            eff_hdv = self._hdv_weight * hdv_divisor
-            eff_total = eff_fts + eff_lex + eff_hdv
-            fts_w = eff_fts / eff_total
-            lex_w = eff_lex / eff_total
-            hdv_w = eff_hdv / eff_total
-        else:
-            fts_w = self._fts_weight
-            lex_w = self._lexical_weight
-            hdv_w = self._hdv_weight
+        fts_w, lex_w, hdv_w = self._channel_weights(lexical_divisor, hdv_divisor)
 
         validated_utility: dict[str, float] = {}
         if use_utility and utility_scores is not None:
@@ -1627,6 +1556,16 @@ class HybridRetriever:
             distinct_results_truncated=distinct_truncated,
         )
 
+    def _channel_weights(
+        self, lexical_divisor: float, hdv_divisor: float
+    ) -> tuple[float, float, float]:
+        """Return the convex weights of FTS, word overlap and HDV with the boosts in."""
+        fts = self._fts_weight * lexical_divisor
+        lexical = self._lexical_weight * lexical_divisor
+        hdv = self._hdv_weight * hdv_divisor
+        total = fts + lexical + hdv
+        return fts / total, lexical / total, hdv / total
+
     def _retrieve_convex_wand(
         self,
         *,
@@ -1644,7 +1583,6 @@ class HybridRetriever:
         decay_active: bool,
         ref_time: datetime | None,
         access_counts: Mapping[str, int] | None,
-        strategy_boosts: Mapping[str, str] | None,
         lexical_divisor: float,
         hdv_divisor: float,
     ) -> HybridRetrievalResponse:
@@ -1657,19 +1595,7 @@ class HybridRetriever:
           ``evaluate_abstention`` receives the exact top-2 raw scores and
           margin.
         """
-        if strategy_boosts is not None:
-            eff_fts = self._fts_weight * lexical_divisor
-            eff_lex = self._lexical_weight * lexical_divisor
-            eff_hdv = self._hdv_weight * hdv_divisor
-            eff_total = eff_fts + eff_lex + eff_hdv
-            fts_w = eff_fts / eff_total
-            lex_w = eff_lex / eff_total
-            hdv_w = eff_hdv / eff_total
-        else:
-            fts_w = self._fts_weight
-            lex_w = self._lexical_weight
-            hdv_w = self._hdv_weight
-
+        fts_w, lex_w, hdv_w = self._channel_weights(lexical_divisor, hdv_divisor)
         hdv_min_sim = self._hdv_min_similarity
         query_has_features = bool(_hdv_features(request.query))
         query_hdv = BinaryHDV.encode(request.query) if query_has_features else 0
