@@ -143,7 +143,7 @@ Most of the time of a recall goes to building the scope's search index. The app 
 - **Freshness:** every recall first checks the scope's change marker. What any process writes, corrects, forgets or erases shows in the next recall.
 - **Erased text:** when another process erases a memory, its text can stay in the memory of this process, never in an answer, until the next recall in that scope. A scope that nobody asks is dropped five to six minutes after its last recall. To drop everything at once, restart the service.
 - **Open file:** a warm scope keeps the database open. On Windows the file cannot be moved or deleted until then; `erase` works all the same.
-- **Mounted apps:** the five-minute limit and the closing at shutdown belong to the app's lifespan. Starlette does not run the lifespan of a mounted app, so run it from the outer app, or set `max_warm_scopes=0`.
+- **Mounted apps:** scopes stay warm only while the app's lifespan runs, which also drops idle ones and closes the rest at shutdown. Starlette does not run the lifespan of a mounted app, so there every recall builds its index anew. Run the lifespan from the outer app to change that.
 
 ---
 

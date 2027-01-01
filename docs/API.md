@@ -203,7 +203,7 @@ Built via `mnemocore.api.v3_app.create_v3_app(sqlite_path, scope_authorizer=...)
 | Option of `create_v3_app` | Default | Description |
 | --- | --- | --- |
 | `scope_authorizer` | `None` | Decides which scope a request may use. Without one every route answers `503`. |
-| `max_warm_scopes` | `8` | How many scopes keep their search index in memory between recalls, the latest used ones. About 29 MB for a scope of 5,000 memories. `0` builds the index anew for every recall. |
+| `max_warm_scopes` | `8` | How many scopes keep their search index in memory between recalls, the latest used ones. About 29 MB for a scope of 5,000 memories. `0` builds the index anew for every recall, and so does a [mounted app](DEPLOYMENT.md#warm-scopes-and-memory-use). |
 | `language` | `"default"` | Search profile for recall; `"nordic"` links Swedish and Norwegian word forms. |
 | `max_body_bytes` | `524288` | Larger request bodies are refused with `413`. |
 | `rate_limit_per_minute` | `None` | Requests per client and minute before `429`. |

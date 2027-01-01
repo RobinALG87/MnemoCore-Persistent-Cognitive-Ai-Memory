@@ -349,7 +349,6 @@ async def _close_idle_runtimes(pool: WarmRuntimePool) -> None:
 @asynccontextmanager
 async def _v3_lifespan(app: FastAPI) -> AsyncIterator[None]:
     cache: SQLiteInitCache = app.state.v3_sqlite_init_cache
-    pool: WarmRuntimePool = app.state.v3_runtime_pool
     path = Path(app.state.v3_sqlite_path).expanduser().resolve()
     try:
         store = await SQLiteMemoryStore.open(path)
@@ -359,10 +358,14 @@ async def _v3_lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Leave the path unmarked: requests fall back to the full
         # initialise-or-migrate path and surface the original error.
         logger.exception("Failed to pre-initialize v3 SQLite store at %s", path)
+    # Only here, because without a lifespan nobody would close what it holds.
+    pool = WarmRuntimePool(app.state.v3_max_warm_scopes)
+    app.state.v3_runtime_pool = pool
     sweeper = asyncio.create_task(_close_idle_runtimes(pool))
     try:
         yield
     finally:
+        app.state.v3_runtime_pool = None
         cache.clear()
         sweeper.cancel()
         await asyncio.wait([sweeper])
@@ -402,7 +405,8 @@ def create_v3_app(
 
     Recall keeps the search index of the ``max_warm_scopes`` latest used scopes in
     memory, about 29 MB for a scope of 5,000 memories, and drops one that is not
-    used for five minutes. ``0`` builds the index anew for every recall.
+    used for five minutes. ``0`` builds the index anew for every recall, and so
+    does an app whose lifespan does not run, such as a mounted one.
     """
     raw_path = str(sqlite_path).strip()
     if raw_path == ":memory:" or raw_path.lower().startswith("file::memory:"):
@@ -436,7 +440,7 @@ def create_v3_app(
     app.state.v3_sqlite_path = Path(sqlite_path)
     app.state.v3_scope_authorizer = scope_authorizer
     app.state.v3_sqlite_init_cache = SQLiteInitCache()
-    app.state.v3_runtime_pool = WarmRuntimePool(max_warm_scopes)
+    app.state.v3_max_warm_scopes = max_warm_scopes
 
     app.add_middleware(_BodySizeLimitMiddleware, max_body_bytes=max_body_bytes)
     if rate_limit_per_minute is not None:

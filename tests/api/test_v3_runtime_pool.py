@@ -373,6 +373,23 @@ def test_the_app_drops_idle_runtimes_by_itself(
         assert _found(client, "note") == ["note"]
 
 
+def test_a_mounted_app_keeps_nothing_in_memory(
+    tmp_path: Path, used: list[HybridMemoryRuntime]
+) -> None:
+    """Nobody runs the lifespan of a mounted app, so nobody would drop its scopes."""
+    app, outer = _app(tmp_path / "db.sqlite"), FastAPI()
+    outer.mount("/memory", app)
+    with TestClient(outer) as client:
+        body = {**_ids(), "content": "the canary lives in Canary Street"}
+        assert client.post("/memory/v3/memories", json=body).status_code == 201
+        response = client.post(
+            "/memory/v3/memories/recall", json={**_ids(), "query": "canary"}
+        )
+        assert len(response.json()["results"]) == 1
+        assert _is_closed(used[0])
+        assert not any("Canary Street" in s for s in _reachable_strings(app.state))
+
+
 def test_a_newer_schema_is_refused_while_the_scope_is_warm(tmp_path: Path) -> None:
     path = tmp_path / "db.sqlite"
     with TestClient(_app(path)) as client:
@@ -543,9 +560,8 @@ async def test_a_runtime_that_failed_is_not_lent_again(tmp_path: Path) -> None:
 
 
 def test_event_loops_in_several_threads_can_use_one_app(tmp_path: Path) -> None:
-    """Without a lifespan every TestClient call brings an event loop of its own."""
+    """A TestClient without a lifespan brings a new event loop for every call."""
     app = _app(tmp_path / "db.sqlite")
-    _write(TestClient(app), "note for every loop")
     answers: list[list[str]] = []
 
     def ask() -> None:
@@ -553,10 +569,11 @@ def test_event_loops_in_several_threads_can_use_one_app(tmp_path: Path) -> None:
         for _ in range(5):
             answers.append(_found(client, "note for every loop"))
 
-    threads = [threading.Thread(target=ask, daemon=True) for _ in range(4)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(15)
-    assert answers == [["note for every loop"]] * 20
-    asyncio.run(app.state.v3_runtime_pool.close_all())
+    with TestClient(app) as running:
+        _write(running, "note for every loop")
+        threads = [threading.Thread(target=ask, daemon=True) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(15)
+        assert answers == [["note for every loop"]] * 20
