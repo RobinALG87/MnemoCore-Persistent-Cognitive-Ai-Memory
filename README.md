@@ -51,8 +51,6 @@ gemini extensions install https://github.com/RobinALG87/MnemoCore-Persistent-Cog
 - **The agent can only read until you turn on saving.** In Claude Code, add `--config allow_write=true` to the install command, or change the setting later with `/plugin configure mnemocore@mnemocore`. For the others, use the MCP entry below, which turns it on.
 - **Memories come with each prompt.** The plugins for Claude Code, Codex and Gemini CLI search for every prompt and give the model what matches, up to 2,500 characters that stay in the conversation (about 800 tokens of English, more for code). If you want the agent to decide when to search, use the MCP entry instead of the plugin.
 
-<!-- LEAD: the recall hook is being improved after the four parallel parts. Check the 800 tokens and the sentence above against the new hook. -->
-
 ### Any MCP client
 
 ```bash
@@ -93,8 +91,6 @@ mnemocore doctor
 
 A new memory is empty, so a search finds nothing until something is saved. Save from the command line, or turn on saving and ask the agent to remember something.
 
-<!-- LEAD: if the command line takes short ids after the merge, drop the sentence about whole ids below the example. -->
-
 ```console
 $ mnemocore remember "The staging API listens on port 8080." --kind fact
 Remembered a501d01e… [fact] (status=active): The staging API listens on port 8080.
@@ -114,7 +110,7 @@ $ mnemocore history 5bdfb020…
     a501d01e… [superseded]: The staging API listens on port 8080.
 ```
 
-The ids and the output are shortened here; type the whole id. The corrected memory has an id of its own. From Python:
+The output is shortened here. An id can be given by its first 8 characters. The corrected memory has an id of its own. From Python:
 
 ```python
 from mnemocore import MemoryScope, SyncHybridMemoryRuntime
@@ -176,14 +172,13 @@ Run it with `PYTHONPATH=src python benchmarks/retrieval_eval.py`. A corpus this 
 ## Limits
 
 - **It matches words, not meaning.** The agent can send other wordings with a search, and memories can carry extra keywords. For Swedish and Norwegian word forms, use `--language nordic`. Embeddings are optional: `pip install "mnemocore[semantic]"` and `--semantic`.
+- **Japanese and Chinese are matched by pairs of characters,** without knowing where a word begins.
 - **Hints can be wrong or missing.** No hint does not mean that nothing newer is stored.
 - **It starts empty.** It does not read your old sessions.
 - **One machine.** There is no sync, no account and no hosted service. Move memories with `mnemocore export` and `import`.
 - **No proof that agents finish more work with it.** We have measured what it finds and what that costs, not whether coding tasks succeed more often.
 - **Gemini CLI and Cursor are untested.** Their plugin files follow the documentation of those clients. The Claude Code and Codex plugins were installed and run with the real programs and a stand-in for the package download.
 - **SQLite needs FTS5,** which the usual Python builds have. `mnemocore doctor` checks it.
-
-<!-- LEAD: from the parallel parts, add what still holds after the merge: speed in large stores (claude/v9-edge or v9-search), and Japanese and Chinese in the recall hook. -->
 
 ## Documentation
 

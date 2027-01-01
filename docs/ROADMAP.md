@@ -21,19 +21,20 @@ packages to install for the core and no server to run.
 - **One database for every client,** `~/.mnemocore/memory.db`. Until now each way to start MnemoCore had a default of its own. `mnemocore adopt` copies older files there.
 - **Plugins** for Claude Code, Codex, Gemini CLI and Cursor. The first three show the model matching memories with each prompt.
 - **Shorter answers for the agent.** `memory_get` returns the passages that answer a question, and saving returns a short receipt.
+- **A recall hook for real prompts.** It finds the value that holds now also when the question stands among code, rules and logs, and it says a memory once in a session.
+- **Shorter searches with the newest answer first.** A search shows at most 3,600 characters instead of 6,000, and passages end where a sentence ends.
+- **Calls that work the first time.** Arguments are accepted in the form that models send them, and an error says what was meant.
+- **Better matches** for file names and other exact names, for days in your own time zone, and in Japanese and Chinese. Stores with 50,000 memories are searched in about a seventh of the time.
+- **`mnemocore repair` and `mnemocore setup`,** and short ids on the command line.
 - **A hint when a saved value changes.** Saving a fact names an older memory that seems to give the same thing another value.
 - **A warm HTTP API,** and one command, `mnemocore`.
 
 Everything is in the [changelog](../CHANGELOG.md), and what you have to change is in [Migrating to MnemoCore 9](MIGRATING_TO_9.md).
 
-<!-- LEAD: add one line each for the parallel parts after the merge: search budget, arguments and framing, search and large stores, repair command, recall hook. -->
-
 ### Settings of earlier versions
 
 - **Short answers** have been the default of the MCP server since `v8.0.0`. To get whole texts, all fields and the full tool list, start it with `--tools all --response-format full --max-total-chars 0 --later-related 0`.
 - **Since `v9.0.0`**, `memory_get` shows about 4,000 characters at a time and answers in framed text. A program that reads the answer as JSON needs `--response-format full`, and `max_chars: 0` gives a whole text.
-
-<!-- LEAD: check this command against the new search budget. -->
 
 ### Measured on 8.4.0
 

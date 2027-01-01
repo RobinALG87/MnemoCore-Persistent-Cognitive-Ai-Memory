@@ -79,7 +79,7 @@ If you copied a hook from `integrations/`, replace it with the new example:
 
 It names no database. It ends with `; exit 0`, so that a missing or older MnemoCore cannot make the client reject your prompts. In Claude Code, leave out `args`, because with it there is no shell to run that ending.
 
-<!-- LEAD: the better recall hook: what it prints now, and its length. -->
+The hook still prints at most 2,500 characters for each prompt. With Claude Code, a memory that it has already shown in the session is only named by its id after that; `--no-session-filter` turns this off. If a program reads what the hook prints, note two new kinds of lines: one that begins with `[all]`, for what all shown memories are marked with, and `Shown earlier, still stored`, with the ids. Give the hook 30 seconds in your own settings, as the examples do.
 
 ---
 
@@ -99,8 +99,9 @@ It names no database. It ends with `; exit 0`, so that a missing or older MnemoC
 
 `mnemocore remember` can print a second line, `Possible earlier value ...`. It names an older memory that seems to give the same thing another value. Nothing is replaced unless you run `mnemocore supersede OLD_ID --replacement-id NEW_ID`.
 
-<!-- LEAD: repair command and short ids in the command line. -->
-<!-- LEAD: local days: what "today" means now, if that was merged. -->
+New in version 9: `mnemocore repair` builds a damaged search index again, `mnemocore setup` prints the lines that connect a client, and every command except `erase` takes the first 8 characters of an id.
+
+**Days follow your clock.** `yesterday` and a date such as `2026-12-31` used to begin at midnight UTC. Now they begin at midnight in the time zone of the computer, in `recall`, `recall-hook`, `compile-context` and the MCP server. To keep UTC, add `--timezone UTC` or set `MNEMOCORE_TIMEZONE=UTC`. The Python library and the HTTP API have not changed.
 
 ---
 
@@ -119,13 +120,16 @@ Agents need no change: they read the new answers as they read the old ones. If a
 | `memory_remember` with a new value for something known | nothing | `possible_earlier` with the older memory, and how to connect the two |
 | `memory_supersede` | needs `content` | `content`, or `replacement_id` for an active memory of the same kind that is already saved |
 | `memory_search`, compact | every field of `provenance`, and `valid_from` | only what says something: no default values, and no `valid_from` that equals `observed_at`. Ids in `derived_from` are short |
+| `memory_search`, length | at most 6,000 characters of stored text | at most 3,600, with the newest answer first. `--max-total-chars 6000` gives the old length |
+| `memory_search`, times | UTC, as in `2026-12-31T23:30Z` | the time zone of the computer, named once in the answer. `--timezone UTC` gives the old form |
+| `memory_history`, memory blocks, `memory_compile_cache_context` | JSON, also as `structuredContent` | framed text. With `--response-format full`: JSON |
+| `memory_revalidate`, `memory_quarantine`, `memory_restore` | the whole record | a short receipt. With `--response-format full`: the whole record |
+| A number, list or `true` sent as text | an error | accepted, if it can be read as what the tool asks for |
 | `serverInfo.name` | `mnemocore-v3` | `mnemocore` |
 
 **Long memories:** the first page shows less than before, so an answer further down is easier to miss. Agents are told to pass `query`. If your program reads whole memories, pass `max_chars: 0`.
 
-<!-- LEAD: smaller search budget: old and new length of memory_search answers, and the option that brings the old length back. -->
-<!-- LEAD: arguments read by schema: what is refused now, with the old and the new form. -->
-<!-- LEAD: framed history. -->
+**Searches are shorter:** an agent sees about 1,100 tokens for each search instead of 1,600. It can read the rest with `memory_get`. If your tasks need more text at once, start the server with `--max-total-chars 6000`.
 
 ---
 

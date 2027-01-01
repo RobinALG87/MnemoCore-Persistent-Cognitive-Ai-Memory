@@ -25,15 +25,17 @@ The database schema stays at version 3 and the core still has no dependencies. 8
 - **`suggest-update` and `doctor --deep` have one reason for a changed value: `different_value`.** It replaces `singular_slot_conflict` and `transition_update`. `polarity_inversion` is unchanged. *Do:* update scripts that compare these words.
 - **An import without a signature marks every memory `imported-untrusted`.** The order of search results is the same, but the mark takes room, so a full recall hook can show fewer memories. *Do:* export and import with the same key, `--signing-key-env NAME`.
 - **Shortened options are refused.** `export --all` used to mean `--allow-secrets`, and `--allow-w` turned on saving. *Do:* write options in full.
-- **Reading no longer creates a database.** `recall`, `stats`, `compile-context` and `dream`, and a server without `--allow-write`, answer as from an empty memory. `list`, `get`, `history` and `verify` still end with an error when there is no file. *Do:* nothing, unless a script waits for the file.
+- **Reading no longer creates a database.** `recall`, `stats`, `compile-context` and `dream`, and a server without `--allow-write`, answer as from an empty memory, and so does `list` for the default database. `get`, `history` and `verify` still end with an error when there is no file. *Do:* nothing, unless a script waits for the file.
 - **`mnemocore doctor` ends with exit code 0 when the default database does not exist yet,** because that is normal for a new installation. It was 1, and still is for a missing file that `--db` or `MNEMOCORE_DB` names. *Do:* use `doctor --strict` in a script that must find a database.
 - **The MCP server is called `mnemocore` in `serverInfo.name`.** It was `mnemocore-v3`. *Do:* update code that compares the name.
 - **17 experimental names are no longer exported from `mnemocore`.** They had a `DeprecationWarning`. *Do:* import them from `mnemocore.experimental`.
 - **Removed:** `mnemocore.Memory`, which only raised an error, `DeterministicHybridRetriever`, `GraphProjection`, `MemoryTier`, `TierProjection`, `rebuild_graph_projection`, `rebuild_tier_projection` and `mnemocore.hybrid.StrategyBoostLevel`. *Do:* see the [table of replacements](docs/MIGRATING_TO_9.md#names-that-are-gone).
-
-<!-- LEAD: smaller search budget (claude/v9-retrieval): new default for the length of memory_search answers, whole-sentence passages, newest value first. Say how to get the old length back. -->
-<!-- LEAD: arguments read by schema (claude/v9-care): which arguments that used to pass are now refused, and the one rule for tags. -->
-<!-- LEAD: local days (claude/v9-search): "today" and "yesterday" follow the clock of the computer instead of UTC, if it was merged that way. -->
+- **`memory_search` returns at most 3,600 characters of stored text** instead of 6,000, in every format. That is about a third fewer tokens for each search. The first five results still always show a passage. *Do:* start the server with `--max-total-chars 6000` for the old length, or `0` for no limit.
+- **In the compact format, every tool that returns stored text or writes answers with escaped text, without `structuredContent`.** That now includes `memory_history`, `memory_forget`, `memory_revalidate`, the memory blocks and the compiled context. `memory_quarantine` and `memory_restore` answer with a short receipt. Exports are still JSON. *Do:* use `--response-format full` in programs.
+- **Ids have no quotation marks in compact answers,** and each time is written only as finely as it needs to differ from the others. *Do:* use `--response-format full` if a program reads them.
+- **`today`, `yesterday` and dates without a time zone follow the clock of the computer** in the MCP server, `recall`, `recall-hook` and `compile-context`, and searches show times in that zone. It was UTC. The Python library and the HTTP API still use UTC. *Do:* use `--timezone UTC`, or `MNEMOCORE_TIMEZONE=UTC`, for the old behaviour.
+- **Wrong arguments and storage problems give other error texts.** *Do:* update programs that compare them.
+- **`mnemocore` without arguments shows where to start and ends with exit code 0.** It was a usage error, 2.
 
 ### Added
 
@@ -49,9 +51,15 @@ The database schema stays at version 3 and the core still has no dependencies. 8
 - **`mnemocore-mcp --version`.**
 - **Guides** for the OpenAI Agents SDK and Pydantic AI over MCP. They follow the documentation of those libraries and have not been run.
 - A test that saves and searches with the network blocked, and a benchmark for the new hint, `benchmarks/earlier_value_eval.py`.
-
-<!-- LEAD: repair command and short ids in the command line (claude/v9-edge). -->
-<!-- LEAD: Japanese and Chinese in search and in the recall hook (claude/v9-search). -->
+- **`mnemocore repair`** builds a damaged search index again from the memories. It checks the file and the journal first, and changes nothing if they are damaged. `--dry-run` tries it on a copy, and `doctor` names the command when it helps.
+- **`mnemocore setup`** prints the lines that connect Claude Code, Codex, Cursor or Gemini CLI to this installation. It changes nothing.
+- **Short ids on the command line.** Every command takes the first 8 characters or more of an id, as search prints them. `erase` still needs whole ids.
+- **Arguments in the form that models send them.** Numbers, booleans and lists sent as text, `null` for something left out, and ids in quotes are read by the schema of the tool. Of 328 recorded calls with such arguments, 64 were accepted before and all are now. Stored text is never changed.
+- **`--timezone NAME`** and the environment variable `MNEMOCORE_TIMEZONE`, and a plain date as `valid_from`, which means the start of that day.
+- **A search says more about itself:** `time_window` names the period that limited it, and `scope_empty` says that nothing is stored yet.
+- **`V3StdioMCPServer.render_compact(tool_name, payload)`** gives programs that run the server in-process the text that stdio sends.
+- **`recall_for_prompt()`** is documented for Python programs that run agents themselves. It does not create or change a database.
+- **Japanese and Chinese** are searched by pairs of characters. Passages also match words in Thai and other scripts without spaces.
 
 ### Changed
 
@@ -61,9 +69,16 @@ The database schema stays at version 3 and the core still has no dependencies. 8
 - **The help texts** group the commands, and a misspelled command gets a suggestion.
 - **Saving through the MCP server looks for an earlier value,** which adds about 15 to 30 ms for each fact at 5,000 memories. When many memories are worded alike it takes longer: 50 to 80 ms more at 5,000 and about 200 ms at 20,000.
 - The example hook for Codex uses the same length as the one for Claude Code, 2,500 characters.
-
-<!-- LEAD: names searched as phrases, and speed in large stores (claude/v9-search), with measured numbers. -->
-<!-- LEAD: the better recall hook, built after the four parallel parts. -->
+- **When results share the room, the newest passage that answers comes first,** and then an update that follows from it. In tests with generated work logs, the newest value could be read in 92% of the answers, against 86% in 8.4.0 with its longer answers. The shorter length has a price on LongMemEval-S: the first search shows the answer for 77.6% of the questions, against 81.0%.
+- **Passages end where a sentence or a line ends,** so that `only if` and `except` stay with what they limit. A line of a log, list or table is a passage of its own.
+- **Names are also searched as they are written:** file names, paths, identifiers, versions and ids. In a test on this repository's Git log, the right entry came first for 105 of 120 names instead of 73.
+- **Large stores are faster.** With 50,000 memories, later searches took about a seventh of the time, and saving into many similar memories about a third. The database has no new index.
+- **Errors say what helps:** which argument was meant, and whether the database is in use, damaged or on a full disk. A failure after a completed save no longer looks like a failed save.
+- **`adopt` counts forgotten and quarantined memories apart from old values.** A command that creates a database says so.
+- **The recall hook finds the value that holds now in real prompts.** It searches every sentence and list item by itself, leaves out pasted code and logs, and works in Japanese and Chinese. On work logs kept aside for the test, the newest value was shown for 89% of the settings asked about, against 71% in 8.4.0, and prompts about something else got memories in 9.5% of the cases, against 20%. Short orders such as `try again` can still bring up memories that do not matter, mostly in large stores of conversations.
+- **The recall hook shows a memory once in a session** with Claude Code, and after that only its id. It reads what it printed earlier from the transcript that Claude Code names. Newer values, other passages and new warnings are always printed. `--no-session-filter` turns it off.
+- **A mark that all shown memories share is written once in the hook's output,** on a line that begins with `[all]`.
+- The plugins and examples give the recall hook 30 seconds instead of 10.
 
 ### Fixed
 
@@ -72,6 +87,12 @@ The database schema stays at version 3 and the core still has no dependencies. 8
 - `mnemocore doctor` stopped with an error when SQLite removed a temporary file while it was looking.
 - A memory with 64 caveats, one of them `imported-untrusted`, stopped the whole import the next time it was moved.
 - The source package could pick up copies of the source in nested folders.
+- A question about a day or a month hid memories that name that date but were saved earlier. They must still match the other words of the question.
+- `memory_history` showed some characters in another form than they were stored, such as 10² as 102.
+- With `--language nordic`, passages missed a word inside a longer one, such as `timeout` in `uploadTimeoutMs`.
+- A long text without spaces was cut into pieces of one character.
+- A message that is too large is answered with its own id.
+- `session-brief` did not show the mark `imported-untrusted`.
 
 ### Security
 
@@ -80,8 +101,7 @@ The database schema stays at version 3 and the core still has no dependencies. 8
 - **A hook that fails no longer blocks the prompt.** The shipped hook commands end with `; exit 0`.
 - **An exported file on Windows loses the access that other users had to an existing file,** and this is checked after writing. Where the file system cannot do that, the export fails.
 - **`~/.mnemocore` is created for your user only** on Linux and macOS.
-
-<!-- LEAD: framed history and the one tag rule (claude/v9-care). -->
+- **One rule keeps stored text from opening the tags that coding clients use,** such as `<\system-reminder>` and tool calls, in every compact answer, in errors, in the recall hook and in `session-brief`. HTML and placeholders stay as they were written.
 
 ## [8.4.0] - 2026-12-30
 
