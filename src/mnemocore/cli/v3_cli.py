@@ -43,6 +43,7 @@ from mnemocore._surface import (
     export_jsonl_records_sync,
     fetch_source_revisions_sync,
     find_possible_earlier,
+    import_mark,
     list_all_sync,
     replace_with_stored,
     run_sync,
@@ -82,7 +83,7 @@ from mnemocore.agent_memory.recall_keywords import (
     RECALL_KEYWORDS_KEY,
     normalize_recall_keywords,
 )
-from mnemocore.agent_memory.untrusted import _is_invisible_or_control
+from mnemocore.agent_memory.untrusted import _is_invisible_or_control, escape_tags
 from mnemocore.cli import (
     adopt,
     doctor,
@@ -1279,10 +1280,11 @@ def _terminal_safe(line: str) -> str:
 def _marked_content(content: str, revision: SourceRevision | None = None) -> str:
     """Render stored *content* for the terminal, marked when its sources moved on.
 
-    Marker-like stored text is neutralized first, so only the prefix added
-    here for a revised or review-stale *revision* can ever read as a marker.
+    Agents read this in a shell too: marker-like text, frames and client tags are
+    made harmless, and further lines are indented so that none reads as a hit.
     """
-    safe = neutralize_source_revised_marker(content)
+    safe = neutralize_source_revised_marker(v3_stdio.inert(content))
+    safe = escape_tags(safe).replace("\n", "\n  ")
     if revision is not None:
         marker = source_revision_marker(
             revision.unavailable_source_ids,
@@ -1612,7 +1614,8 @@ def main(
                 serialize_record(record, source_revision=revision),
                 as_json=as_json,
                 text_lines=[
-                    f"{record.id} [{record.kind.value}] (status={record.status.value}): "
+                    f"{record.id} [{record.kind.value}]{import_mark(record)} "
+                    f"(status={record.status.value}): "
                     + _marked_content(record.content, revision)
                 ],
             )
@@ -1718,7 +1721,7 @@ def main(
             if copies:
                 payload["copies_left"] = copies
                 lines.append(
-                    "Copies from an earlier repair still hold all text, so delete "
+                    "Copies from an earlier repair or adopt still hold all text, so delete "
                     "them too: " + ", ".join(copies)
                 )
             _emit(out, payload, as_json=as_json, text_lines=lines)
@@ -1772,7 +1775,8 @@ def main(
             }
             lines = (
                 [
-                    f"{hit.memory.id} [{hit.memory.kind.value}] score={hit.score:.3f}: "
+                    f"{hit.memory.id} [{hit.memory.kind.value}]"
+                    f"{import_mark(hit.memory)} score={hit.score:.3f}: "
                     + _marked_content(hit.memory.content, revisions.get(hit.memory.id))
                     for hit in hits
                 ]
@@ -1906,7 +1910,7 @@ def main(
             }
             lines = (
                 [
-                    f"{rec.id} [{rec.kind.value}] ({rec.status.value} "
+                    f"{rec.id} [{rec.kind.value}]{import_mark(rec)} ({rec.status.value} "
                     f"{rec.observed_at.date().isoformat()}): "
                     + _marked_content(rec.content, revisions.get(rec.id))
                     for rec in listed_records
@@ -2502,7 +2506,8 @@ def main(
             lines = [
                 f"Imported={report.imported} skipped_existing={report.skipped_existing} "
                 f"skipped_erased={report.skipped_erased} "
-                f"blocks_imported={report.blocks_imported} sha256={report.body_sha256}"
+                f"blocks_imported={report.blocks_imported} "
+                f"blocks_skipped={report.blocks_skipped} sha256={report.body_sha256}"
             ]
             _emit(out, payload, as_json=as_json, text_lines=lines)
             return 0

@@ -667,6 +667,7 @@ _STRUCTURAL_TOP_KEYS = frozenset({"trust", "results", "later_related"})
 _POSITIONAL_HIT_KEYS = ("id", "observed_at", "kind")
 _EXCLUDED_HIT_KEYS = frozenset({"id", "observed_at", "kind", "content", "score"})
 _HEX32_ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")
+_ID_IN_TEXT_RE = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{32}(?![0-9A-Za-z])")
 _ANY_CASE_ID_RE = re.compile(r"[0-9a-fA-F]{8,32}")
 #: An id, or most of one. A model that copies 32 characters can get one wrong.
 _LONG_ID_RE = re.compile(r"[0-9a-f]{9,40}")
@@ -2614,6 +2615,23 @@ class V3StdioMCPServer:
         if reason is not None:
             raise self._refused(reason)
 
+    def _screen_notes(self, arguments: Mapping[str, Any]) -> None:
+        """Refuse a secret in the text of a block or in the reason of a change.
+
+        A reason often names a memory, and a whole id looks like a secret.
+        """
+        if self._admission_mode != "strict":
+            return
+        why = arguments.get("reason")
+        notes = [
+            arguments.get("text"),
+            arguments.get("new_text"),
+            _ID_IN_TEXT_RE.sub(" ", why) if isinstance(why, str) else None,
+        ]
+        refused = _scan_metadata_for_secrets(notes)
+        if refused is not None:
+            raise self._refused(refused)
+
     def _refused(self, reason: str) -> ValueError:
         if reason == "exceeds_max_length" and self._admission_filter is not None:
             reason += f" of {self._admission_filter.config.max_length} characters"
@@ -2771,6 +2789,7 @@ class V3StdioMCPServer:
         """
         self._ensure_tool_allowed(name)
         arguments = self._read_arguments(name, arguments)
+        self._screen_notes(arguments)
         try:
             return await self._run_tool(name, arguments)
         except MemoryNotFoundError as error:

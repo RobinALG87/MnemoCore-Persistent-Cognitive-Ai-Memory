@@ -454,7 +454,8 @@ def format_database_choice(report: dict[str, Any]) -> list[str]:
     same = " with the same --db" if source == "--db" else ""
     lines += [
         f"{name} lies in this folder and is not read. If it is an older memory "
-        f"database, 'mnemocore adopt {name}'{same} copies it to {report['db_path']}."
+        f"database of yours, 'mnemocore adopt {name}'{same} copies it to "
+        f"{report['db_path']}."
         for name in report["old_databases"]
     ]
     return lines

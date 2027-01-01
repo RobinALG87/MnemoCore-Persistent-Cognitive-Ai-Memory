@@ -30,7 +30,7 @@ def resolve_db_path(option: str | None) -> tuple[str, str | None]:
         note = (
             f"Note: ./{OLD_DEFAULT_DB_PATH}, where MnemoCore 8 kept its memories, is "
             f"not read. 'mnemocore adopt ./{OLD_DEFAULT_DB_PATH}' copies it to "
-            f"{DEFAULT_DB_PATH}."
+            f"{DEFAULT_DB_PATH}. Do this only if the file is yours."
         )
     try:
         return str(Path(DEFAULT_DB_PATH).expanduser()), note

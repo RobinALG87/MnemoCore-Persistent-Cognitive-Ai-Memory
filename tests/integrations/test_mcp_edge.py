@@ -1284,3 +1284,28 @@ def test_the_help_says_what_the_format_covers() -> None:
     help_text = " ".join(build_parser().format_help().split())
     for word in ("memory_history", "writes", "marked as data", "exact JSON"):
         assert word in help_text
+
+
+def test_strict_admission_reads_reasons_and_blocks(db: Path) -> None:
+    secret = "AKIA" + "IOSFODNN7EXAMPLE"
+
+    async def steps(server: V3StdioMCPServer) -> None:
+        old = await server.call_tool("memory_remember", {"content": "Port is 80."})
+        new = await server.call_tool("memory_remember", {"content": "Kiln is blue."})
+        for tool, arguments in (
+            ("memory_forget", {"memory_id": old["id"], "reason": f"key {secret}"}),
+            ("memory_quarantine", {"memory_id": old["id"], "reason": secret}),
+            ("memory_block_append", {"label": "notes", "text": secret}),
+            (
+                "memory_block_replace",
+                {"label": "notes", "old_text": "a", "new_text": secret},
+            ),
+        ):
+            with pytest.raises(ValueError, match="Admission rejected") as refused:
+                await server.call_tool(tool, arguments)
+            assert secret not in str(refused.value)
+        # A reason names a memory by its whole id, and that is no secret.
+        arguments = {"memory_id": old["id"], "reason": f"replaced by {new['id']}"}
+        assert (await server.call_tool("memory_forget", arguments))["id"] == old["id"]
+
+    _session(db, steps, admission_mode="strict")

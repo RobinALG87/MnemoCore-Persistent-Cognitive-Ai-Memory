@@ -200,6 +200,7 @@ from mnemocore.experimental import (
 | `GraphProjection`, `rebuild_graph_projection` | `mnemocore.hybrid.ScopedGraphIndex` |
 | `MemoryTier`, `TierProjection`, `rebuild_tier_projection` | nothing; no part of MnemoCore used them |
 | `mnemocore.hybrid.StrategyBoostLevel` | nothing; no part of MnemoCore used it |
+| `mnemocore.hybrid.snippets.shared_words` | `telling_words` in the same module |
 | `ScopedGraphIndex.has_watermark()` | nothing; no part of MnemoCore used it |
 
 ---

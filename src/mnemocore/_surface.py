@@ -1124,11 +1124,11 @@ def _format_brief_record_line(
         if m:
             marker = f"{m} "
     body = neutralize_source_revised_marker(escape_untrusted_line(record.content))
-    about = f"{record.kind.value} {day} {record.id[:8]}{_import_mark(record)}"
+    about = f"{record.kind.value} {day} {record.id[:8]}{import_mark(record)}"
     return f"- [{about}] {marker}{escape_tags(body)}"
 
 
-def _import_mark(record: MemoryRecord) -> str:
+def import_mark(record: MemoryRecord) -> str:
     """Say that *record* came in an unsigned bundle, as search results do."""
     provenance = record.metadata.get("provenance")
     caveats = provenance.get("caveats") if isinstance(provenance, Mapping) else None

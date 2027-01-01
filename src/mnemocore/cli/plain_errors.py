@@ -42,6 +42,7 @@ _OTHER_NAMES = {
 }
 _SCOPE_OPTIONS = ("db", "tenant", "user", "agent", "workspace")
 _SHORT_HEX = re.compile(r"[0-9a-f]{1,7}", re.IGNORECASE)
+_WINDOWS_PATH_TOO_LONG = 206  # Python raises it as FileNotFoundError.
 
 
 def _causes(error: BaseException | None) -> Iterator[BaseException]:
@@ -149,6 +150,8 @@ def explain(
     problem = _storage_problem(error, db_path, args)
     if problem is not None:
         return problem
+    if getattr(error, "winerror", None) == _WINDOWS_PATH_TOO_LONG:
+        return f"the path is too long for Windows: {getattr(error, 'filename', None)}"
     if isinstance(error, FileNotFoundError) and error.filename is not None:
         return f"there is no file at {error.filename}"
     message = _name_options(str(error), _options(parser, args))
@@ -156,8 +159,9 @@ def explain(
         typed = re.search(r"'([^']*)'", message)
         if args.command == "erase":
             return (
-                f"{message}. erase needs each id in full, as 'mnemocore get'"
-                f"{same_options(args)} shows it"
+                f"{message}. erase needs each id in full, as 'mnemocore list'"
+                f"{same_options(args)} shows it. Forgotten memories are listed with "
+                "--status forgotten"
             )
         if typed and _SHORT_HEX.fullmatch(typed[1]):
             return f"{message}. A short id has at least 8 characters"

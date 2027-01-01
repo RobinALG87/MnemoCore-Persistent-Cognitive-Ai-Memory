@@ -58,7 +58,7 @@ In the default format, `compact`, this is also different:
 
 - **`V3StdioMCPServer.call_tool` gives the same new answers.** Open the server with `response_format="full"` and, for the old length of a search, `max_total_chars=6000`.
 - **17 experimental names are no longer exported from `mnemocore`.** Import them from `mnemocore.experimental`. They had a `DeprecationWarning`.
-- **These names are gone:** `mnemocore.Memory`, `DeterministicHybridRetriever`, `GraphProjection`, `MemoryTier`, `TierProjection`, `rebuild_graph_projection`, `rebuild_tier_projection`, `mnemocore.hybrid.StrategyBoostLevel` and `ScopedGraphIndex.has_watermark`. See [what to use instead](docs/MIGRATING_TO_9.md#names-that-are-gone).
+- **These names are gone:** `mnemocore.Memory`, `DeterministicHybridRetriever`, `GraphProjection`, `MemoryTier`, `TierProjection`, `rebuild_graph_projection`, `rebuild_tier_projection`, `mnemocore.hybrid.StrategyBoostLevel`, `mnemocore.hybrid.snippets.shared_words` and `ScopedGraphIndex.has_watermark`. See [what to use instead](docs/MIGRATING_TO_9.md#names-that-are-gone).
 
 ### Added
 
@@ -124,6 +124,9 @@ In the default format, `compact`, this is also different:
 - A message that is too large is answered with its own id, and a failure after a completed save no longer looks like a failed save.
 - `session-brief` did not show the mark `imported-untrusted`.
 - The recall hook failed when another process closed the database at the same moment.
+- Sentences also end at 。！？, for passages and for the recall hook.
+- `erase` without `--yes` and `onboard` could not open a database on a network share. `onboard` says plainly when the file is damaged or is not a database.
+- The error for an unsigned bundle with read-only blocks names `--signing-key-env`. It named a Python argument.
 - The source package could pick up copies of the source in nested folders.
 
 ### Security
@@ -136,6 +139,8 @@ In the default format, `compact`, this is also different:
 - **`~/.mnemocore` is created for your user only** on Linux and macOS.
 - **A pinned block from a bundle without a signature could look like your own rules** in the session brief. It is now marked and quoted.
 - **An imported relation can no longer tie a memory that you already had to one in the bundle** with `supersedes` or `derived_from`. Erasing the imported memory with `--cascade` could erase yours too. Such a relation is skipped, also from a signed bundle. A relation whose id or type is free text is refused.
+- **Stored text cannot pose as something else in the output of the command line.** `recall`, `get`, `list`, `history` and `blocks list` indent further lines, escape the tags that coding clients use, and show the mark `imported-untrusted`. `--json` has the text as it is stored.
+- **`--admission strict` also refuses a secret in the reason of a change** and in the text that is added to a memory block.
 - **If you copied the HTTP example from the integrations guide, change it.** Its token was `tenant:user`, which anybody can guess. The guide now uses `StaticTokenScopeAuthorizer` with a secret token for each scope.
 
 ## [8.4.0] - 2026-12-30
