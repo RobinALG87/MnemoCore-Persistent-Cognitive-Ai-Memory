@@ -24,7 +24,7 @@ Open via `await AgentMemory.open(path, scope=scope)` or `SyncAgentMemory.open(pa
 | **Provenance & Forensics** | `remember_derived(content, *, source_memory_ids, kind=SUMMARY, requested_trust=DERIVED_SUMMARY, origin=None, caveats=(), metadata=None, confidence=1.0, idempotency_key=None)` · `trace_downstream(memory_id) -> DownstreamBlastRadius` · `source_revisions(memory_ids, *, max_depth=16) -> dict[str, SourceRevision]` · `observe_memory_inputs(memory_ids, *, max_depth=16) -> MemoryInputObservations` · `revalidate(memory_id, *, reason="", actor="", max_depth=16) -> SourceRevision` (see [Source-revision staleness](#source-revision-staleness)) |
 | **Core Memory Blocks** | `upsert_block(label, value, *, description="", char_limit=4000, read_only=False, owner_agent_id=None, caller_agent_id=None)` · `get_block(label)` · `list_blocks()` · `append_block(label, text, *, separator="\n", expected_version=None, caller_agent_id=None)` · `replace_block(label, old_text, new_text, *, expected_version=None, caller_agent_id=None)` · `delete_block(label, *, caller_agent_id=None)` |
 | **Utility Ledger** | `record_outcome(memory_id, task_id, delta, *, source=COUNTERFACTUAL, situation_key="", model_id="", agent_id="", verdict=None, idempotency_key=None, policy=None)` · `utility_stats(memory_id) -> UtilityStats` · `hidden_for(model_id, memory_ids=None, *, policy=None) -> set[str]` · `unretire(memory_id, model_id=None)` |
-| **Audit & Portability** | `verify_chain() -> ChainVerificationResult` · `verify_commitments() -> CommitmentVerificationResult` · `manifest() -> StoreManifest` · `export_bundle(*, include_blocks=True, include_utility=True, allow_secrets=False, signing_key=None)` · `import_bundle(bundle, *, admission_filter=None, trust_ledger=False, allow_rescope=False, overwrite_blocks=False, signing_key=None) -> ImportReport` |
+| **Audit & Portability** | `verify_chain() -> ChainVerificationResult` · `verify_commitments() -> CommitmentVerificationResult` · `manifest() -> StoreManifest` · `export_bundle(*, include_blocks=True, include_utility=True, allow_secrets=False, signing_key=None)` · `import_bundle(bundle, *, admission_filter=None, trust_ledger=False, allow_rescope=False, overwrite_blocks=False, signing_key=None) -> ImportReport`. Without `signing_key` every imported memory carries the caveat `imported-untrusted` in `metadata["provenance"]` |
 
 ### Prompt-Cache-Stable Context Compiler (`mnemocore.agent_memory.cache_context`)
 - `CacheStableContextConfig(max_pinned_bytes=25_600, max_pinned_lines=200, observation_token_budget=4_000, tail_token_budget=1_000, include_triple_timestamps=True, compact_before=None, deduplicate_tail=True, max_caveats_per_record=8, max_caveat_chars=200)`
@@ -199,6 +199,16 @@ Built via `mnemocore.api.v3_app.create_v3_app(sqlite_path, scope_authorizer=...)
 | `POST` | `/v3/memories/{memory_id}/supersede` | Replace one active memory of any kind except `episode`, which keeps its kind (`content`, optional `effective_at`, `reason`, `confidence`, `metadata`); `201 Created` with `superseded_id` and the new `memory`. |
 | `GET` | `/v3/memories/{memory_id}` | Fetch one active scoped memory (`404` if missing or out-of-scope). |
 | `DELETE` | `/v3/memories/{memory_id}` | Soft-forget one scoped memory (`reason` optional). |
+
+| Option of `create_v3_app` | Default | Description |
+| --- | --- | --- |
+| `scope_authorizer` | `None` | Decides which scope a request may use. Without one every route answers `503`. |
+| `max_warm_scopes` | `8` | How many scopes keep their search index in memory between recalls, the latest used ones. About 29 MB for a scope of 5,000 memories. `0` builds the index anew for every recall. |
+| `language` | `"default"` | Search profile for recall; `"nordic"` links Swedish and Norwegian word forms. |
+| `max_body_bytes` | `524288` | Larger request bodies are refused with `413`. |
+| `rate_limit_per_minute` | `None` | Requests per client and minute before `429`. |
+
+The index of a warm scope is brought up to date before every recall, so writes, corrections, `forget` and `erase` show at once, also when another process made them. See [DEPLOYMENT.md](DEPLOYMENT.md#warm-scopes-and-memory-use) for memory use and for how long erased text can stay in the memory of the process.
 
 ### Memory payload
 

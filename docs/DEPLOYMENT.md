@@ -117,6 +117,7 @@ app = create_v3_app(
     sqlite_path="/var/lib/mnemocore/memory.db",
     scope_authorizer=my_scope_authorizer,
     # language="nordic",  # link Swedish and Norwegian word forms in recall
+    # max_warm_scopes=8,  # scopes whose search index stays in memory; 0 for none
 )
 ```
 
@@ -133,6 +134,16 @@ uvicorn my_app.server:app --host 127.0.0.1 --port 8100 --workers 1
 - **Single-writer discipline**: SQLite is single-writer; run a single Uvicorn worker per SQLite file (or partition tenants across separate SQLite files).
 - **Network perimeter**: Bind Uvicorn to `127.0.0.1` and enforce TLS, authentication, rate limiting, and request-size limits at your reverse proxy or ingress.
 - **Multi-tenant enterprise boundary**: Multi-tenant SaaS operation is **not** derived from local-first support and requires a separate architecture and security review (external IdP/OIDC/mTLS, per-tenant isolation/quotas, centralized audit anchoring, and ingress WAF/rate limiting).
+
+### Warm Scopes and Memory Use
+
+Most of the time of a recall goes to building the scope's search index. The app therefore keeps the index of the `max_warm_scopes` latest used scopes (default `8`) in memory. Each scope has its own index and its own connection, and the `ScopeAuthorizer` is still asked for every request.
+
+- **Memory:** about 29 MB for a scope of 5,000 memories, so about 230 MB for eight such scopes. Lower `max_warm_scopes` when memory is short, or set `0` to build the index anew for every recall. The setting applies to one Uvicorn worker.
+- **Freshness:** every recall first checks the scope's change marker. What any process writes, corrects, forgets or erases shows in the next recall.
+- **Erased text:** when another process erases a memory, its text can stay in the memory of this process, never in an answer, until the next recall in that scope. A scope that nobody asks is dropped five to six minutes after its last recall. To drop everything at once, restart the service.
+- **Open file:** a warm scope keeps the database open. On Windows the file cannot be moved or deleted until then; `erase` works all the same.
+- **Mounted apps:** the five-minute limit and the closing at shutdown belong to the app's lifespan. Starlette does not run the lifespan of a mounted app, so run it from the outer app, or set `max_warm_scopes=0`.
 
 ---
 
