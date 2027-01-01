@@ -570,6 +570,11 @@ _EARLIER_NEXT = (
     "If this replaces possible_earlier, call memory_supersede with its id as "
     "memory_id and this id as replacement_id. If both hold, do nothing."
 )
+#: A replacement would take the older kind, and a rule could stop being one.
+_EARLIER_OTHER_KIND_NEXT = (
+    "If this replaces possible_earlier, call memory_forget with its id. "
+    "If both hold, do nothing."
+)
 _TIMESTAMP_RENDER_KEYS = ("observed_at", "valid_from", "valid_to", "created_at")
 #: Boundaries, where the date alone can name the wrong day.
 _BOUNDARY_KEYS = frozenset({"valid_from", "valid_to"})
@@ -1405,8 +1410,8 @@ def _tool_definitions(
                             "replacement_id": {
                                 "type": "string",
                                 "description": (
-                                    "Instead of content: an active memory that holds the "
-                                    "new statement already."
+                                    "Instead of content: an active memory of the same "
+                                    "kind that holds the new statement already."
                                 ),
                             },
                             "effective_at": {
@@ -2089,7 +2094,11 @@ class V3StdioMCPServer:
         return {
             **self._receipt(record),
             "possible_earlier": describe_earlier(earlier, short[earlier.id]),
-            "next": _EARLIER_NEXT,
+            "next": (
+                _EARLIER_NEXT
+                if earlier.kind is record.kind
+                else _EARLIER_OTHER_KIND_NEXT
+            ),
         }
 
     async def _parse_replacement_id(self, arguments: Mapping[str, Any]) -> str | None:
@@ -2100,7 +2109,9 @@ class V3StdioMCPServer:
         if not isinstance(replacement_id, str) or not replacement_id.strip():
             raise ValueError("'replacement_id' must be a non-empty string")
         for name in ("content", "metadata", "keywords", "confidence"):
-            if arguments.get(name) is not None:
+            # Some clients send the default of the schema along.
+            default = 1.0 if name == "confidence" else None
+            if arguments.get(name) not in (None, default):
                 raise ValueError(f"'replacement_id' cannot be combined with {name!r}")
         return await self._resolve_memory_id(replacement_id)
 

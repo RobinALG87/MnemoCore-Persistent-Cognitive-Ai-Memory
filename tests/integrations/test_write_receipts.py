@@ -183,6 +183,27 @@ def test_a_memory_that_is_about_the_past_gets_no_hint(db: Path) -> None:
     assert "possible_earlier" not in past
 
 
+def test_a_newer_value_is_not_named_as_an_earlier_one(db: Path) -> None:
+    """Following such a hint would put the old value back."""
+    first, _newer, again = _calls(
+        db,
+        _remember(OLD, idempotency_key="one"),
+        _remember(NEW),
+        _remember(OLD, idempotency_key="one"),
+    )
+    assert again == first
+
+
+def test_a_start_that_is_given_decides_which_value_is_earlier(db: Path) -> None:
+    def port(number: int, year: int) -> tuple[str, dict]:
+        text = f"The api port of Zephyr is {number}."
+        return _remember(text, valid_from=f"{year}-01-01T00:00:00Z")
+
+    _, before, planned = _calls(db, port(1, 2021), port(2, 2020), port(3, 2090))
+    assert "possible_earlier" not in before
+    assert "possible_earlier" in planned
+
+
 def test_a_derived_memory_gets_the_hint_too(db: Path) -> None:
     async def steps(server: V3StdioMCPServer) -> None:
         source = await server.call_tool(*_remember("Ticket 7 moves the listener."))
@@ -264,6 +285,60 @@ def test_the_hint_can_be_followed_in_one_call(db: Path) -> None:
 
     _session(db, steps)
     assert _active(db) == [NEW]
+
+
+def test_a_client_that_sends_the_default_confidence_can_merge(db: Path) -> None:
+    async def steps(server: V3StdioMCPServer) -> None:
+        old = await server.call_tool(*_remember(OLD))
+        new = await server.call_tool(*_remember(NEW, confidence=0.5))
+        merged = await server.call_tool(
+            "memory_supersede",
+            {"memory_id": old["id"], "replacement_id": new["id"], "confidence": 1.0},
+        )
+        assert (await server._memory.get(merged["id"])).confidence == 0.5
+
+    _session(db, steps)
+
+
+def test_a_merge_cannot_take_the_key_of_a_reviewed_proposal(db: Path) -> None:
+    """The queue would take the merge for its own write and drop the approved text."""
+
+    async def steps(server: V3StdioMCPServer) -> None:
+        old = await server.call_tool(*_remember(OLD))
+        new = await server.call_tool(*_remember(NEW))
+        for change in ({"content": NEW}, {"replacement_id": new["id"]}):
+            with pytest.raises(ValidationError, match="reserved"):
+                await server.call_tool(
+                    "memory_supersede",
+                    {
+                        "memory_id": old["id"],
+                        "idempotency_key": "proposal:7",
+                        **change,
+                    },
+                )
+
+    _session(db, steps)
+    assert _active(db) == [OLD, NEW]
+
+
+def test_a_rule_does_not_become_an_observation(db: Path) -> None:
+    """A replacement keeps the old kind, and the session brief reads only rules."""
+
+    async def steps(server: V3StdioMCPServer) -> None:
+        old = await server.call_tool(*_remember(OLD, "observation"))
+        new = await server.call_tool(*_remember(NEW, "decision"))
+        assert new["possible_earlier"]["id"] == old["id"][:8]
+        assert "memory_forget" in new["next"]
+        with pytest.raises(MemoryConflictError, match="would turn into observation"):
+            await server.call_tool(
+                "memory_supersede",
+                {"memory_id": old["id"], "replacement_id": new["id"]},
+            )
+        await server.call_tool("memory_forget", {"memory_id": old["id"]})
+        (left,) = await server._memory.list()
+        assert (left.id, left.kind) == (new["id"], MemoryKind.DECISION)
+
+    _session(db, steps)
 
 
 def test_what_depends_on_either_copy_is_reported(db: Path) -> None:
@@ -391,6 +466,19 @@ def test_other_memories_do_not_make_a_repeat_news(db: Path) -> None:
     assert again["already_stored"] is True
 
 
+def test_a_named_sibling_does_not_make_a_repeat_news(db: Path) -> None:
+    texts = [
+        f"The default request timeout for the {name} payment service is 30 seconds."
+        for name in ("Zephyr", "Orion", "Atlas")
+    ]
+    replies = _calls(
+        db, *(_remember(text) for text in texts * 2), admission_mode="strict"
+    )
+    assert replies[3:] == [
+        {"id": first["id"], "already_stored": True} for first in replies[:3]
+    ]
+
+
 def test_wording_that_changes_back_is_saved_without_a_typed_value(db: Path) -> None:
     friday = "The Orion team deploys to production every Friday."
     monday = "The Orion team deploys to production every Monday."
@@ -455,6 +543,8 @@ def test_the_command_line_gives_the_same_hint_and_can_follow_it(db: Path) -> Non
     assert (code, err) == (0, "")
     assert NEW in out
     assert _active(db) == ["The api port of Zephyr is 1.", NEW]
+    _, out, _ = _cli(db, "remember", "The api port of Zephyr is 2.", "--kind=decision")
+    assert "mnemocore forget EARLIER_ID" in out
 
 
 def test_the_command_line_shows_no_control_characters_in_the_hint(db: Path) -> None:
@@ -467,8 +557,8 @@ def test_the_command_line_shows_no_control_characters_in_the_hint(db: Path) -> N
 @pytest.mark.parametrize(
     "words",
     [
-        [],
         ["a new text", "--replacement-id", "b"],
+        ["--replacement-id", "b", "a new text"],
         ["--replacement-id", "b", "--confidence", "0.5"],
         ["--replacement-id", "b", "--metadata", '{"a": 1}'],
     ],
@@ -479,6 +569,29 @@ def test_the_command_line_takes_content_or_a_replacement(
     _cli(db, "remember", OLD)
     code, _, err = _cli(db, "supersede", "a", *words)
     assert code == 1 and "--replacement-id" in err
+    with pytest.raises(SystemExit), redirect_stderr(io.StringIO()) as usage:
+        cli_main(["--db", str(db), "supersede", "a"])
+    assert "required: content" in usage.getvalue()
+
+
+@pytest.mark.parametrize("option_first", [True, False])
+def test_an_option_can_stand_before_the_content_or_the_id(
+    db: Path, option_first: bool
+) -> None:
+    """Up to Python 3.11 an optional content that follows an option is lost."""
+    old = json.loads(_cli(db, "--json", "remember", OLD)[1])["id"]
+    words = ["--reason", "moved", old] if option_first else [old, "--reason", "moved"]
+    code, _, err = _cli(db, "supersede", *words, NEW)
+    assert (code, err) == (0, "")
+
+    new = json.loads(_cli(db, "--json", "remember", OLD)[1])["id"]
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        (old,) = [r.id for r in memory.list() if r.content == NEW]
+    by_id = ["--replacement-id", new]
+    words = [*by_id, old] if option_first else [old, *by_id]
+    code, _, err = _cli(db, "supersede", *words)
+    assert (code, err) == (0, "")
+    assert _active(db) == [OLD]
 
 
 def test_a_failed_lookup_does_not_fail_the_command(

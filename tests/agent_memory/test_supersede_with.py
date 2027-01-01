@@ -201,6 +201,28 @@ async def test_the_start_and_end_of_the_new_value_are_kept(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("start", [None, "2026-01-01T00:00:00+00:00"])
+async def test_a_value_that_has_ended_cannot_replace_one_that_holds(tmp_path, start):
+    async with await _open(tmp_path) as memory:
+        old = await memory.remember(OLD, kind=MemoryKind.FACT, valid_from=start)
+        ended = await memory.remember(
+            NEW,
+            kind=MemoryKind.FACT,
+            valid_from="2020-01-01T00:00:00+00:00",
+            valid_to="2021-01-01T00:00:00+00:00",
+        )
+        holds = await memory.remember(
+            NEW, kind=MemoryKind.FACT, valid_to="2090-01-01T00:00:00+00:00"
+        )
+        before = _projection(tmp_path)
+        with pytest.raises(MemoryConflictError, match="has ended"):
+            await _merge(memory, old, ended)
+        with pytest.raises(MemoryConflictError, match="has ended"):
+            await _merge(memory, old, holds, effective_at="2090-01-01T00:00:00+00:00")
+        assert _projection(tmp_path) == before
+
+
+@pytest.mark.asyncio
 async def test_an_older_memory_can_become_current_again(tmp_path):
     async with await _open(tmp_path) as memory:
         older = await memory.remember(OLD, valid_from="2020-01-01T00:00:00+00:00")

@@ -91,7 +91,7 @@ mnemocore remember "The api port of Zephyr is 9443." --kind fact
 mnemocore supersede EARLIER_ID --replacement-id NEW_ID
 ```
 
-One active memory with the new value is left, and the old value stays in the history. `supersede` takes either a new text or `--replacement-id`; the named memory brings its own confidence and metadata. With `--json`, the hint is in `possible_earlier`.
+One active memory with the new value is left, and the old value stays in the history. `supersede` takes either a new text or `--replacement-id`; the named memory brings its own confidence and metadata, and must be of the same kind. If the older one is of another kind, `remember` names `mnemocore forget` instead. With `--json`, the hint is in `possible_earlier`.
 
 ### Reading search results
 

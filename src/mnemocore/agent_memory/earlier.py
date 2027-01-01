@@ -135,6 +135,15 @@ def _coverage(new: _Statement, old: _Statement) -> float:
     return len(new.about & old.about) / min(len(new.about), len(old.about))
 
 
+def _are_siblings(new: _Statement, old: _Statement) -> bool:
+    """Whether both have such a value, and each a name that the other has not."""
+    return bool(
+        new.values.keys() & old.values.keys()
+        and new.names - old.about
+        and old.names - new.about
+    )
+
+
 def _compare(new: _Statement, old: _Statement) -> tuple[float, bool] | None:
     """Return how much they share and whether the value differs.
 
@@ -150,8 +159,7 @@ def _compare(new: _Statement, old: _Statement) -> tuple[float, bool] | None:
     if coverage < MIN_COVERAGE:
         return None
     if both:
-        # Each names something the other does not: two siblings, not one thing.
-        if new.names - shared and old.names - shared:
+        if _are_siblings(new, old):
             return None
         changed = [shape for shape in both if new.values[shape] != old.values[shape]]
         return None if len(changed) > 1 else (coverage, bool(changed))
@@ -177,7 +185,11 @@ def says_otherwise(content: str, stored: str) -> bool | None:
         return None
     new, old = _read(content), _read(stored)
     shared = new.about & old.about
-    if len(shared) < MIN_SHARED_WORDS or _coverage(new, old) < MIN_COVERAGE:
+    if (
+        len(shared) < MIN_SHARED_WORDS
+        or _coverage(new, old) < MIN_COVERAGE
+        or _are_siblings(new, old)
+    ):
         return None
     found = _compare(new, old)
     same_value = found is not None and not found[1]

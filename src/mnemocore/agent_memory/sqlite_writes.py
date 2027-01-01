@@ -1245,6 +1245,12 @@ def _load_merged(
         raise MemoryConflictError("Episode memories cannot be used as a replacement")
     if merged.status is not MemoryStatus.ACTIVE:
         raise MemoryConflictError(f"Memory {memory_id!r} is no longer active")
+    if merged.kind is not source.kind:
+        # A replacement has the kind of what it replaces, in every version.
+        raise MemoryConflictError(
+            f"Memory {memory_id!r} is of kind {merged.kind.value} and would turn into "
+            f"{source.kind.value}; forget {source.id!r} instead"
+        )
     _predecessors, parents = derivation_lineage(
         connection, scope.scope_key, [memory_id]
     )[memory_id]
@@ -1372,6 +1378,15 @@ def _supersede(
                 ):
                     raise MemoryConflictError(
                         "effective_at must be before the source valid_to boundary"
+                    )
+                if (
+                    merged is not None
+                    and merged.valid_to is not None
+                    and merged.valid_to <= max(boundary, now)
+                ):
+                    raise MemoryConflictError(
+                        f"Memory {merged.id!r} has ended by then and cannot replace "
+                        "another one"
                     )
 
                 timestamp = _timestamp_to_storage(now)

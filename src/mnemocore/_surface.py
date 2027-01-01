@@ -43,6 +43,7 @@ from mnemocore.agent_memory import (
     utc_now,
 )
 from mnemocore.agent_memory.admission import records_valid_at
+from mnemocore.agent_memory.client import _reject_caller_supplied_provenance
 from mnemocore.agent_memory.context import (
     neutralize_source_revised_marker,
     source_revision_marker,
@@ -673,6 +674,12 @@ async def replace_with_stored(
     replace_with = getattr(memory._store, "supersede_with", None)
     if not callable(replace_with):
         raise ValueError("This store cannot replace a memory with a stored one")
+    _reject_caller_supplied_provenance(
+        None,
+        operation="supersede",
+        idempotency_key=idempotency_key,
+        scope_key=memory._scope.scope_key,
+    )
     record: MemoryRecord = await replace_with(
         memory._scope,
         memory_id,
@@ -682,6 +689,13 @@ async def replace_with_stored(
         idempotency_key=idempotency_key,
     )
     return record
+
+
+def _is_older(other: MemoryRecord, record: MemoryRecord) -> bool:
+    """Whether *other* held first or, where no start is given, was noted first."""
+    if other.valid_from is not None and record.valid_from is not None:
+        return other.valid_from <= record.valid_from
+    return other.observed_at <= record.observed_at
 
 
 async def find_possible_earlier(
@@ -709,6 +723,7 @@ async def find_possible_earlier(
         if hit.memory.id != record.id
         and hit.memory.kind is not MemoryKind.EPISODE
         and hit.memory.id not in hidden_ids
+        and _is_older(hit.memory, record)
     ]
     # A value planned for later does not replace what has ended by then.
     starts = max(record.valid_from or now, now)

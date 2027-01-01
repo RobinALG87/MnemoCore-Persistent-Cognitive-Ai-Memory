@@ -295,6 +295,26 @@ class _Parser(argparse.ArgumentParser):
         super().__init__(*args, **kwargs)
 
 
+class _InsteadOfContent(argparse.Action):
+    """An option that makes the positional ``content`` unnecessary.
+
+    Up to Python 3.11 a positional with ``nargs="?"`` is lost when it follows an
+    option, so the content is required until this option is read.
+    """
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        setattr(namespace, self.dest, values)
+        for action in parser._actions:
+            if action.dest == "content":
+                action.nargs, action.required = "?", False
+
+
 class _RootParser(_Parser):
     """The top level: commands in groups, and a hint for a misspelled one."""
 
@@ -431,15 +451,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common_options(p_supersede, suppress_defaults=True)
     p_supersede.add_argument("memory_id", help="ID of the active memory to replace.")
-    p_supersede.add_argument(
-        "content", nargs="?", default=None, help="The complete new statement."
-    )
+    p_supersede.add_argument("content", help="The complete new statement.")
     p_supersede.add_argument(
         "--replacement-id",
+        action=_InsteadOfContent,
         default=None,
         help=(
-            "Instead of content: ID of an active memory that holds the new statement "
-            "already. It is merged, so that one copy is left."
+            "Instead of content: ID of an active memory of the same kind that holds "
+            "the new statement already. It is merged, so that one copy is left."
         ),
     )
     p_supersede.add_argument(
@@ -1246,11 +1265,16 @@ def _possible_earlier(
         return None
     if earlier is None:
         return None
+    command = (
+        "supersede EARLIER_ID --replacement-id NEW_ID"
+        if earlier.kind is record.kind
+        else "forget EARLIER_ID"
+    )
     return {
         "possible_earlier": v3_stdio.describe_earlier(earlier, earlier.id),
         "next": (
-            "If the new memory replaces it, run 'mnemocore supersede EARLIER_ID "
-            "--replacement-id NEW_ID'. If both hold, do nothing."
+            f"If the new memory replaces it, run 'mnemocore {command}'. "
+            "If both hold, do nothing."
         ),
     }
 
@@ -1409,14 +1433,14 @@ def main(
 
         if args.command == "supersede":
             metadata = _parse_metadata_option(args.metadata)
-            if (args.content is None) == (args.replacement_id is None):
-                raise ValueError("pass either the new content or --replacement-id")
             if args.replacement_id is not None and (
-                metadata is not None or args.confidence != 1.0
+                args.content is not None
+                or metadata is not None
+                or args.confidence != 1.0
             ):
                 raise ValueError(
-                    "--metadata and --confidence cannot be combined with "
-                    "--replacement-id"
+                    "--replacement-id cannot be combined with a content, "
+                    "--metadata or --confidence"
                 )
             with SyncAgentMemory.open(db_path, scope=scope) as memory:
                 record = run_sync(
