@@ -460,7 +460,8 @@ def test_pyproject_metadata_zero_core_deps_and_v3_scripts() -> None:
     scripts = project["scripts"]
     assert scripts["mnemocore-mcp"] == "mnemocore.mcp.v3_stdio:main"
     for name in ("mnemocore", "mnemocore-v3", "mnemocore-cli"):
-        assert scripts[name] == "mnemocore.cli.v3_cli:main"
+        # The command line itself would load the engine for a prompt like "yes".
+        assert scripts[name] == "mnemocore.__main__:main"
 
 
 def test_top_level_quickstart_and_hybrid_flow(tmp_path: Path) -> None:
