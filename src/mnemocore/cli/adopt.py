@@ -18,19 +18,30 @@ from typing import Any
 from mnemocore._paths import prepare_default_folder
 from mnemocore.agent_memory import MemoryScope, MemoryStatus, SyncAgentMemory
 from mnemocore.agent_memory.erasure import database_operation_lock
+from mnemocore.agent_memory.errors import StorageError
 from mnemocore.agent_memory.hashchain import (
     _erased_memory_ids,
     verify_chain,
     verify_commitments,
 )
+from mnemocore.agent_memory.portable import IMPORTED_UNTRUSTED_CAVEAT
 from mnemocore.agent_memory.schema import (
     _ALLOWED_SQLITE_INTERNAL_TABLES,
     _OPTIONAL_TABLES_V3,
     _TABLES_V3,
 )
-from mnemocore.cli.doctor import _find_damage, _readonly_sqlite_uri
+from mnemocore.cli.doctor import (
+    _find_damage,
+    _readonly_sqlite_uri,
+    is_index_damage,
+)
+from mnemocore.cli.setup_client import for_a_shell
 
 _ACTIVE = MemoryStatus.ACTIVE.value
+_MARKED = (
+    f"Each carries the mark '{IMPORTED_UNTRUSTED_CAVEAT}', because the file may "
+    "come from someone else."
+)
 #: Table and column of everything that is kept of a scope, the audit journal included.
 _SCOPED_TABLES = ("memories", "memory_blocks", "audit_journal")
 _OWN_TABLES = _TABLES_V3 | _OPTIONAL_TABLES_V3 | _ALLOWED_SQLITE_INTERNAL_TABLES
@@ -81,6 +92,15 @@ def _erased(connection: sqlite3.Connection, scope: MemoryScope) -> set[str]:
     return {key for (payload,) in rows for key in _erased_memory_ids(payload)}
 
 
+def ledger_holds(connection: sqlite3.Connection) -> bool:
+    """Whether the memories of every scope match an unbroken audit journal."""
+    return all(
+        verify_chain(connection, scope_key).valid
+        and verify_commitments(connection, scope_key).valid
+        for scope_key in sorted(_scope_keys(connection))
+    )
+
+
 def _read(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(_readonly_sqlite_uri(path), uri=True, timeout=10)
 
@@ -128,20 +148,22 @@ def _checked_copy(old: Path, copy: Path, scope: MemoryScope) -> None:
     with closing(_read(old)) as source, closing(sqlite3.connect(copy)) as made:
         source.backup(made)
         damage = _find_damage(made)
+    if damage is not None and is_index_damage(damage):
+        command = for_a_shell(["mnemocore", "--db", str(old), "repair"])
+        raise ValueError(
+            f"the search index of {old} is damaged. Build it again with the next "
+            f"command, and then run this one again: {command}"
+        )
     if damage is not None:
         raise ValueError(f"{old} is damaged: {damage}")
     with SyncAgentMemory.open(copy, scope=scope):
         pass
     with closing(sqlite3.connect(copy)) as made:
-        for scope_key in sorted(_scope_keys(made)):
-            if not (
-                verify_chain(made, scope_key).valid
-                and verify_commitments(made, scope_key).valid
-            ):
-                raise ValueError(
-                    f"{old} does not match its own audit journal, so nothing was "
-                    "copied. 'mnemocore verify' says what is wrong in one scope"
-                )
+        if not ledger_holds(made):
+            raise ValueError(
+                f"{old} does not match its own audit journal, so nothing was "
+                "copied. 'mnemocore verify' says what is wrong in one scope"
+            )
         # One file without a log beside it, which can be moved as it is.
         made.execute("PRAGMA journal_mode=DELETE")
 
@@ -183,15 +205,28 @@ def _merge(copy: Path, target: Path, scope: MemoryScope, *, allow_secrets: bool)
 
 def _count(entries: Iterable[tuple[str, str]], scope: MemoryScope) -> dict[str, int]:
     """Count what *entries* are, as seen from *scope*."""
-    counts = {"active": 0, "old_values": 0, "blocks": 0, "other_scopes": 0}
+    counts = {
+        "active": 0,
+        "old_values": 0,
+        "forgotten": 0,
+        "quarantined": 0,
+        "blocks": 0,
+        "other_scopes": 0,
+    }
     for scope_key, status in entries:
         if scope_key != scope.scope_key:
             counts["other_scopes"] += 1
         elif status == "block":
             counts["blocks"] += 1
         else:
-            counts["active" if status == _ACTIVE else "old_values"] += 1
+            counts[status if status in counts else "old_values"] += 1
     return counts
+
+
+def _not_active(counts: dict[str, int]) -> str:
+    """Name what a scope holds beside active memories and pinned blocks."""
+    hidden = [f"{counts[k]} {k}" for k in ("forgotten", "quarantined") if counts[k]]
+    return ", ".join([f"{counts['old_values']} old values", *hidden])
 
 
 def adopt(
@@ -236,13 +271,17 @@ def adopt(
         raise ValueError(
             f"{target} already has memories, or the record of erased ones, so {old} "
             "was not copied over it. Add --merge to import the active memories of "
-            "this scope"
+            f"this scope. {_MARKED} To bring your own without the mark, use 'export' "
+            "and 'import' with the same --signing-key-env instead"
         )
     prepare_default_folder(target_db)
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".adopt-", dir=target.parent) as folder:
         copy = Path(folder) / "memory.db"
-        _checked_copy(old, copy, scope)
+        try:
+            _checked_copy(old, copy, scope)
+        except (StorageError, sqlite3.Error) as error:
+            raise ValueError(f"{old} could not be copied: {error}") from error
         if replaceable:
             _put_in_place(copy, target)
             report["action"] = "copied"
@@ -265,7 +304,7 @@ def format_report(report: dict[str, Any]) -> list[str]:
     elif report["action"] == "copied":
         lines = [
             f"Copied {source} to {target}: {counts['active']} active memories, "
-            f"{counts['old_values']} old values and {counts['blocks']} pinned blocks "
+            f"{_not_active(counts)} and {counts['blocks']} pinned blocks "
             "in this scope."
         ]
         if elsewhere:
@@ -275,8 +314,10 @@ def format_report(report: dict[str, Any]) -> list[str]:
             )
     else:
         lines = [
-            f"Imported {report['merged']} active memories of {source} to {target}.",
-            f"Left behind in {source}: {counts['old_values']} old values, "
+            f"Imported {report['merged']} active memories of {source} to {target}. "
+            f"{_MARKED} A signed export and import brings memories without the mark, "
+            "but skips those that are here already.",
+            f"Left behind in {source}: {_not_active(counts)}, "
             f"{counts['blocks']} pinned blocks, and {elsewhere} entries of other scopes.",
         ]
     if report["erased_before"]:

@@ -7,6 +7,11 @@
 
 ---
 
+> This fills the memory of a project. To connect a coding client to MnemoCore, run
+> [`mnemocore setup`](CLI.md#setup), which prints the lines to add.
+
+---
+
 ## 0. What onboarding does
 
 Three steps, in this order:

@@ -35,6 +35,7 @@ from mnemocore.agent_memory.errors import AgentMemoryError
 from mnemocore.agent_memory.hashchain import verify_chain, verify_commitments
 from mnemocore.agent_memory.models import MemoryScope, MemoryStatus
 from mnemocore.agent_memory.schema import SCHEMA_VERSION, _is_up_to_date
+from mnemocore.cli.plain_errors import is_damage
 
 _SLUG_UNSAFE_RE = re.compile(r"[^a-z0-9._-]+")
 _GIT_TIMEOUT_SECONDS = 3
@@ -134,15 +135,70 @@ def _probe_fts5() -> bool:
         return False
 
 
+#: ``integrity_check`` reads the full-text index from SQLite 3.44 on.
+_CHECKS_INDEX = sqlite3.sqlite_version_info >= (3, 44)
+
+
+def is_index_damage(damage: str) -> bool:
+    """Whether *damage* is in the full-text index, which the memories can rebuild.
+
+    SQLite 3.49 says 'malformed inverted index for FTS5 table main.memory_fts', and
+    3.53 also 'fts5: corruption found reading blob 1 from table "memory_fts"'.
+    """
+    return "fts5" in damage.lower() and "memory_fts" in damage
+
+
 def _find_damage(conn: sqlite3.Connection) -> str | None:
     """Return what SQLite says is wrong with the file, or ``None``.
 
-    ``quick_check`` takes a fifth of the time but skips the indexes, and missed
-    two thirds of the single wrong bytes that this finds.
+    Damage elsewhere comes before damage in the full-text index. ``quick_check``
+    takes a fifth of the time but skips the indexes, and missed two thirds of the
+    single wrong bytes that this finds.
     """
-    row = conn.execute("PRAGMA integrity_check(1)").fetchone()
-    answer = str(row[0]) if row is not None else "no answer"
-    return None if answer == "ok" else answer
+    answers: list[str] = []
+    try:
+        for row in conn.execute("PRAGMA integrity_check(100)"):
+            answers.append(str(row[0]))
+    except sqlite3.DatabaseError:
+        if not answers:
+            raise
+    if answers == ["ok"]:
+        return (None if _CHECKS_INDEX else _read_index(conn)) or _find_no_words(conn)
+    elsewhere = [answer for answer in answers if not is_index_damage(answer)]
+    worst = (elsewhere or answers or ["no answer"])[0]
+    return "\n".join(worst.splitlines()[:2])
+
+
+def _read_index(conn: sqlite3.Connection) -> str | None:
+    """Read the full-text index from end to end, and return what is wrong with it."""
+    words = "temp.memory_fts_words"
+    try:
+        conn.execute(f"DROP TABLE IF EXISTS {words}")
+        conn.execute(
+            f"CREATE VIRTUAL TABLE {words} USING fts5vocab(main, memory_fts, row)"
+        )
+        conn.execute(f"SELECT count(*) FROM {words}").fetchone()
+    except sqlite3.OperationalError:
+        return None  # There is no such index, or no FTS5 to read it with.
+    except sqlite3.DatabaseError:
+        return "malformed inverted index for FTS5 table main.memory_fts"
+    return None
+
+
+def _find_no_words(conn: sqlite3.Connection) -> str | None:
+    """Say whether the full-text index lost all its entry points.
+
+    Every search is then empty, and ``integrity_check`` still says "ok": it only
+    follows the entry points that are there.
+    """
+    try:
+        lost = conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM memory_fts_data WHERE id > 10) "
+            "AND NOT EXISTS(SELECT 1 FROM memory_fts_idx)"
+        ).fetchone()[0]
+    except sqlite3.OperationalError:
+        return None  # There is no such index.
+    return "memory_fts_idx of FTS5 table memory_fts is empty" if lost else None
 
 
 def _file_info(path: Path) -> tuple[bool, int]:
@@ -209,6 +265,7 @@ def run_doctor(
     commitments_checked = 0
     commitments_mismatched = 0
     db_error: str | None = None
+    unreadable = False
     damage: str | None = None
     care: dict[str, Any] | None = None
 
@@ -338,6 +395,7 @@ def run_doctor(
         except (sqlite3.Error, UnicodeDecodeError) as exc:
             # SQLite quotes broken bytes in its messages, which Python cannot decode.
             db_error = str(exc)
+            unreadable = not isinstance(exc, sqlite3.Error) or is_damage(exc)
             warnings.append("database_error")
 
     fresh_install = not db_exists and db_source == "default"
@@ -371,6 +429,16 @@ def run_doctor(
         "schema_ok": schema_ok,
         "db_error": db_error,
         "db_damage": damage,
+        "db_unreadable": unreadable,
+        "index_repairable": bool(
+            chain_valid
+            and commitments_valid
+            and (
+                is_index_damage(damage)
+                if damage
+                else care and care["active_missing_from_index"]
+            )
+        ),
         "scope": serialize_scope(scope),
         "bound_scope_total": bound_scope_total,
         "by_status": by_status,

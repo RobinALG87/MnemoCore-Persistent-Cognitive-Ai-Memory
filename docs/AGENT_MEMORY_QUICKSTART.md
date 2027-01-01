@@ -290,6 +290,9 @@ mnemocore --db memory.db --workspace api recall "pytest"
 mnemocore --db memory.db --workspace api verify
 mnemocore --db memory.db --workspace api manifest --json
 
+# Print what to add to Claude Code, Codex, Cursor or Gemini CLI, with full paths
+mnemocore --db memory.db --workspace api setup
+
 # Zero-daemon stdio MCP server (read-only by default)
 mnemocore-mcp --db memory.db --workspace api
 # Enable writes with pre-write secret admission filtering:

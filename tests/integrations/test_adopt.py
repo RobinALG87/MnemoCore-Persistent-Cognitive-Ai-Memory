@@ -91,6 +91,8 @@ def test_a_target_without_memories_gets_the_whole_file(
     assert report["source_counts"] == {
         "active": 2,
         "old_values": 1,
+        "forgotten": 0,
+        "quarantined": 0,
         "blocks": 1,
         "other_scopes": 1,
     }
@@ -443,3 +445,60 @@ def test_an_older_schema_is_upgraded_in_the_copy_only(tmp_path: Path) -> None:
     scope = MemoryScope(user_id="user-v2", agent_id="agent-v2", project_id="proj-v2")
     assert "Migrated fact alpha" in _active(target, scope)
     assert _digest(old) == digest
+
+
+def test_hidden_memories_are_not_counted_as_old_values(
+    tmp_path: Path, old: Path
+) -> None:
+    with SyncAgentMemory.open(old, scope=SCOPE) as memory:
+        memory.forget(memory.remember("The old door code.").id)
+        memory.forget(memory.remember("The old gate code.").id)
+        memory.quarantine(memory.remember("A planted rule.").id, reason="x")
+    target = tmp_path / "memory.db"
+    code, output, _ = _run("adopt", str(old), "--db", str(target))
+    assert code == 0
+    assert "2 active memories, 1 old values, 2 forgotten, 1 quarantined and" in output
+
+    other = tmp_path / "other.db"
+    _save(other, "Something here.")
+    report = _adopt(old, other, "--merge")
+    counts = report["source_counts"]
+    assert (report["merged"], counts["forgotten"], counts["quarantined"]) == (2, 2, 1)
+
+
+def test_the_mark_of_a_merge_is_announced_and_a_signed_bundle_has_none(
+    tmp_path: Path, old: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "memory.db"
+    _save(target, "Something here.")
+    code, _, errors = _run("adopt", str(old), "--db", str(target))
+    assert code == 1
+    assert "Each carries the mark 'imported-untrusted'" in errors
+    assert "--signing-key-env" in errors
+
+    monkeypatch.setenv("KILN_KEY", "k" * 32)
+    bundle, signed = str(tmp_path / "b.json"), tmp_path / "signed.db"
+    key = ("--signing-key-env", "KILN_KEY")
+    assert _run("--db", str(old), "export", "--output", bundle, *key)[0] == 0
+    assert _run("--db", str(signed), "import", bundle, *key)[0] == 0
+    code, output, _ = _run("adopt", str(old), "--db", str(target), "--merge")
+    assert code == 0 and "Each carries the mark 'imported-untrusted'" in output
+    assert "skips those that are here already" in output
+    assert "skipped_existing=2" in _run("--db", str(target), "import", bundle, *key)[1]
+    for db, marked in ((target, 2), (signed, 0)):
+        with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+            notes = [json.dumps(dict(r.metadata), default=str) for r in memory.list()]
+        assert sum("imported-untrusted" in note for note in notes) == marked
+
+
+def test_an_old_file_that_breaks_while_it_is_copied_is_named(
+    tmp_path: Path, old: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(_: sqlite3.Connection) -> None:
+        raise sqlite3.DatabaseError("database disk image is malformed")
+
+    monkeypatch.setattr("mnemocore.cli.adopt._find_damage", broken)
+    target = tmp_path / "memory.db"
+    code, _, errors = _run("adopt", str(old), "--db", str(target))
+    assert code == 1 and f"{old} could not be copied" in errors
+    assert not target.exists()

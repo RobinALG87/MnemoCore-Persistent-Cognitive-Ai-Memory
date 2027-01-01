@@ -8,7 +8,7 @@ SQLite file — no REST server, no API key, no Docker required:
 | Surface | Where it lives | What it is |
 | --- | --- | --- |
 | **Stdio MCP server** | `mnemocore.mcp` (`mnemocore-mcp` / `python -m mnemocore.mcp.v3_stdio`) | JSON-RPC 2.0 over stdio, read-only by default |
-| **v3 CLI** | `mnemocore.cli` (`mnemocore`; `mnemocore-v3` and `mnemocore-cli` are aliases) | <!-- BEGIN GENERATED: cli-command-names -->`remember` / `suggest-update` / `supersede` / `get` / `forget` / `erase` / `recall` / `recall-hook` / `history` / `list` / `session-brief` / `doctor` / `stats` / `mcp` / `verify` / `manifest` / `dream` / `onboard` / `export` / `import` / `adopt` / `blocks` / `compile-context` / `quarantine` / `restore` / `revalidate` / `trace-downstream` / `observe-inputs` / `relation`<!-- END GENERATED: cli-command-names --> |
+| **v3 CLI** | `mnemocore.cli` (`mnemocore`; `mnemocore-v3` and `mnemocore-cli` are aliases) | <!-- BEGIN GENERATED: cli-command-names -->`remember` / `suggest-update` / `supersede` / `get` / `forget` / `erase` / `recall` / `recall-hook` / `history` / `list` / `session-brief` / `doctor` / `stats` / `setup` / `mcp` / `verify` / `repair` / `manifest` / `dream` / `onboard` / `export` / `import` / `adopt` / `blocks` / `compile-context` / `quarantine` / `restore` / `revalidate` / `trace-downstream` / `observe-inputs` / `relation`<!-- END GENERATED: cli-command-names --> |
 | **Framework adapters** | `mnemocore.integrations` (`src/mnemocore/integrations/`) | `AgentMemoryBridge`, `LangGraphMemory`, `CrewAIMemoryTools`, `OpenClawMemory`, `MCPMemoryTools` |
 | **Optional HTTP API** | `mnemocore.api.v3_app.create_v3_app` (`mnemocore[server]`) | Scoped FastAPI `/v3/memories` routes with an injected `ScopeAuthorizer` |
 | **Plugins** | `plugins/`, `hooks/`, `gemini-extension.json` | [Claude Code, Codex, Gemini CLI and Cursor](../docs/AGENT_MEMORY_INTEGRATIONS.md#2-plugins) |
@@ -85,21 +85,23 @@ mnemocore stats --json
 <!-- BEGIN GENERATED: cli-commands -->
 | Command | Arguments and options | Description |
 | --- | --- | --- |
-| `mnemocore remember` | `<content>` `--kind` `--confidence` `--metadata` `--idempotency-key` `--source` `--keyword` `--valid-from` `--valid-to` | Persist a new memory. |
-| `mnemocore suggest-update` | `<content>` `--previous-id` | Preview a possible correction in this scope without changing the database. |
-| `mnemocore supersede` | `<memory_id>` `<content>` `--replacement-id` `--effective-at` `--reason` `--confidence` `--metadata` `--idempotency-key` | Replace an active memory (all kinds except episode) with a new value, keeping the old one in history. |
-| `mnemocore get` | `<memory_id>` | Show one memory record by ID. |
-| `mnemocore forget` | `<memory_id>` `--reason` | Soft-forget an active or superseded memory: hidden from recall, text stays in SQLite. |
-| `mnemocore erase` | `<memory_ids>` `--cascade` `--erase-blocks` `--dry-run` `--yes` | Physically erase memories from SQLite and the hybrid sidecar (dry-run by default). |
-| `mnemocore recall` | `<query>` `--language` `--timezone` `--semantic` `--semantic-model` `--semantic-weight` `--limit` `--kind` `--max-depth` | Search memories using hybrid lexical + HDV retrieval. |
+| `mnemocore remember` | `<content>` `--kind` `--confidence` `--metadata` `--idempotency-key` `--source` `--keyword` `--valid-from` `--valid-to` | Save a memory. |
+| `mnemocore suggest-update` | `<content>` `--previous-id` | Show which memory a correction would replace; changes nothing. |
+| `mnemocore supersede` | `<memory_id>` `<content>` `--replacement-id` `--effective-at` `--reason` `--confidence` `--metadata` `--idempotency-key` | Replace a memory with a new value (all kinds except episode); the old one stays in its history. |
+| `mnemocore get` | `<memory_id>` | Show one memory. |
+| `mnemocore forget` | `<memory_id>` `--reason` | Hide a memory from searches; its text stays in the database. |
+| `mnemocore erase` | `<memory_ids>` `--cascade` `--erase-blocks` `--dry-run` `--yes` | Delete memories for good, text included; only shows what it would do until --yes. |
+| `mnemocore recall` | `<query>` `--language` `--timezone` `--semantic` `--semantic-model` `--semantic-weight` `--limit` `--kind` `--max-depth` | Search the memories. |
 | `mnemocore recall-hook` | `--language` `--timezone` `--limit` `--max-chars` `--model` | Print the memories that answer a prompt, for a coding client's UserPromptSubmit hook (event as JSON on stdin). |
-| `mnemocore history` | `<memory_id>` `--no-chain` | Show audit/event history and revision chain for a memory ID. |
-| `mnemocore list` | `--status` `--kind` `--limit` `--offset` `--max-depth` | List memories in the bound scope. |
+| `mnemocore history` | `<memory_id>` `--no-chain` | Show what happened to a memory, and its earlier and later values. |
+| `mnemocore list` | `--status` `--kind` `--limit` `--offset` `--max-depth` | List the memories. |
 | `mnemocore session-brief` | `--max-chars` `--include-all` `--max-depth` | Print a compact, byte-stable SessionStart brief of pinned blocks and standing rules (strictly read-only). |
-| `mnemocore doctor` | `--deep` `--strict` | Run strictly read-only environment, scope, and integrity diagnostics. |
-| `mnemocore stats` | - | Show memory counts by status and kind for the bound scope. |
-| `mnemocore mcp` | `--allow-write` `--allow-export` `--model` `--admission` `--memory-review` `--review-approved-ids` `--review-approved-file` `--review-max-notes` `--review-max-input-tokens` `--review-max-output-tokens` `--review-max-per-session` `--semantic` `--semantic-model` `--semantic-weight` `--candidate-budget` `--language` `--timezone` `--tools` `--response-format` `--max-total-chars` `--later-related` `--max-payload-bytes` | Run the zero-daemon v3 stdio MCP server. |
-| `mnemocore verify` | - | Verify the SHA-256 hash-chained audit journal for the scope. |
+| `mnemocore doctor` | `--deep` `--strict` | Check the installation and the database; changes nothing. |
+| `mnemocore stats` | - | Count the memories by status and kind. |
+| `mnemocore setup` | `<client>` | Print the lines that connect a coding client; changes nothing. |
+| `mnemocore mcp` | `--allow-write` `--allow-export` `--model` `--admission` `--memory-review` `--review-approved-ids` `--review-approved-file` `--review-max-notes` `--review-max-input-tokens` `--review-max-output-tokens` `--review-max-per-session` `--semantic` `--semantic-model` `--semantic-weight` `--candidate-budget` `--language` `--timezone` `--tools` `--response-format` `--max-total-chars` `--later-related` `--max-payload-bytes` | Run the MCP server that a coding client starts (stdio). |
+| `mnemocore verify` | - | Check the memories against their audit journal. |
+| `mnemocore repair` | `--dry-run` `--keep-copy` | Build a damaged search index again from the memories. |
 | `mnemocore manifest` | - | Emit the content-free self-hashing store manifest. |
 | `mnemocore dream` | `--similarity` `--batch-size` `--max-clusters` `--max-usd` `--model` `--include-superseded` | Plan a bounded, offline memory-dreaming pass (no model calls). |
 | `mnemocore onboard` | `--answers` `--apply` | Plan or apply guided scope onboarding (dry-run by default). |

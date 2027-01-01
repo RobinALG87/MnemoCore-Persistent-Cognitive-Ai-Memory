@@ -223,6 +223,7 @@ jobs:
         env:
           EXPECTED_VERSION: ${{ steps.version.outputs.expected }}
         run: |
+          /tmp/mnemocore-packaging-smoke/bin/mnemocore --version | grep -Fq "$EXPECTED_VERSION"
           /tmp/mnemocore-packaging-smoke/bin/mnemocore-v3 --version
           /tmp/mnemocore-packaging-smoke/bin/mnemocore-cli --version
           /tmp/mnemocore-packaging-smoke/bin/mnemocore-v3 --version | grep -Fq "$EXPECTED_VERSION"
@@ -254,7 +255,7 @@ jobs:
           assert (pathlib.Path(mnemocore.__file__).parent / "py.typed").is_file()
           print("sdist install OK:", mnemocore.__version__)
           PY
-          /tmp/mnemocore-packaging-sdist/bin/mnemocore-v3 --version | grep -Fq "$EXPECTED_VERSION"
+          /tmp/mnemocore-packaging-sdist/bin/mnemocore --version | grep -Fq "$EXPECTED_VERSION"
 
       - name: Upload built distributions
         uses: actions/upload-artifact@v7

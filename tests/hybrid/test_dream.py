@@ -872,7 +872,7 @@ def test_cli_dream_rejects_negative_budget(tmp_path: Path) -> None:
         stderr=err,
     )
     assert code == 1
-    assert "max_usd" in err.getvalue()
+    assert "--max-usd must be" in err.getvalue()
 
 
 def test_dream_settings_are_off_by_default() -> None:

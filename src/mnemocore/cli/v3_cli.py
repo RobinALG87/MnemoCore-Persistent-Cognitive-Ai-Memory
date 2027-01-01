@@ -83,15 +83,19 @@ from mnemocore.agent_memory.recall_keywords import (
     RECALL_KEYWORDS_KEY,
     normalize_recall_keywords,
 )
-from mnemocore.agent_memory.untrusted import strip_invisible
+from mnemocore.agent_memory.untrusted import _is_invisible_or_control
 from mnemocore.cli import (
     adopt,
     doctor,
     hook_entry,
+    plain_errors,
     recall_hook,
+    repair,
     session_brief,
     suggest_update,
 )
+from mnemocore.cli.memory_ids import resolve_ids
+from mnemocore.cli.setup_client import CLIENTS, setup
 from mnemocore.hybrid import DecayConfig, SyncHybridMemoryRuntime
 from mnemocore.hybrid.fts_index import SEARCH_LANGUAGES
 from mnemocore.hybrid.semantic import add_semantic_options, local_search_options
@@ -135,7 +139,10 @@ def _read_bounded_answers_text(answers_arg: str) -> str:
         raise ValueError(
             f"--answers file exceeds maximum size of {_MAX_ONBOARD_ANSWERS_BYTES} bytes"
         )
-    return path.read_text(encoding="utf-8-sig")
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"{answers_arg} must be valid UTF-8: {error}") from error
 
 
 def _read_existing_scope_state_readonly(
@@ -268,7 +275,7 @@ def _add_language_option(parser: argparse.ArgumentParser) -> None:
 
 # Every command stands in exactly one group of ``mnemocore --help``.
 _COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("Start here", ("remember", "recall", "list", "get", "mcp", "doctor")),
+    ("Start here", ("remember", "recall", "list", "get", "setup", "mcp", "doctor")),
     (
         "Correct and remove",
         (
@@ -288,14 +295,23 @@ _COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "Operate",
-        ("stats", "verify", "manifest", "export", "import", "adopt", "dream"),
+        (
+            "stats",
+            "verify",
+            "repair",
+            "manifest",
+            "export",
+            "import",
+            "adopt",
+            "dream",
+        ),
     ),
 )
 _ROOT_EXAMPLES = """\
 examples:
   mnemocore remember "The API listens on port 8100."
   mnemocore recall "which port does the API use?"
-  claude mcp add -s user mnemocore -- mnemocore mcp --allow-write
+  mnemocore setup claude-code
 
 Run 'mnemocore <command> --help' for the options of one command."""
 
@@ -397,7 +413,7 @@ def build_parser() -> argparse.ArgumentParser:
         parser_class=_Parser,
     )
 
-    p_remember = subparsers.add_parser("remember", help="Persist a new memory.")
+    p_remember = subparsers.add_parser("remember", help="Save a memory.")
     _add_common_options(p_remember, suppress_defaults=True)
     p_remember.add_argument("content", help="Memory content text.")
     p_remember.add_argument(
@@ -449,7 +465,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_suggest = subparsers.add_parser(
         "suggest-update",
-        help="Preview a possible correction in this scope without changing the database.",
+        help="Show which memory a correction would replace; changes nothing.",
     )
     _add_common_options(p_suggest, suppress_defaults=True)
     p_suggest.add_argument("content", help="Proposed statement or short correction.")
@@ -460,7 +476,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_supersede = subparsers.add_parser(
         "supersede",
-        help="Replace an active memory (all kinds except episode) with a new value, keeping the old one in history.",
+        help="Replace a memory with a new value (all kinds except episode); the old one stays in its history.",
     )
     _add_common_options(p_supersede, suppress_defaults=True)
     p_supersede.add_argument("memory_id", help="ID of the active memory to replace.")
@@ -497,13 +513,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional idempotency key for deduplicating writes.",
     )
 
-    p_get = subparsers.add_parser("get", help="Show one memory record by ID.")
+    p_get = subparsers.add_parser("get", help="Show one memory.")
     _add_common_options(p_get, suppress_defaults=True)
     p_get.add_argument("memory_id", help="Memory record ID.")
 
     p_forget = subparsers.add_parser(
         "forget",
-        help="Soft-forget an active or superseded memory: hidden from recall, text stays in SQLite.",
+        help="Hide a memory from searches; its text stays in the database.",
     )
     _add_common_options(p_forget, suppress_defaults=True)
     p_forget.add_argument("memory_id", help="Memory record ID to forget.")
@@ -511,7 +527,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_erase = subparsers.add_parser(
         "erase",
-        help="Physically erase memories from SQLite and the hybrid sidecar (dry-run by default).",
+        help="Delete memories for good, text included; only shows what it would do until --yes.",
     )
     _add_common_options(p_erase, suppress_defaults=True)
     p_erase.add_argument(
@@ -542,9 +558,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Confirm physical erasure (irreversible).",
     )
 
-    p_recall = subparsers.add_parser(
-        "recall", help="Search memories using hybrid lexical + HDV retrieval."
-    )
+    p_recall = subparsers.add_parser("recall", help="Search the memories.")
     _add_common_options(p_recall, suppress_defaults=True)
     p_recall.add_argument("query", help="Search query text.")
     _add_language_option(p_recall)
@@ -602,7 +616,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     p_history = subparsers.add_parser(
-        "history", help="Show audit/event history and revision chain for a memory ID."
+        "history",
+        help="Show what happened to a memory, and its earlier and later values.",
     )
     _add_common_options(p_history, suppress_defaults=True)
     p_history.add_argument("memory_id", help="Memory record ID.")
@@ -612,7 +627,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Omit walked supersession revision chain content.",
     )
 
-    p_list = subparsers.add_parser("list", help="List memories in the bound scope.")
+    p_list = subparsers.add_parser("list", help="List the memories.")
     _add_common_options(p_list, suppress_defaults=True)
     p_list.add_argument(
         "--status",
@@ -686,7 +701,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_doctor = subparsers.add_parser(
         "doctor",
-        help=("Run strictly read-only environment, scope, and integrity diagnostics."),
+        help="Check the installation and the database; changes nothing.",
     )
     _add_common_options(p_doctor, suppress_defaults=True)
     p_doctor.add_argument(
@@ -701,13 +716,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     p_stats = subparsers.add_parser(
-        "stats", help="Show memory counts by status and kind for the bound scope."
+        "stats", help="Count the memories by status and kind."
     )
     _add_common_options(p_stats, suppress_defaults=True)
 
+    p_setup = subparsers.add_parser(
+        "setup",
+        help="Print the lines that connect a coding client; changes nothing.",
+    )
+    _add_common_options(p_setup, suppress_defaults=True)
+    p_setup.add_argument(
+        "client",
+        nargs="?",
+        choices=CLIENTS,
+        help="The client to connect (default: all of them).",
+    )
+
     p_mcp = subparsers.add_parser(
         "mcp",
-        help="Run the zero-daemon v3 stdio MCP server.",
+        help="Run the MCP server that a coding client starts (stdio).",
         description=(
             "Run the zero-daemon v3 stdio MCP server. Scope and --db options are "
             "shared with the other commands; every other option is forwarded "
@@ -719,9 +746,25 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_options(p_mcp, suppress_defaults=True)
 
     p_verify = subparsers.add_parser(
-        "verify", help="Verify the SHA-256 hash-chained audit journal for the scope."
+        "verify", help="Check the memories against their audit journal."
     )
     _add_common_options(p_verify, suppress_defaults=True)
+
+    p_repair = subparsers.add_parser(
+        "repair",
+        help="Build a damaged search index again from the memories.",
+    )
+    _add_common_options(p_repair, suppress_defaults=True)
+    p_repair.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Say what is wrong and try the repair on a copy in memory only.",
+    )
+    p_repair.add_argument(
+        "--keep-copy",
+        action="store_true",
+        help="Leave the copy of the database that is made before the repair.",
+    )
 
     p_manifest = subparsers.add_parser(
         "manifest", help="Emit the content-free self-hashing store manifest."
@@ -1120,6 +1163,7 @@ _EXISTING_DB_REQUIRED_COMMANDS = frozenset(
         "observe-inputs",
         "quarantine",
         "relation",
+        "repair",
         "restore",
         "revalidate",
         "suggest-update",
@@ -1134,8 +1178,13 @@ _BRIEF_COMMAND = hook_entry.SESSION_BRIEF
 # are about it.
 _NO_OLD_DB_NOTE_COMMANDS = frozenset({_HOOK_COMMAND, _BRIEF_COMMAND, "adopt", "doctor"})
 # These answer as from an empty store on first use, say so on stderr, and create
-# nothing.
-_EMPTY_DB_NOTICE_COMMANDS = frozenset({"compile-context", "dream", "recall", "stats"})
+# nothing. "list" does so only at the default place: see _resolve_common.
+_EMPTY_DB_NOTICE_COMMANDS = frozenset(
+    {"compile-context", "dream", "list", "recall", "stats"}
+)
+
+
+_SAVE_FIRST = "Save a first memory with 'mnemocore remember \"TEXT\"'."
 
 
 def _names_the_hook(words: Sequence[str]) -> bool:
@@ -1171,7 +1220,10 @@ def _use_utf8(stream: Any) -> None:
 def _parse_metadata_option(raw: str | None) -> dict[str, Any] | None:
     if raw is None:
         return None
-    parsed = json.loads(raw)
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"--metadata is not valid JSON: {error}") from error
     if not isinstance(parsed, dict):
         raise ValueError("--metadata must be a JSON object")
     return parsed
@@ -1195,10 +1247,14 @@ def _resolve_common(
         args.command == "blocks" and args.blocks_command != "set"
     )
     if needs_database and not Path(db_path).exists():
-        raise ValueError(
-            f"--db database file does not exist: {db_path} "
-            f"('{args.command}' never creates one; check the path)"
-        )
+        source = db_path_source(args.db)
+        if source != "default":
+            raise ValueError(
+                f"the database file that {source} names does not exist: {db_path} "
+                f"('{args.command}' never creates one; check the path)"
+            )
+        if args.command != "list":
+            raise ValueError(f"there is no database at {db_path} yet. {_SAVE_FIRST}")
     tenant = args.tenant if args.tenant is not None else "local"
     user = args.user if args.user is not None else "default"
     agent = args.agent if args.agent is not None else "default"
@@ -1226,10 +1282,14 @@ def _read_signing_key_from_env(env_var: str | None) -> str | None:
     return val
 
 
-def _open_to_save(db_path: str, scope: MemoryScope) -> SyncAgentMemory:
+def _open_to_save(db_path: str, scope: MemoryScope, err: TextIO) -> SyncAgentMemory:
     """Open the database for a command that creates it when it is missing."""
+    missing = not Path(db_path).exists()
     prepare_default_folder(db_path)
-    return SyncAgentMemory.open(db_path, scope=scope)
+    memory = SyncAgentMemory.open(db_path, scope=scope)
+    if missing:
+        err.write(f"Note: created the database {db_path}.\n")
+    return memory
 
 
 def _write_restricted_text(path: Path, content: str) -> None:
@@ -1278,7 +1338,12 @@ def _terminal_safe(line: str) -> str:
     ``--json`` output is unaffected because ``json.dumps`` already escapes
     control characters.
     """
-    cleaned = strip_invisible(line, preserve_newlines=True)
+    # Without the NFKC step of strip_invisible, which would show another file name.
+    cleaned = "".join(
+        character
+        for character in line
+        if not _is_invisible_or_control(character, preserve_newlines=True)
+    )
     return cleaned.replace("\u2028", "\n").replace("\u2029", "\n")
 
 
@@ -1301,26 +1366,27 @@ def _marked_content(content: str, revision: SourceRevision | None = None) -> str
 
 
 def _possible_earlier(
-    memory: SyncAgentMemory, record: MemoryRecord
+    memory: SyncAgentMemory, record: MemoryRecord, args: argparse.Namespace
 ) -> dict[str, Any] | None:
     """Name the older value that *record*, just saved, may replace."""
     try:
         earlier = run_sync(memory, lambda client: find_possible_earlier(client, record))
+        if earlier is None:
+            return None
+        short = memory.unique_short_ids([earlier.id, record.id])
     except Exception:
         # The memory is stored. A failed lookup only means that there is no hint.
         return None
-    if earlier is None:
-        return None
     command = (
-        "supersede EARLIER_ID --replacement-id NEW_ID"
+        f"supersede {short[earlier.id]} --replacement-id {short[record.id]}"
         if earlier.kind is record.kind
-        else "forget EARLIER_ID"
+        else f"forget {short[earlier.id]}"
     )
     return {
         "possible_earlier": v3_stdio.describe_earlier(earlier, earlier.id),
         "next": (
-            f"If the new memory replaces it, run 'mnemocore {command}'. "
-            "If both hold, do nothing."
+            f"If the new memory replaces it, run 'mnemocore {command}'"
+            f"{plain_errors.same_options(args)}. If both hold, do nothing."
         ),
     }
 
@@ -1352,6 +1418,34 @@ def _emit(
         for line in text_lines:
             out.write(_terminal_safe(line) + "\n")
     out.flush()
+
+
+def _no_database_note(db_path: str, source: str) -> str:
+    if source == "default":
+        return (
+            f"Note: no database at {db_path} yet, so there are no memories. "
+            f"{_SAVE_FIRST}\n"
+        )
+    return (
+        f"Note: no database at {db_path}, which {source} names, so there are no "
+        "memories. Check the path.\n"
+    )
+
+
+def _first_screen() -> str:
+    """Return what ``mnemocore`` alone prints."""
+    db_path, note = resolve_db_path(None)
+    there = "" if Path(db_path).exists() else " (made when the first memory is saved)"
+    return f"""\
+MnemoCore {__version__}: long-term memory for AI agents in one local file.
+Database: {db_path}{there}
+
+  mnemocore remember "The API listens on port 8100."   save a memory
+  mnemocore recall "which port does the API use?"      find it again
+  mnemocore setup                                      connect Claude Code, Codex, Cursor or Gemini CLI
+  mnemocore doctor                                     check that everything works
+  mnemocore --help                                     all commands
+{note + chr(10) if note else ""}"""
 
 
 def _parse_arguments(
@@ -1388,17 +1482,27 @@ def main(
     empty: tempfile.TemporaryDirectory[str] | None = None
     parser = build_parser()
     words = list(argv) if argv is not None else sys.argv[1:]
+    if not words:
+        try:
+            out.write(_first_screen())
+        except ValueError as exc:  # There is no home folder for the default.
+            err.write(f"Error: {exc}\n")
+            return 1
+        return 0
     args, forwarded_args = _parse_arguments(parser, words)
 
+    db_path = ""
     try:
         db_path, scope, as_json = _resolve_common(args, err)
         if args.command in _EMPTY_DB_NOTICE_COMMANDS and not Path(db_path).exists():
-            err.write(f"Note: no database at {db_path} yet, so it has no memories.\n")
+            err.write(_no_database_note(db_path, db_path_source(args.db)))
             err.flush()
             empty = tempfile.TemporaryDirectory(
                 prefix="mnemocore-", ignore_cleanup_errors=True
             )
             db_path = os.path.join(empty.name, "memory.db")
+        else:
+            resolve_ids(args, db_path, scope)
 
         if args.command == "mcp":
             mcp_argv = [
@@ -1410,6 +1514,12 @@ def main(
             if scope.project_id is not None:
                 mcp_argv.append(f"--workspace={scope.project_id}")
             mcp_argv.extend(forwarded_args)
+            if mcp_stdin is None and sys.stdin and sys.stdin.isatty():
+                err.write(
+                    "The MCP server waits for a client on stdin; Ctrl+C stops it. "
+                    "'mnemocore setup' shows how to connect a client.\n"
+                )
+                err.flush()
             return int(v3_stdio.main(mcp_argv, stdin=mcp_stdin, stdout=mcp_stdout))
 
         if args.command == "remember":
@@ -1432,7 +1542,7 @@ def main(
                     raise ValueError(
                         "--valid-from and --valid-to cannot be combined with --source"
                     )
-            with _open_to_save(db_path, scope) as memory:
+            with _open_to_save(db_path, scope, err) as memory:
                 if source_ids is not None:
                     record = memory.remember_derived(
                         args.content,
@@ -1453,7 +1563,7 @@ def main(
                         valid_from=args.valid_from,
                         valid_to=args.valid_to,
                     )
-                earlier = _possible_earlier(memory, record)
+                earlier = _possible_earlier(memory, record, args)
             payload = serialize_record(record)
             lines = [
                 f"Remembered {record.id} [{record.kind.value}] (status={record.status.value}): "
@@ -1661,15 +1771,18 @@ def main(
                 ),
                 "dry_run": False,
             }
-            _emit(
-                out,
-                payload,
-                as_json=as_json,
-                text_lines=[
-                    f"Erased {erasure_receipt.erased_count} memory record(s) (retained={erasure_receipt.retained_count}): "
-                    + ", ".join(erasure_receipt.memory_ids)
-                ],
-            )
+            lines = [
+                f"Erased {erasure_receipt.erased_count} memory record(s) (retained={erasure_receipt.retained_count}): "
+                + ", ".join(erasure_receipt.memory_ids)
+            ]
+            copies = repair.copies_left(Path(db_path))
+            if copies:
+                payload["copies_left"] = copies
+                lines.append(
+                    "Copies from an earlier repair still hold all text, so delete "
+                    "them too: " + ", ".join(copies)
+                )
+            _emit(out, payload, as_json=as_json, text_lines=lines)
             return 0
 
         if args.command == "recall":
@@ -1962,12 +2075,30 @@ def main(
                 f"(checked={doctor_report['commitments_checked']}, "
                 f"mismatched={doctor_report['commitments_mismatched']})",
             ]
+            if doctor_report["fresh_install"]:
+                # There is no database to report on: keep what comes before it.
+                lines = [*lines[:2], f"Database: {db_path}"]
+                lines += doctor.format_database_choice(doctor_report)
+                lines.append(f"{_SAVE_FIRST} 'mnemocore setup' connects a client.")
             if doctor_report["db_error"]:
                 lines.append(f"Database error: {doctor_report['db_error']}")
-            if doctor_report["db_damage"]:
+            if doctor_report["index_repairable"]:
+                fault = (
+                    doctor_report["db_damage"] or "active memories are missing in it"
+                )
                 lines.append(
-                    f"The database file is damaged: {doctor_report['db_damage']} "
-                    "(restore a backup or a memory_export bundle)."
+                    f"The search index is damaged: {fault}. The "
+                    "memories of this scope are intact: 'mnemocore repair'"
+                    f"{plain_errors.same_options(args)} builds the index again."
+                )
+            elif doctor_report["db_damage"]:
+                lines.append(
+                    f"The database file is damaged: {doctor_report['db_damage']}. "
+                    + repair.RESTORE
+                )
+            elif doctor_report["db_unreadable"]:
+                lines.append(
+                    "The file is damaged, or it is not a database. " + repair.RESTORE
                 )
             if doctor_report["chain_error"]:
                 lines.append(f"Chain error: {doctor_report['chain_error']}")
@@ -1988,6 +2119,18 @@ def main(
                 not args.strict or not doctor_report["warnings"]
             )
             return 0 if ok else 1
+
+        if args.command == "setup":
+            entry, lines = setup(
+                args, db_path, scope, named=db_path_source(args.db) != "default"
+            )
+            if as_json:
+                _emit(out, entry, as_json=True, text_lines=[])
+            else:
+                # To be pasted, so without the filter for stored text: it drops
+                # characters that a path can have, such as half of an emoji.
+                out.write("\n".join(lines) + "\n")
+            return 0
 
         if args.command == "stats":
             with SyncAgentMemory.open(db_path, scope=scope) as memory:
@@ -2185,7 +2328,7 @@ def main(
                     caller_agent_id=scope.agent_id,
                 )
             else:
-                with _open_to_save(db_path, scope) as memory:
+                with _open_to_save(db_path, scope, err) as memory:
                     existing_blocks_live = memory.list_blocks()
                     existing_contents = []
                     quarantined_contents = []
@@ -2323,6 +2466,18 @@ def main(
             _emit(out, payload, as_json=as_json, text_lines=lines)
             return 0 if verification.valid and commitments.valid else 1
 
+        if args.command == "repair":
+            repaired = repair.repair(
+                db_path, dry_run=args.dry_run, keep_copy=args.keep_copy
+            )
+            _emit(
+                out,
+                repaired,
+                as_json=as_json,
+                text_lines=repair.format_report(repaired),
+            )
+            return 0
+
         if args.command == "manifest":
             with SyncAgentMemory.open(db_path, scope=scope) as memory:
                 manifest_obj = memory.manifest()
@@ -2414,8 +2569,11 @@ def main(
                 raise ValueError(
                     f"Bundle file exceeds maximum size of {_MAX_IMPORT_BUNDLE_BYTES} bytes"
                 )
-            raw_bundle = json.loads(bundle_path.read_text(encoding="utf-8-sig"))
-            with _open_to_save(db_path, scope) as memory:
+            try:
+                raw_bundle = json.loads(bundle_path.read_text(encoding="utf-8-sig"))
+            except ValueError as error:  # Also when it is not UTF-8.
+                raise ValueError(f"{bundle_path} is not valid JSON: {error}") from error
+            with _open_to_save(db_path, scope, err) as memory:
                 report = memory.import_bundle(
                     raw_bundle,
                     trust_ledger=bool(args.trust_ledger),
@@ -2433,7 +2591,7 @@ def main(
             return 0
 
         if args.command == "blocks":
-            with _open_to_save(db_path, scope) as memory:
+            with _open_to_save(db_path, scope, err) as memory:
                 if args.blocks_command == "list":
                     blocks = memory.list_blocks()
                     payload = {
@@ -2732,7 +2890,8 @@ def main(
         json.JSONDecodeError,
         sqlite3.Error,
     ) as exc:
-        err.write(f"Error: {exc}\n")
+        told = plain_errors.explain(exc, db_path=db_path, args=args, parser=parser)
+        err.write(_terminal_safe(f"Error: {told}") + "\n")
         err.flush()
         return 1
     finally:

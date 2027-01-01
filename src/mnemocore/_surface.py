@@ -58,6 +58,7 @@ from mnemocore.agent_memory.models import (
     MAX_IDENTIFIER_LENGTH,
     SourceRevision,
 )
+from mnemocore.agent_memory.portable import IMPORTED_UNTRUSTED_CAVEAT
 from mnemocore.agent_memory.provenance import SourceTrust
 from mnemocore.agent_memory.sqlite_observation import MAX_OBSERVATION_IDS
 from mnemocore.agent_memory.sqlite_revision import (
@@ -1121,7 +1122,17 @@ def _format_brief_record_line(
         if m:
             marker = f"{m} "
     body = neutralize_source_revised_marker(escape_untrusted_line(record.content))
-    return f"- [{record.kind.value} {day} {record.id[:8]}] {marker}{escape_tags(body)}"
+    about = f"{record.kind.value} {day} {record.id[:8]}{_import_mark(record)}"
+    return f"- [{about}] {marker}{escape_tags(body)}"
+
+
+def _import_mark(record: MemoryRecord) -> str:
+    """Say that *record* came in an unsigned bundle, as search results do."""
+    provenance = record.metadata.get("provenance")
+    caveats = provenance.get("caveats") if isinstance(provenance, Mapping) else None
+    if isinstance(caveats, (list, tuple)) and IMPORTED_UNTRUSTED_CAVEAT in caveats:
+        return f" {IMPORTED_UNTRUSTED_CAVEAT}"
+    return ""
 
 
 def render_session_brief_data(

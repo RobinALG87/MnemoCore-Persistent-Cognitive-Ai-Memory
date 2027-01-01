@@ -3,7 +3,7 @@
 **Status:** implemented (planning + providers), promotion gate pending
 **Supersedes:** `docs/archive/SUBCONSCIOUS_AI.md` § Operation 2 — Enhanced Dreaming
 **Modules:** `src/mnemocore/hybrid/dream.py`, `src/mnemocore/hybrid/dream_providers.py`
-**CLI:** `mnemocore-v3 dream [--json]`
+**CLI:** `mnemocore dream [--json]`
 
 ## 1. Problem
 

@@ -11,6 +11,9 @@
 ```bash
 pip install mnemocore
 
+# Show where to start, and which database is used
+mnemocore
+
 # Show CLI version or help
 mnemocore --version
 mnemocore --help
@@ -27,21 +30,23 @@ python -m mnemocore.cli.v3_cli --help
 <!-- BEGIN GENERATED: cli-commands -->
 | Command | Arguments and options | Description |
 | --- | --- | --- |
-| `mnemocore remember` | `<content>` `--kind` `--confidence` `--metadata` `--idempotency-key` `--source` `--keyword` `--valid-from` `--valid-to` | Persist a new memory. |
-| `mnemocore suggest-update` | `<content>` `--previous-id` | Preview a possible correction in this scope without changing the database. |
-| `mnemocore supersede` | `<memory_id>` `<content>` `--replacement-id` `--effective-at` `--reason` `--confidence` `--metadata` `--idempotency-key` | Replace an active memory (all kinds except episode) with a new value, keeping the old one in history. |
-| `mnemocore get` | `<memory_id>` | Show one memory record by ID. |
-| `mnemocore forget` | `<memory_id>` `--reason` | Soft-forget an active or superseded memory: hidden from recall, text stays in SQLite. |
-| `mnemocore erase` | `<memory_ids>` `--cascade` `--erase-blocks` `--dry-run` `--yes` | Physically erase memories from SQLite and the hybrid sidecar (dry-run by default). |
-| `mnemocore recall` | `<query>` `--language` `--timezone` `--semantic` `--semantic-model` `--semantic-weight` `--limit` `--kind` `--max-depth` | Search memories using hybrid lexical + HDV retrieval. |
+| `mnemocore remember` | `<content>` `--kind` `--confidence` `--metadata` `--idempotency-key` `--source` `--keyword` `--valid-from` `--valid-to` | Save a memory. |
+| `mnemocore suggest-update` | `<content>` `--previous-id` | Show which memory a correction would replace; changes nothing. |
+| `mnemocore supersede` | `<memory_id>` `<content>` `--replacement-id` `--effective-at` `--reason` `--confidence` `--metadata` `--idempotency-key` | Replace a memory with a new value (all kinds except episode); the old one stays in its history. |
+| `mnemocore get` | `<memory_id>` | Show one memory. |
+| `mnemocore forget` | `<memory_id>` `--reason` | Hide a memory from searches; its text stays in the database. |
+| `mnemocore erase` | `<memory_ids>` `--cascade` `--erase-blocks` `--dry-run` `--yes` | Delete memories for good, text included; only shows what it would do until --yes. |
+| `mnemocore recall` | `<query>` `--language` `--timezone` `--semantic` `--semantic-model` `--semantic-weight` `--limit` `--kind` `--max-depth` | Search the memories. |
 | `mnemocore recall-hook` | `--language` `--timezone` `--limit` `--max-chars` `--model` | Print the memories that answer a prompt, for a coding client's UserPromptSubmit hook (event as JSON on stdin). |
-| `mnemocore history` | `<memory_id>` `--no-chain` | Show audit/event history and revision chain for a memory ID. |
-| `mnemocore list` | `--status` `--kind` `--limit` `--offset` `--max-depth` | List memories in the bound scope. |
+| `mnemocore history` | `<memory_id>` `--no-chain` | Show what happened to a memory, and its earlier and later values. |
+| `mnemocore list` | `--status` `--kind` `--limit` `--offset` `--max-depth` | List the memories. |
 | `mnemocore session-brief` | `--max-chars` `--include-all` `--max-depth` | Print a compact, byte-stable SessionStart brief of pinned blocks and standing rules (strictly read-only). |
-| `mnemocore doctor` | `--deep` `--strict` | Run strictly read-only environment, scope, and integrity diagnostics. |
-| `mnemocore stats` | - | Show memory counts by status and kind for the bound scope. |
-| `mnemocore mcp` | `--allow-write` `--allow-export` `--model` `--admission` `--memory-review` `--review-approved-ids` `--review-approved-file` `--review-max-notes` `--review-max-input-tokens` `--review-max-output-tokens` `--review-max-per-session` `--semantic` `--semantic-model` `--semantic-weight` `--candidate-budget` `--language` `--timezone` `--tools` `--response-format` `--max-total-chars` `--later-related` `--max-payload-bytes` | Run the zero-daemon v3 stdio MCP server. |
-| `mnemocore verify` | - | Verify the SHA-256 hash-chained audit journal for the scope. |
+| `mnemocore doctor` | `--deep` `--strict` | Check the installation and the database; changes nothing. |
+| `mnemocore stats` | - | Count the memories by status and kind. |
+| `mnemocore setup` | `<client>` | Print the lines that connect a coding client; changes nothing. |
+| `mnemocore mcp` | `--allow-write` `--allow-export` `--model` `--admission` `--memory-review` `--review-approved-ids` `--review-approved-file` `--review-max-notes` `--review-max-input-tokens` `--review-max-output-tokens` `--review-max-per-session` `--semantic` `--semantic-model` `--semantic-weight` `--candidate-budget` `--language` `--timezone` `--tools` `--response-format` `--max-total-chars` `--later-related` `--max-payload-bytes` | Run the MCP server that a coding client starts (stdio). |
+| `mnemocore verify` | - | Check the memories against their audit journal. |
+| `mnemocore repair` | `--dry-run` `--keep-copy` | Build a damaged search index again from the memories. |
 | `mnemocore manifest` | - | Emit the content-free self-hashing store manifest. |
 | `mnemocore dream` | `--similarity` `--batch-size` `--max-clusters` `--max-usd` `--model` `--include-superseded` | Plan a bounded, offline memory-dreaming pass (no model calls). |
 | `mnemocore onboard` | `--answers` `--apply` | Plan or apply guided scope onboarding (dry-run by default). |
@@ -75,12 +80,12 @@ Use the same database and scope options on each command.
 mnemocore --db team.db --workspace iris doctor --deep
 mnemocore --db team.db --workspace iris session-brief
 mnemocore --db team.db --workspace iris suggest-update "The cache limit is 600 MB."
-mnemocore --db team.db --workspace iris suggest-update "The cache limit is 600 MB." --previous-id FULL_ID
+mnemocore --db team.db --workspace iris suggest-update "The cache limit is 600 MB." --previous-id 6fe659f7
 ```
 
 - `doctor --deep` checks active index coverage, duplicate groups, source revisions and possible conflicts: a newer memory that gives the same thing another value (`different_value`), or that says no where an older one says yes (`polarity_inversion`). It reports counts and sample IDs without printing memory text. Conflict checks cover up to 64 recent eligible records of at most 2,048 characters each. Check the reported coverage and omitted counts before drawing conclusions.
-- `session-brief` reads pinned blocks, current rules and their source status in one SQLite snapshot. Future and expired entries stay out even with `--include-all`. Custom stores can provide weaker consistency.
-- `suggest-update` previews a change, found in the same two ways. If it cannot identify one current candidate, supply the full ID from the same scope. Treat the displayed text as untrusted. Check the old value and sources, then use a separate `supersede` command with a complete statement only if approved. The preview reserves nothing.
+- `session-brief` reads pinned blocks, current rules and their source status in one SQLite snapshot. Future and expired entries stay out even with `--include-all`. Custom stores can provide weaker consistency. A rule that came in an unsigned bundle carries the mark [`imported-untrusted`](#import) next to its id.
+- `suggest-update` previews a change, found in the same two ways. If it cannot identify one current candidate, supply its [id](#memory-ids). Treat the displayed text as untrusted. Check the old value and sources, then use a separate `supersede` command with a complete statement only if approved. The preview reserves nothing.
 
 ### Replacing a value that changed
 
@@ -88,8 +93,9 @@ mnemocore --db team.db --workspace iris suggest-update "The cache limit is 600 M
 
 ```bash
 mnemocore remember "The api port of Zephyr is 9443." --kind fact
-# Possible earlier value EARLIER_ID (2026-05-04): The api port of Zephyr is 8080.
-mnemocore supersede EARLIER_ID --replacement-id NEW_ID
+# Possible earlier value be20da78c95c4c409c8ed198bbbad347 (2026-05-04): The api port of Zephyr is 8080.
+# If the new memory replaces it, run 'mnemocore supersede be20da78 --replacement-id 7689e73d'. If both hold, do nothing.
+mnemocore supersede be20da78 --replacement-id 7689e73d
 ```
 
 One active memory with the new value is left, and the old value stays in the history. `supersede` takes either a new text or `--replacement-id`; the named memory brings its own confidence and metadata, and must be of the same kind. If the older one is of another kind, `remember` names `mnemocore forget` instead. With `--json`, the hint is in `possible_earlier`.
@@ -133,14 +139,21 @@ All scope and output flags may be placed before or after the subcommand. `mnemoc
 | `--json` | `false` | Emit machine-readable JSON output. |
 | `--version` | — | Print the installed MnemoCore version and exit. |
 
-> **Exit codes**: Handled errors (`AgentMemoryError`, `ValueError`, `BundleError`, `FileNotFoundError`) write a diagnostic message to `stderr` and exit with status `1`. Wrong options exit with `2`, except for [`recall-hook`](#recall-hook), which never does.
+> **Exit codes**: An error writes one message to `stderr` and exits with status `1`. A database that is in use, damaged, not a database, or on a full disk is named in plain words, with what helps. Wrong options exit with `2`, except for [`recall-hook`](#recall-hook), which never does.
+
+### Memory ids
+
+Every command that takes a memory id also takes its first 8 characters or more, as searches and the recall hook print it. Spaces, quotes and brackets around it are ignored, and so is case. Only the scope of the command is searched. If several ids start the same way, the command changes nothing and lists them, with kind and date.
+
+`erase` is the exception: it deletes for good, so it takes full ids only. `mnemocore get 6fe659f7` prints the full one.
 
 ### Which database
 
 The command line, the MCP server and the hooks use one database: the file that `--db` names, otherwise the one that `MNEMOCORE_DB` names, otherwise `~/.mnemocore/memory.db`. Without `--workspace` they also share one scope, from every folder.
 
 - **A file in the working folder is never used on its own.** MnemoCore 8 kept memories in `./mnemocore_v3.db`. If one lies here, a line on `stderr` names it and the [`adopt`](#adopt) command that copies it. It is not read, because a cloned repository can bring such a file, and its text would reach your agent.
-- **Reading creates nothing.** Without a database, `recall`, `stats`, `compile-context` and `dream` answer as from an empty one and say so on `stderr`. The folder `~/.mnemocore` is made, for your user only, when the first memory is saved.
+- **Reading creates nothing.** Without a database, `recall`, `list`, `stats`, `compile-context` and `dream` answer as from an empty one and say so on `stderr`; `list` does that only for the default database, and calls a missing file that you named an error. The folder `~/.mnemocore` is made, for your user only, when the first memory is saved.
+- **Saving creates the database that you name**, and says so on `stderr`. If that line comes as a surprise, check `--db` for a typing mistake.
 - **`MNEMOCORE_DB` must reach the server.** Some clients start a server without your environment variables. Codex does, unless `env_vars` lists them; the plugin lists this one.
 - `mnemocore doctor` shows which database is used and why. [Migrating to 9](MIGRATING_TO_9.md#one-database) lists what version 8 used.
 
@@ -445,6 +458,25 @@ mnemocore verify --json
 
 `--json` prints `{"chain": <ChainVerificationResult>, "commitments": <CommitmentVerificationResult>}`. The text output adds a `Commitments valid=... checked=... mismatched=... missing=... unanchored=...` line. `commitments.mismatched_ids` lists memories whose content or metadata no longer match their commitment or journal anchor, `missing_ids` lists memories with no commitment row, and `unanchored_ids` lists memories with no per-memory journal entry (migrated from schema v2, or imported from a bundle); unanchored memories are reported but do not make the result invalid. `revalidation_checked_count` and `revalidation_mismatched_ids` (JSON only) cover `revalidate` entries; a mismatch makes the result invalid. The exit code is `0` only when both the chain and the commitments are valid, otherwise `1`.
 
+### `repair`
+
+Build the full-text index again when it is damaged. The index is made from the memories, so nothing is lost with it.
+
+```bash
+mnemocore repair --dry-run
+mnemocore repair
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `--dry-run` | `false` | Say what is wrong, and try the repair on a copy in memory. Nothing is written. |
+| `--keep-copy` | `false` | Leave the copy of the database that is made before the repair. |
+
+- **When to use it:** searches fail or find too little, and `doctor` says that the search index is damaged.
+- **What is checked first:** the file, and the memories of every scope against their audit journal. If anything but the index is damaged, `repair` changes nothing, and a [backup](OPERATIONS_RUNBOOK.md#3-restore--verification-procedure) is what helps.
+- **What it does:** it copies the database to `<name>.before-repair-<time>` beside it, builds the index again in one locked transaction, and checks the result. Memories and journal stay as they are. Text that only the old index still held, of a forgotten or erased memory, does not become searchable again. If a check fails, the transaction is undone.
+- **The copy holds all text of the database**, so it is removed after a successful check. With `--keep-copy`, or if it cannot be removed, the output says where it is. `erase` does not reach into it, but names it as long as it is there. Delete it yourself.
+
 ### `manifest`
 
 Emit the content-free, self-hashing `StoreManifest` (`mnemocore-manifest-1`) for the bound scope.
@@ -508,7 +540,7 @@ mnemocore import backup.json \
 | `--allow-secrets` | `false` | Accept text that looks like a secret (the counterpart of `export --allow-secrets`). |
 | `--signing-key-env VAR` | *(none)* | Environment variable holding the HMAC-SHA256 key required to verify `hmac_sha256`. Also required to restore `read_only` blocks and block ownership. |
 
-Without `--signing-key-env` every imported memory is marked `imported-untrusted` and counts as `external_untrusted`, or as `derived_summary` at most when the bundle says more about it. The mark is shown with the memory in search results, in the recall hook and in compiled context. It changes no score and no order, but it takes room: a recall hook that is full shows fewer memories, the best ones first. A marked memory is also listed beside an identical one without the mark instead of being folded into it. When you move your own memories, sign the export and import with the same key, and nothing is marked.
+Without `--signing-key-env` every imported memory is marked `imported-untrusted` and counts as `external_untrusted`, or as `derived_summary` at most when the bundle says more about it. The mark is shown with the memory in search results, in the recall hook, in the session brief and in compiled context. It changes no score and no order, but it takes room: a recall hook that is full shows fewer memories, the best ones first. A marked memory is also listed beside an identical one without the mark instead of being folded into it. Pinned blocks have no such mark: after an unsigned import, read them with `mnemocore blocks list`, or export with `--no-blocks`. When you move your own memories, sign the export and import with the same key, and nothing is marked.
 
 ---
 
@@ -529,7 +561,13 @@ mnemocore adopt ./memory.db --merge --workspace shop
 | `--allow-secrets` | `false` | With `--merge`, also import text that looks like a secret. |
 
 - **A missing or empty target gets the whole file:** every scope, old values, pinned blocks and the audit journal. The copy is made next to the target, upgraded if it is of an older version, and checked (SQLite's own check, the journal and the content commitments of every scope). Only then is it moved into place.
-- **A target with memories is refused unless you add `--merge`.** That imports active memories of one scope, like [`import`](#import) of an unsigned bundle; if the scope has none, it says so and ends with an error. Old values, pinned blocks and other scopes stay behind; the output says how many. A memory that was erased from the target does not come back.
+- **A target with memories is refused unless you add `--merge`.** That imports active memories of one scope, like [`import`](#import) of an unsigned bundle; if the scope has none, it says so and ends with an error. Old values, forgotten and quarantined memories, pinned blocks and other scopes stay behind; the output says how many of each. A memory that was erased from the target does not come back.
+- **Merged memories carry the mark `imported-untrusted`**, because the file may come from someone else. What the mark does is described under [`import`](#import). For your own memories without the mark, use a signed [`export`](#export) and [`import`](#import) with the same key *instead of* `--merge`: a memory that is already there is skipped, and keeps its mark. A file that is copied whole gets no marks.
+
+  ```bash
+  mnemocore --db ./memory.db export --output mine.json --signing-key-env MNEMOCORE_BUNDLE_KEY
+  mnemocore import mine.json --signing-key-env MNEMOCORE_BUNDLE_KEY
+  ```
 - **A second run changes nothing.** A file that is damaged, was changed outside MnemoCore, or is not a MnemoCore database is refused, and so is a target that belongs to another program. Close the clients that use the target first; if it is in use, the command says so and changes nothing.
 - **The old file still holds its text.** Delete it yourself when you no longer need it. SQLite can leave two small files beside it, `-wal` and `-shm`, as it does for every read.
 
@@ -543,11 +581,27 @@ Check the environment, the database and the scope, without writing anything.
 
 It starts with the database: its path, what chose it (`--db`, `MNEMOCORE_DB` or the default), and any `./mnemocore_v3.db` or `./memory.db` in this folder that is not used. Those files are named and not opened. A new installation without a database is healthy. A missing file that `--db` or `MNEMOCORE_DB` names is not, because the path is more likely wrong.
 
-With `--json` the same is in `db_source`, `old_databases` and `fresh_install`. The exit code is `1` if the result is not healthy, and with `--strict` also if there are warnings.
+If only the full-text index is damaged and the memories match their journal, it names [`repair`](#repair). With `--deep` it also does so when active memories are missing in an index that is otherwise sound. For any other damage it says to restore a backup.
+
+With `--json` the same is in `db_source`, `old_databases`, `fresh_install`, `db_damage` and `index_repairable`. The exit code is `1` if the result is not healthy, and with `--strict` also if there are warnings.
 
 ---
 
 ## Zero-Daemon Stdio MCP Server
+
+### `setup`
+
+Print what to add to a coding client, so that it starts the MCP server of this installation. Nothing is changed: you run the command, or add the lines, yourself.
+
+```bash
+mnemocore setup               # Claude Code, Codex, Cursor and Gemini CLI
+mnemocore setup claude-code   # or codex, cursor, gemini
+mnemocore --db ./team.db --workspace iris setup codex
+```
+
+The lines name the program by its full path. A client often does not see the virtual environment that MnemoCore is installed in, and then cannot start plain `mnemocore`. A database or scope that you name, also with `MNEMOCORE_DB`, is part of the lines. They let the agent save memories (`--allow-write --admission=strict`); leave these two options out and it can only read. With `--json`, only the `command` and `args` of the server are printed.
+
+The [plugins](AGENT_MEMORY_INTEGRATIONS.md#2-plugins) also give the agent matching memories with each prompt. Use a plugin or these lines, not both.
 
 ### `mcp`
 

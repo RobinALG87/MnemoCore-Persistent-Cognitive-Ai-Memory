@@ -106,8 +106,8 @@ def _run(*words: str, stdin: bytes | None = None) -> tuple[int, str, str]:
 
 def test_a_read_leaves_no_file_anywhere(places: tuple[Path, Path]) -> None:
     work, home = places
-    assert _run("list")[0] == 1
     for words in (
+        ("list",),
         ("recall", "port"),
         ("stats",),
         ("compile-context", "--query", "port"),

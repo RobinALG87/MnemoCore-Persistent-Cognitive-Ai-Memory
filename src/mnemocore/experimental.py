@@ -3,7 +3,7 @@
 Stability contract
 ------------------
 Everything re-exported here is **experimental**. These features are implemented
-and tested, but no shipped surface calls them at runtime (the ``mnemocore-v3``
+and tested, but no shipped surface calls them at runtime (the ``mnemocore``
 CLI, the stdio MCP server ``mnemocore-mcp``, the FastAPI app from
 ``create_v3_app``, :mod:`mnemocore.integrations` and :mod:`mnemocore.onboarding`).
 They may change or be removed in any minor release and are **not covered by
@@ -22,7 +22,7 @@ Groups
   ``OllamaDreamer``, ``OpenAICompatibleDreamer``, ``DreamProposal``,
   ``DreamReport``. (Dream *planning*, ``plan_dream``, ``DreamSettings``,
   ``DreamBudget``, ``resolve_model`` and ``ModelProfile``, stays stable because
-  the ``mnemocore-v3 dream`` command uses it.)
+  the ``mnemocore dream`` command uses it.)
 - Ground-truth sleep: ``run_sleep_cycle``, ``SleepTask``, ``RunResult``,
   ``CounterfactualObservation``, ``SleepPrunePolicy``, ``SleepReport``.
 - Counterfactual utility readers and verifier receipts: ``ContextualUtilityScore``,

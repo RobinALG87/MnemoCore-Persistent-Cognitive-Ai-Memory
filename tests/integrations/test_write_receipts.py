@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import re
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any
@@ -540,7 +541,10 @@ def test_the_command_line_gives_the_same_hint_and_can_follow_it(db: Path) -> Non
     assert NEW in out
     assert _active(db) == ["The api port of Zephyr is 1.", NEW]
     _, out, _ = _cli(db, "remember", "The api port of Zephyr is 2.", "--kind=decision")
-    assert "mnemocore forget EARLIER_ID" in out
+    named = re.search(r"'mnemocore forget ([0-9a-f]{8})' with the same --db", out)
+    assert named is not None
+    assert _cli(db, "forget", named[1])[0] == 0
+    assert NEW not in _active(db)
 
 
 def test_the_command_line_shows_no_control_characters_in_the_hint(db: Path) -> None:
