@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import re
@@ -28,6 +29,7 @@ from mnemocore.agent_memory.errors import (
 )
 from mnemocore.agent_memory.sqlite_store import SQLiteMemoryStore
 from mnemocore.api.routes.v3_memories import router as v3_memories_router
+from mnemocore.api.runtime_pool import DEFAULT_MAX_WARM_SCOPES, WarmRuntimePool
 from mnemocore.api.scope_authorization import ScopeAuthorizer
 from mnemocore.hybrid.fts_index import SEARCH_LANGUAGES
 
@@ -332,6 +334,18 @@ class SQLiteInitCache:
             self._paths.clear()
 
 
+# A warm runtime holds its scope's text in memory, also what another process has
+# erased since, until the next recall in that scope or until it is closed.
+_WARM_IDLE_SECONDS = 300.0
+_WARM_CHECK_SECONDS = 60.0
+
+
+async def _close_idle_runtimes(pool: WarmRuntimePool) -> None:
+    while True:
+        await asyncio.sleep(_WARM_CHECK_SECONDS)
+        await pool.close_idle(_WARM_IDLE_SECONDS)
+
+
 @asynccontextmanager
 async def _v3_lifespan(app: FastAPI) -> AsyncIterator[None]:
     cache: SQLiteInitCache = app.state.v3_sqlite_init_cache
@@ -344,10 +358,18 @@ async def _v3_lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Leave the path unmarked: requests fall back to the full
         # initialise-or-migrate path and surface the original error.
         logger.exception("Failed to pre-initialize v3 SQLite store at %s", path)
+    # Only here, because without a lifespan nobody would close what it holds.
+    pool = WarmRuntimePool(app.state.v3_max_warm_scopes)
+    app.state.v3_runtime_pool = pool
+    sweeper = asyncio.create_task(_close_idle_runtimes(pool))
     try:
         yield
     finally:
+        app.state.v3_runtime_pool = None
         cache.clear()
+        sweeper.cancel()
+        await asyncio.wait([sweeper])
+        await pool.close_all()
 
 
 def _agent_memory_error_status_code(error: AgentMemoryError) -> int:
@@ -369,6 +391,7 @@ def create_v3_app(
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
     rate_limit_per_minute: int | None = None,
     language: str = "default",
+    max_warm_scopes: int = DEFAULT_MAX_WARM_SCOPES,
 ) -> FastAPI:
     """Build the standalone MnemoCore HTTP app with zero external infrastructure.
 
@@ -379,6 +402,11 @@ def create_v3_app(
     re-running migrations for that path while still validating its schema
     version on every request. ``language`` picks the search profile for recall
     (``"nordic"`` links Swedish and Norwegian word forms).
+
+    Recall keeps the search index of the ``max_warm_scopes`` latest used scopes in
+    memory, about 29 MB for a scope of 5,000 memories, and drops one that is not
+    used for five minutes. ``0`` builds the index anew for every recall, and so
+    does an app whose lifespan does not run, such as a mounted one.
     """
     raw_path = str(sqlite_path).strip()
     if raw_path == ":memory:" or raw_path.lower().startswith("file::memory:"):
@@ -400,12 +428,19 @@ def create_v3_app(
 
     if language not in SEARCH_LANGUAGES:
         raise ValueError(f"language must be one of {sorted(SEARCH_LANGUAGES)}")
+    if (
+        isinstance(max_warm_scopes, bool)
+        or not isinstance(max_warm_scopes, int)
+        or max_warm_scopes < 0
+    ):
+        raise ValueError("max_warm_scopes must be a non-negative integer")
 
     app = FastAPI(title="MnemoCore v3 API", lifespan=_v3_lifespan)
     app.state.v3_search_language = language
     app.state.v3_sqlite_path = Path(sqlite_path)
     app.state.v3_scope_authorizer = scope_authorizer
     app.state.v3_sqlite_init_cache = SQLiteInitCache()
+    app.state.v3_max_warm_scopes = max_warm_scopes
 
     app.add_middleware(_BodySizeLimitMiddleware, max_body_bytes=max_body_bytes)
     if rate_limit_per_minute is not None:

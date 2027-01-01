@@ -99,7 +99,8 @@ by mode, and `verify_chain()` reports which mode it ran in via the result's
 - **Unsigned bundles are capped.** Without a verified `signing_key`, imported
   memories are capped at `derived_summary` trust, marked with the
   `imported-untrusted` caveat and `attested=False`; a record whose caveats would
-  overflow the cap raises `BundleError`.
+  overflow the cap raises `BundleError`. A record that carries no provenance is
+  marked too, as `external_untrusted`.
 - **Unsigned bundles cannot overwrite existing blocks or create `read_only=True` blocks.** Blocks are rendered as
   trusted frames, so an unsigned bundle may create new mutable (`read_only=False`) blocks,
   cannot create `read_only=True` blocks, and never

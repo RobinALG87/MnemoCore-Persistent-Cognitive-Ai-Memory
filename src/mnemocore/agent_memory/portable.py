@@ -56,9 +56,9 @@ from .utility import UtilityLedger
 
 BUNDLE_FORMAT = "mnemocore.portable/1"
 
-# Caveat appended to every provenance mapping imported from a bundle that no
-# signing key verified (P1-1): unsigned imports can never raise trust above
-# DERIVED_SUMMARY and are always marked as imported-untrusted.
+# Caveat on every memory imported from a bundle that no signing key verified
+# (P1-1): unsigned imports can never raise trust above DERIVED_SUMMARY and are
+# always marked as imported-untrusted.
 IMPORTED_UNTRUSTED_CAVEAT = "imported-untrusted"
 
 _MILLI_SENTINEL = "__mnemocore_milli__"
@@ -942,13 +942,16 @@ def _normalize_imported_provenance(
         return replace(prov, attested=True)
     if prov.source_trust.rank > SourceTrust.DERIVED_SUMMARY.rank:
         prov = replace(prov, source_trust=SourceTrust.DERIVED_SUMMARY)
-    if len(prov.caveats) + 1 > MAX_CAVEAT_COUNT:
+    caveats = prov.caveats
+    if IMPORTED_UNTRUSTED_CAVEAT not in caveats:
+        caveats = (*caveats, IMPORTED_UNTRUSTED_CAVEAT)
+    if len(caveats) > MAX_CAVEAT_COUNT:
         raise BundleError(f"{loc}.provenance has too many caveats to mark as imported")
     return Provenance(
         source_trust=prov.source_trust,
         derived_from=prov.derived_from,
         origin=prov.origin,
-        caveats=(*prov.caveats, IMPORTED_UNTRUSTED_CAVEAT),
+        caveats=caveats,
         attested=False,
     )
 
@@ -1037,10 +1040,11 @@ def _validate_and_prepare_memories(
         # Bundle-carried provenance is never trusted verbatim: it is parsed
         # fail-closed and, for unsigned bundles, capped at DERIVED_SUMMARY with an
         # "imported-untrusted" caveat (P1-1). Signed bundles keep trust and are
-        # marked attested.
-        if "provenance" in decoded_metadata:
+        # marked attested. A record without provenance counts as external and
+        # untrusted already; an unsigned bundle has to say where it came from.
+        if "provenance" in decoded_metadata or not bundle_attested:
             decoded_metadata["provenance"] = _normalize_imported_provenance(
-                decoded_metadata["provenance"],
+                decoded_metadata.get("provenance"),
                 bundle_attested=bundle_attested,
                 loc=f"{loc}.metadata",
             ).to_dict()
@@ -1458,10 +1462,13 @@ def import_bundle(
     entry, relation, and block before any database write occurs.
 
     Provenance mappings inside the bundle are never trusted verbatim: without a
-    verified ``signing_key`` their trust is capped at ``DERIVED_SUMMARY`` and
-    marked with the ``imported-untrusted`` caveat; with a verified
-    ``signing_key`` trust is kept and the imported records are marked
-    ``attested``.
+    verified ``signing_key`` their trust is capped at ``DERIVED_SUMMARY``; with a
+    verified ``signing_key`` trust is kept and the imported records are marked
+    ``attested``. Every memory of an unsigned bundle carries the
+    ``imported-untrusted`` caveat; one that came without provenance gets
+    ``EXTERNAL_UNTRUSTED``, which is what it counted as before. The caveat does
+    not change a score or the order of results. It is shown with the memory, and
+    it keeps the memory apart from an identical one that lacks it.
 
     Utility aggregates, context rows, and content-free per-model decisions are
     ignored unless ``trust_ledger=True``. For legacy bundles that include

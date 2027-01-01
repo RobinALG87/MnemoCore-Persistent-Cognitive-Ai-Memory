@@ -486,6 +486,10 @@ mnemocore import backup.json \
 | `--allow-secrets` | `false` | Accept text that looks like a secret (the counterpart of `export --allow-secrets`). |
 | `--signing-key-env VAR` | *(none)* | Environment variable holding the HMAC-SHA256 key required to verify `hmac_sha256`. Also required to restore `read_only` blocks and block ownership. |
 
+Without `--signing-key-env` every imported memory is marked `imported-untrusted` and counts as `external_untrusted`, or as `derived_summary` at most when the bundle says more about it. The mark is shown with the memory in search results, in the recall hook and in compiled context. It changes no score and no order, but it takes room: a recall hook that is full shows fewer memories, the best ones first. A marked memory is also listed beside an identical one without the mark instead of being folded into it. When you move your own memories, sign the export and import with the same key, and nothing is marked.
+
+---
+
 ### `adopt`
 
 Copy the memories of an older database file into the one that is in use.

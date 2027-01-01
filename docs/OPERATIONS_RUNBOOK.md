@@ -45,7 +45,7 @@ mnemocore --db ./memory.db export \
   --signing-key-env MNEMOCORE_BUNDLE_KEY
 ```
 - Portable bundles exclude `<db>.hybrid.db` (it is a rebuildable cache).
-- Unsigned bundles cannot create `read_only=True` blocks or overwrite existing blocks; always sign production backups with an HMAC key.
+- Unsigned bundles cannot create `read_only=True` blocks or overwrite existing blocks, and every memory imported from one is marked `imported-untrusted`; always sign production backups with an HMAC key.
 
 ---
 
