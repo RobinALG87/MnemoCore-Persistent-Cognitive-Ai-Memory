@@ -352,10 +352,10 @@ MAX_RESULT_CHARS = 4_000
 RESPONSE_FORMATS = ("full", "compact")
 DEFAULT_RESPONSE_FORMAT = "compact"
 #: Content characters of one search response, shared by its results. 0: no limit.
-#: On LongMemEval, with ``DEFAULT_GUARANTEE_TOP``: ten results that are whole
-#: conversations show the answer to 93.5% of 170 questions (94.1% with 8,000 and
-#: 97.6% without a limit), and ten that are single messages to 85.8% (85.8%, 85.8%).
-DEFAULT_MAX_TOTAL_CHARS = 6_000
+#: With ``DEFAULT_GUARANTEE_TOP``, the first search shows the newest value of a
+#: generated work log in 91.7% of cases and the answer to 77.6% of LongMemEval
+#: questions (94.5% and 80.4% with 6,000, for 38% more tokens).
+DEFAULT_MAX_TOTAL_CHARS = 3_600
 #: Upper bound on caller-supplied ``max_total_chars`` (including ``0`` for
 #: unlimited) when the server runs with a bounded budget <= this ceiling.
 #: Operators may still pass ``--max-total-chars 0`` or a value above it.
@@ -492,6 +492,14 @@ def _is_safe_to_omit_empty(hit: Mapping[str, Any], protected_ids: set[str]) -> b
     return hit.keys() <= _SAFE_OMIT_HIT_KEYS
 
 
+def _observed_times(hits: Sequence[Mapping[str, Any]]) -> list[float] | None:
+    """Return when each hit was observed, or ``None`` if one does not say."""
+    times = [hit.get("observed_at") for hit in hits]
+    if not all(isinstance(text, str) for text in times):
+        return None
+    return [datetime.fromisoformat(str(text)).timestamp() for text in times]
+
+
 def _shorten_hits(
     hits: list[dict[str, Any]],
     queries: Sequence[str],
@@ -517,6 +525,7 @@ def _shorten_hits(
             language=language,
             scores=scores,
             guarantee_top=guarantee_top,
+            times=_observed_times(hits),
         )
     elif any(len(text) > cap for text in texts):
         shown = [excerpt(text, queries, cap, language=language) for text in texts]
@@ -613,6 +622,8 @@ _STRUCTURAL_TOP_KEYS = frozenset({"trust", "results", "later_related"})
 _POSITIONAL_HIT_KEYS = ("id", "observed_at", "kind")
 _EXCLUDED_HIT_KEYS = frozenset({"id", "observed_at", "kind", "content", "score"})
 _HEX32_ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")
+#: A short or whole id: never quoted, though ``12345678`` and ``1e900015`` are numbers.
+_SHOWN_ID_RE = re.compile(r"[0-9a-f]{8,32}")
 _SHORT_ID_MIN_LEN = 8
 _MAX_SHORT_SOURCES = 16
 _EARLIER_CHARS = 160
@@ -656,11 +667,11 @@ def _local_short_id_map(
 def _adaptive_time_map(
     entries: Sequence[Mapping[str, Any]], key: str
 ) -> dict[str, str]:
-    """Shorten UTC ISO timestamps for *key* to the coarsest collision-free unit.
+    """Shorten each UTC ISO timestamp for *key* to the coarsest unit that is its own.
 
     Tries ``YYYY-MM-DD`` -> ``YYYY-MM-DDTHH:MMZ`` -> ``seconds`` -> ``milliseconds``
-    and stops at the first unit that keeps every distinct timestamp apart. The start
-    and end of validity are never cut by a second or more.
+    for every moment until no other moment reads the same. The start and end of
+    validity are never cut by a second or more.
     """
     raw_vals = [e[key] for e in entries if isinstance(e.get(key), str)]
     if not raw_vals:
@@ -676,7 +687,6 @@ def _adaptive_time_map(
         if dt.tzinfo is None:
             return {}
         parsed[val] = dt.astimezone(timezone.utc)
-    distinct_moments = len(set(parsed.values()))
     clock = {(dt.hour, dt.minute, dt.second) for dt in parsed.values()}
     too_coarse: set[str] = set()
     if key in _BOUNDARY_KEYS:
@@ -684,6 +694,7 @@ def _adaptive_time_map(
             too_coarse.add("date")
         if any(second for _, _, second in clock):
             too_coarse.add("minutes")
+    shortest: dict[str, str] = {}
     for unit in ("date", "minutes", "seconds", "milliseconds"):
         if unit in too_coarse:
             continue
@@ -694,9 +705,13 @@ def _adaptive_time_map(
                 raw: dt.isoformat(timespec=unit).replace("+00:00", "Z")
                 for raw, dt in parsed.items()
             }
-        if len(set(short.values())) == distinct_moments:
-            return short
-    return {}
+        moments: dict[str, set[datetime]] = {}
+        for raw, text in short.items():
+            moments.setdefault(text, set()).add(parsed[raw])
+        for raw, text in short.items():
+            if len(moments[text]) == 1:
+                shortest.setdefault(raw, text)
+    return shortest
 
 
 def _normalize_line_breaks(text: str) -> str:
@@ -814,6 +829,16 @@ def _format_header_value(value: Any) -> str:
     return _CHEVRON_RE.sub(lambda found: f"\\u{ord(found.group()):04x}", text)
 
 
+def _format_field(key: str, value: Any) -> str:
+    if (
+        key in ("id", "later_than")
+        and isinstance(value, str)
+        and _SHOWN_ID_RE.fullmatch(value)
+    ):
+        return value
+    return _format_header_value(value)
+
+
 def _format_content_lines(content: str) -> list[str]:
     if not content:
         return []
@@ -880,7 +905,7 @@ def _render_entry_lines(
                 and value in time_maps[key]
             ):
                 value = time_maps[key][value]
-            parts.append(_format_header_value(value))
+            parts.append(_format_field(key, value))
     skip = _EXCLUDED_HIT_KEYS | omit_keys
     for key, value in entry.items():
         if key in skip:
@@ -892,7 +917,7 @@ def _render_entry_lines(
             and value in time_maps[key]
         ):
             value = time_maps[key][value]
-        parts.append(f"{_format_header_value(str(key))}={_format_header_value(value)}")
+        parts.append(f"{_format_header_value(str(key))}={_format_field(key, value)}")
     lines = [" ".join(parts)]
     content = entry.get("content")
     if isinstance(content, str):
@@ -1117,9 +1142,8 @@ def _tool_definitions(
                         "minimum": 0,
                         "maximum": MAX_TOTAL_CHARS,
                         "description": (
-                            f"Total text cap: at least {MIN_TOTAL_CHARS:,}, or 0 "
-                            f"(clamped to {MAX_CALLER_TOTAL_CHARS:,} under bounded default "
-                            f"{DEFAULT_MAX_TOTAL_CHARS:,})."
+                            f"Total text cap, at least {MIN_TOTAL_CHARS:,}. Leave "
+                            "unset; memory_get reads a text that was cut."
                         ),
                     },
                     "max_chars": {
