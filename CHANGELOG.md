@@ -7,101 +7,131 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [9.0.0] - unreleased
 
-One database for every client, plugins that work after installation, shorter answers for the agent, and hints when a stored value may be out of date. How to change over, step by step: [Migrating to MnemoCore 9](docs/MIGRATING_TO_9.md).
+One database for every client, plugins that work after installation, shorter answers for the agent, and hints when a stored value may be out of date.
 
-The database schema stays at version 3 and the core still has no dependencies. 8.4.0 can still use a database that 9.0 wrote. Only erasing needs care: see [Going back to 8.4.0](docs/MIGRATING_TO_9.md#going-back-to-840). Search quality was not measured again on LongMemEval-S or MemROI: the published numbers are from 8.4.0.
+- **Your memories stay as they are.** The database schema is still version 3, so there is nothing to convert. 8.4.0 can open a database that 9.0 wrote; only erasing needs care, see [Going back to 8.4.0](docs/MIGRATING_TO_9.md#going-back-to-840).
+- **How to change over, step by step:** [Migrating to MnemoCore 9](docs/MIGRATING_TO_9.md).
+- **The published MemROI and LongMemEval-S results are from 8.4.0.** They were not measured again.
 
-### Breaking
+### What breaks, and what to do
 
-- **Everything uses one database:** `--db`, then the environment variable `MNEMOCORE_DB`, then `~/.mnemocore/memory.db`. `./mnemocore_v3.db` in the working folder is no longer read, because a cloned repository can bring one. *Do:* run `mnemocore adopt ./mnemocore_v3.db` once, or go on naming your file with `--db`.
-- **The plugins for Claude Code and Codex moved to `plugins/`, and no shipped configuration names a database or a scope.** The plugins, also the one for Gemini CLI, used to keep a `memory.db` in each project. *Do:* remove the old plugin, install it again, and bring old files along with `mnemocore adopt`.
-- **`memory_get` returns at most about 4,000 characters of a memory at a time** instead of 12,000. A rest of up to 1,000 characters comes along. *Do:* pass `query` to get the parts that answer a question, `offset` for the next page, or `max_chars`.
-- **`memory_get` answers in framed text by default,** without `structuredContent`, the scope or values at their default. *Do:* start the server with `--response-format full` if a program reads the answer as JSON.
-- **`max_chars` of `memory_get` is not in the short tool list any more.** It still works. *Do:* start the server with `--tools all` if your client checks arguments against the list.
-- **`memory_remember`, `memory_supersede` and `memory_forget` answer with a short receipt** (`id`, `kind`, `status`, and what was affected) instead of the whole record. *Do:* use `--response-format full` if you read other fields.
-- **Python programs that call `V3StdioMCPServer.call_tool` get the same shorter answers,** and the same pages of 4,000 characters. *Do:* open the server with `response_format="full"`, and pass `max_chars: 0` to `memory_get` for a whole text.
-- **With `--admission strict`, saving the same thing twice is no longer an error.** The answer is the id of the stored memory and `already_stored: true`. Secrets and dumps are still refused with an error. *Do:* check for `already_stored` where you caught the error.
-- **Compact `memory_search` leaves out more default values:** default provenance, and `valid_from` when it equals `observed_at`. Ids in `derived_from` are short. *Do:* use `--response-format full` if you need every field.
-- **`suggest-update` and `doctor --deep` have one reason for a changed value: `different_value`.** It replaces `singular_slot_conflict` and `transition_update`. `polarity_inversion` is unchanged. *Do:* update scripts that compare these words.
-- **An import without a signature marks every memory `imported-untrusted`.** The order of search results is the same, but the mark takes room, so a full recall hook can show fewer memories. *Do:* export and import with the same key, `--signing-key-env NAME`.
-- **Shortened options are refused.** `export --all` used to mean `--allow-secrets`, and `--allow-w` turned on saving. *Do:* write options in full.
-- **Reading no longer creates a database.** `recall`, `stats`, `compile-context` and `dream`, and a server without `--allow-write`, answer as from an empty memory, and so does `list` for the default database. `get`, `history` and `verify` still end with an error when there is no file. *Do:* nothing, unless a script waits for the file.
-- **`mnemocore doctor` ends with exit code 0 when the default database does not exist yet,** because that is normal for a new installation. It was 1, and still is for a missing file that `--db` or `MNEMOCORE_DB` names. *Do:* use `doctor --strict` in a script that must find a database.
-- **The MCP server is called `mnemocore` in `serverInfo.name`.** It was `mnemocore-v3`. *Do:* update code that compares the name.
-- **17 experimental names are no longer exported from `mnemocore`.** They had a `DeprecationWarning`. *Do:* import them from `mnemocore.experimental`.
-- **Removed:** `mnemocore.Memory`, which only raised an error, `DeterministicHybridRetriever`, `GraphProjection`, `MemoryTier`, `TierProjection`, `rebuild_graph_projection`, `rebuild_tier_projection` and `mnemocore.hybrid.StrategyBoostLevel`. *Do:* see the [table of replacements](docs/MIGRATING_TO_9.md#names-that-are-gone).
-- **`memory_search` returns at most 3,600 characters of stored text** instead of 6,000, in every format. That is about a third fewer tokens for each search. The first five results still always show a passage. *Do:* start the server with `--max-total-chars 6000` for the old length, or `0` for no limit.
-- **In the compact format, every tool that returns stored text or writes answers with escaped text, without `structuredContent`.** That now includes `memory_history`, `memory_forget`, `memory_revalidate`, the memory blocks and the compiled context. `memory_quarantine` and `memory_restore` answer with a short receipt. Exports are still JSON. *Do:* use `--response-format full` in programs.
-- **Ids have no quotation marks in compact answers,** and each time is written only as finely as it needs to differ from the others. *Do:* use `--response-format full` if a program reads them.
-- **`today`, `yesterday` and dates without a time zone follow the clock of the computer** in the MCP server, `recall`, `recall-hook` and `compile-context`, and searches show times in that zone. It was UTC. The Python library and the HTTP API still use UTC. *Do:* use `--timezone UTC`, or `MNEMOCORE_TIMEZONE=UTC`, for the old behaviour.
-- **Wrong arguments and storage problems give other error texts.** *Do:* update programs that compare them.
-- **`mnemocore` without arguments shows where to start and ends with exit code 0.** It was a usage error, 2.
+**For everyone**
+
+| Change | What to do |
+| --- | --- |
+| **One database.** Everything uses `--db`, or else the environment variable `MNEMOCORE_DB`, or else `~/.mnemocore/memory.db`. `./mnemocore_v3.db` in the working folder is no longer read, because a cloned repository can bring one. | Run `mnemocore adopt ./mnemocore_v3.db` once, or go on naming your file with `--db`. |
+| **New plugins.** They moved to `plugins/`, and no shipped configuration names a database or a scope any more. The old plugins kept a `memory.db` in each project. | Remove the old plugin and install it again. Bring old files along with `mnemocore adopt`. |
+| **The plugins for Claude Code, Codex and Gemini CLI add text to your conversation:** matching memories with each prompt and, in Claude Code and Codex, pinned blocks and standing rules when a session starts. | If the agent should decide when to search, use the [MCP entry](README.md#any-mcp-client) instead of the plugin. |
+| **A search returns at most 3,600 characters of stored text.** It was 6,000. The first five results still show a passage each. | For the old length, start the server with `--max-total-chars 6000`. |
+| **`memory_get` returns about 4,000 characters of a memory at a time.** It was 12,000. | Agents pass `query` to get the parts that answer a question. Programs pass `max_chars: 0` for the whole text. |
+| **`today`, `yesterday` and dates without a time zone follow the clock of the computer** in the MCP server, `recall`, `recall-hook` and `compile-context`. Searches show times in that zone. It was UTC. The Python library and the HTTP API still use UTC. | For UTC, use `--timezone UTC` or set `MNEMOCORE_TIMEZONE=UTC`. |
+| **An import without a signature marks every memory `imported-untrusted`.** The order of results is the same. | Export and import with the same key: `--signing-key-env NAME`. |
+
+**For programs that read the answers of the MCP server**
+
+Start the server with `--response-format full`. The answers are then JSON with every field, as before. These changes remain:
+
+- The two shorter lengths above.
+- With `--admission strict`, saving the same thing twice is not an error any more. The answer has the id of the stored memory and `already_stored: true`. Secrets and dumps are still refused with an error.
+- `memory_remember` can add `possible_earlier` and `next`.
+- `max_chars` of `memory_get` works but is not in the short tool list. If your client checks arguments against the list, start the server with `--tools all`.
+- `serverInfo.name` is `mnemocore`. It was `mnemocore-v3`.
+- Error texts are new. Numbers, booleans and lists that are sent as text are accepted.
+
+In the default format, `compact`, this is also different:
+
+- `memory_get`, `memory_history`, the memory blocks, the compiled context and the tools that save answer with framed text, without `structuredContent`. Until now only `memory_search` did. `memory_export` is still JSON, but also without `structuredContent`.
+- `memory_remember`, `memory_supersede`, `memory_forget`, `memory_revalidate`, `memory_quarantine` and `memory_restore` answer with a short receipt instead of the whole record.
+- `memory_search` leaves out more values that are at their default, and writes ids without quotation marks. Each time is written only as finely as sets it apart from the others.
+
+**For scripts that use the command line**
+
+- **Options must be written in full.** `--allow-w` turned on saving, and `export --all` meant `--allow-secrets`. Both are refused now.
+- **`mnemocore doctor` ends with exit code 0 when the default database does not exist yet.** It was 1, and still is for a missing file that `--db` or `MNEMOCORE_DB` names. Use `doctor --strict` in a script that must find a database.
+- **`mnemocore` without arguments shows where to start and ends with exit code 0.** It was 2.
+- **Reading no longer creates a database.** `recall`, `stats`, `compile-context`, `dream` and a server without `--allow-write` answer as from an empty one.
+- **`suggest-update` and `doctor --deep` give one reason for a changed value, `different_value`,** instead of `singular_slot_conflict` and `transition_update`. `polarity_inversion` is unchanged.
+- **`--version` prints `mnemocore 9.0.0`,** also under the old command names. It began with `mnemocore-v3`.
+- **`recall-hook` prints new kinds of lines:** `[all]` with what all shown memories are marked with, `Shown earlier, still stored` with ids, and `timezone=` at the end of the first line.
+
+**For Python programs**
+
+- **`V3StdioMCPServer.call_tool` gives the same new answers.** Open the server with `response_format="full"` and, for the old length of a search, `max_total_chars=6000`.
+- **17 experimental names are no longer exported from `mnemocore`.** Import them from `mnemocore.experimental`. They had a `DeprecationWarning`.
+- **These names are gone:** `mnemocore.Memory`, `DeterministicHybridRetriever`, `GraphProjection`, `MemoryTier`, `TierProjection`, `rebuild_graph_projection`, `rebuild_tier_projection`, `mnemocore.hybrid.StrategyBoostLevel` and `ScopedGraphIndex.has_watermark`. See [what to use instead](docs/MIGRATING_TO_9.md#names-that-are-gone).
 
 ### Added
 
-- **Plugins** for Claude Code, Codex, Gemini CLI and Cursor. The first three also show the model matching memories with each prompt. In Claude Code, saving is a setting, `allow_write`. The Gemini CLI and Cursor files follow the documentation of those clients and have not been run in them.
+**To connect**
+
+- **Plugins** for Claude Code, Codex, Gemini CLI and Cursor. In Claude Code, saving is a setting, `allow_write`. The Gemini CLI and Cursor files follow the documentation of those clients and have not been run in them.
 - **The command `mnemocore`,** also as `python -m mnemocore`. `mnemocore-v3` and `mnemocore-cli` still work.
+- **`mnemocore setup`** prints the lines that connect Claude Code, Codex, Cursor or Gemini CLI to this installation. It changes nothing.
 - **`mnemocore adopt OLD.db`** copies an older database to the place where everything now looks. `--merge` adds the active memories of one scope to a database that is in use. The old file is not changed.
-- **`query` in `memory_get`** returns the passages of a long memory that match, with their positions, up to 3,000 characters. It says so when nothing matches.
+- **`--allow-write` takes `true` or `false`,** for clients that pass a setting. `recall-hook` answers Gemini CLI in the JSON form that it expects.
+- **Guides** for the OpenAI Agents SDK and Pydantic AI over MCP. They follow the documentation of those libraries and have not been run.
+
+**To keep values up to date**
+
 - **`possible_earlier`** in the answer of `memory_remember`, and a line from `mnemocore remember`: an older memory that seems to give the same thing another value. It is a hint. It can be wrong or missing, and nothing is replaced by itself.
 - **`replacement_id` in `memory_supersede`,** and `mnemocore supersede OLD_ID --replacement-id NEW_ID`, connect an old value with one that is already saved. Both must be active and of the same kind.
-- **`mnemocore doctor` says which database is used and why,** and names older files in the folder.
-- **`recall-hook` answers Gemini CLI** in the JSON form that it expects.
-- **`--allow-write` takes `true` or `false`,** for clients that pass a setting. Without a value it is on, as before.
-- **`mnemocore-mcp --version`.**
-- **Guides** for the OpenAI Agents SDK and Pydantic AI over MCP. They follow the documentation of those libraries and have not been run.
-- A test that saves and searches with the network blocked, and a benchmark for the new hint, `benchmarks/earlier_value_eval.py`.
-- **`mnemocore repair`** builds a damaged search index again from the memories. It checks the file and the journal first, and changes nothing if they are damaged. `--dry-run` tries it on a copy, and `doctor` names the command when it helps.
-- **`mnemocore setup`** prints the lines that connect Claude Code, Codex, Cursor or Gemini CLI to this installation. It changes nothing.
-- **Short ids on the command line.** Every command takes the first 8 characters or more of an id, as search prints them. `erase` still needs whole ids.
-- **Arguments in the form that models send them.** Numbers, booleans and lists sent as text, `null` for something left out, and ids in quotes are read by the schema of the tool. Of 328 recorded calls with such arguments, 64 were accepted before and all are now. Stored text is never changed.
-- **`--timezone NAME`** and the environment variable `MNEMOCORE_TIMEZONE`, and a plain date as `valid_from`, which means the start of that day.
+
+**To find and read**
+
+- **`query` in `memory_get`** returns the passages of a long memory that match, with their positions, up to 3,000 characters.
+- **`--timezone NAME`** and the environment variable `MNEMOCORE_TIMEZONE`. `valid_from` of `memory_remember` takes a plain date, which means the start of that day.
 - **A search says more about itself:** `time_window` names the period that limited it, and `scope_empty` says that nothing is stored yet.
-- **`V3StdioMCPServer.render_compact(tool_name, payload)`** gives programs that run the server in-process the text that stdio sends.
-- **`recall_for_prompt()`** is documented for Python programs that run agents themselves. It does not create or change a database.
-- **Japanese and Chinese** are searched by pairs of characters. Passages also match words in Thai and other scripts without spaces.
+- **Japanese and Chinese** are searched by pairs of characters.
+- **Short ids on the command line.** Every command takes the first 8 characters or more of an id, as search prints them. `erase` still needs whole ids.
+
+**To look after the database**
+
+- **`mnemocore repair`** builds a damaged search index again from the memories. It checks the file and the journal first, and changes nothing if they are damaged.
+- **`mnemocore doctor`** says which database is used and why, names older files in the folder, and names `repair` when it helps.
+
+**For Python programs**
+
+- **`time_zone`** in `HybridMemoryRuntime`, `SyncHybridMemoryRuntime`, `parse_temporal_query`, `plan_retrieval` and `V3StdioMCPServer.open`. Without it, the library uses UTC.
+- **`V3StdioMCPServer.render_compact(tool_name, payload)`** gives the text that stdio sends.
+- **`recall_for_prompt()`** is documented. It is what the recall hook runs.
 
 ### Changed
 
-- **The HTTP API keeps the search index of the latest 8 scopes in memory** instead of building it for every request, so later searches are several times faster. In two local tests with 5,000 memories, the median went from 309 to 73 ms and from about 520 to 24 ms. One scope of that size takes about 29 MB. Set the number with `create_v3_app(max_warm_scopes=...)`; `0` turns it off.
-- **A hook with nothing to search is done sooner.** In local tests, `python -m mnemocore recall-hook`, which the plugins use, took a fifth of the time of 8.4.0 or less, and `mnemocore recall-hook` about half. `import mnemocore` loads only what is used.
+- **Short answers keep the newest value.** When results share the room, the newest passage that answers comes first. Passages end where a sentence or a line ends, so that `only if` and `except` stay with what they limit. The shorter length has a price. In a test before the parts of 9.0 were merged, with 176 questions from LongMemEval-S, a search took about 1,100 tokens instead of 1,600, and the first search showed the answer for about 77% of the questions instead of 81%.
+- **Names are also searched as they are written:** file names, paths, identifiers, versions and ids.
+- **The recall hook finds the current value more often.** It searches every sentence and list item by itself, leaves out pasted code and logs, and works in Japanese and Chinese. In the generated test `benchmarks/recall_hook_eval.py`, which was also used while building it, it showed the newest value for 90% of the settings asked about, against 49% in 8.4.0. Short orders such as `try again` can still bring up memories that do not matter.
+- **The recall hook shows a memory once in a session** with Claude Code, and after that only its id. `--no-session-filter` turns this off.
+- **Less waiting:** a hook that has nothing to search does not load the search engine, `import mnemocore` loads only what is used, and searches in large stores read less. With 30,000 memories, a search took about a third of the processor time in a local test. The database has no new index.
+- **Saving a fact through the MCP server takes longer,** because it looks for an earlier value. In a local test that was 25 to 40 ms of processor time with 5,000 memories and 65 to 80 ms with 20,000.
+- **The HTTP API keeps the search index of the latest 8 scopes in memory,** so later searches do not build it again. One scope of 5,000 memories takes about 29 MB. `create_v3_app(max_warm_scopes=0)` turns this off.
 - **The server tells the model more:** whether the memory is empty, whether it can save, and how to write a memory that can be found again.
-- **The help texts** group the commands, and a misspelled command gets a suggestion.
-- **Saving through the MCP server looks for an earlier value,** which adds about 15 to 30 ms for each fact at 5,000 memories. When many memories are worded alike it takes longer: 50 to 80 ms more at 5,000 and about 200 ms at 20,000.
-- The example hook for Codex uses the same length as the one for Claude Code, 2,500 characters.
-- **When results share the room, the newest passage that answers comes first,** and then an update that follows from it. In tests with generated work logs, the newest value could be read in 92% of the answers, against 86% in 8.4.0 with its longer answers. The shorter length has a price on LongMemEval-S: the first search shows the answer for 77.6% of the questions, against 81.0%.
-- **Passages end where a sentence or a line ends,** so that `only if` and `except` stay with what they limit. A line of a log, list or table is a passage of its own.
-- **Names are also searched as they are written:** file names, paths, identifiers, versions and ids. In a test on this repository's Git log, the right entry came first for 105 of 120 names instead of 73.
-- **Large stores are faster.** With 50,000 memories, later searches took about a seventh of the time, and saving into many similar memories about a third. The database has no new index.
-- **Errors say what helps:** which argument was meant, and whether the database is in use, damaged or on a full disk. A failure after a completed save no longer looks like a failed save.
-- **`adopt` counts forgotten and quarantined memories apart from old values.** A command that creates a database says so.
-- **The recall hook finds the value that holds now in real prompts.** It searches every sentence and list item by itself, leaves out pasted code and logs, and works in Japanese and Chinese. On work logs kept aside for the test, the newest value was shown for 89% of the settings asked about, against 71% in 8.4.0, and prompts about something else got memories in 9.5% of the cases, against 20%. Short orders such as `try again` can still bring up memories that do not matter, mostly in large stores of conversations.
-- **The recall hook shows a memory once in a session** with Claude Code, and after that only its id. It reads what it printed earlier from the transcript that Claude Code names. Newer values, other passages and new warnings are always printed. `--no-session-filter` turns it off.
-- **A mark that all shown memories share is written once in the hook's output,** on a line that begins with `[all]`.
-- The plugins and examples give the recall hook 30 seconds instead of 10.
+- **Errors say what helps:** which argument was meant, and whether the database is in use, damaged or on a full disk.
+- **The Smithery configuration** starts the server with `--admission=strict`. The MCP Registry entry no longer lists `--tenant`, `--user` and `--agent`; they still work.
+- **The plugins and examples** give the recall hook 30 seconds instead of 10. The example for Codex prints at most 2,500 characters, as the one for Claude Code does.
 
 ### Fixed
 
 - `erase` failed on Windows when the path of the database, or its file name alone, had about 200 characters or more.
-- `--admission strict` refused a value that had changed and then changed back.
+- `--admission strict`, and `admit_or_skip` in Python, refused a value that had changed and then changed back.
 - `mnemocore doctor` stopped with an error when SQLite removed a temporary file while it was looking.
 - A memory with 64 caveats, one of them `imported-untrusted`, stopped the whole import the next time it was moved.
-- The source package could pick up copies of the source in nested folders.
 - A question about a day or a month hid memories that name that date but were saved earlier. They must still match the other words of the question.
 - `memory_history` showed some characters in another form than they were stored, such as 10² as 102.
 - With `--language nordic`, passages missed a word inside a longer one, such as `timeout` in `uploadTimeoutMs`.
 - A long text without spaces was cut into pieces of one character.
-- A message that is too large is answered with its own id.
+- A message that is too large is answered with its own id, and a failure after a completed save no longer looks like a failed save.
 - `session-brief` did not show the mark `imported-untrusted`.
+- The source package could pick up copies of the source in nested folders.
 
 ### Security
 
 - **Stored text can no longer end its frame early or hide characters** in a compact `memory_get`.
+- **One rule keeps stored text from opening the tags that coding clients use,** such as `<\system-reminder>` and tool calls, in every compact answer, in errors, in the recall hook and in `session-brief`. HTML and placeholders stay as they were written.
 - **The plugins start Python with `-I`,** so a folder named `mnemocore` in the open project is not loaded in place of the package.
 - **A hook that fails no longer blocks the prompt.** The shipped hook commands end with `; exit 0`.
 - **An exported file on Windows loses the access that other users had to an existing file,** and this is checked after writing. Where the file system cannot do that, the export fails.
 - **`~/.mnemocore` is created for your user only** on Linux and macOS.
-- **One rule keeps stored text from opening the tags that coding clients use,** such as `<\system-reminder>` and tool calls, in every compact answer, in errors, in the recall hook and in `session-brief`. HTML and placeholders stay as they were written.
+- **If you copied the HTTP example from the integrations guide, change it.** Its token was `tenant:user`, which anybody can guess. The guide now uses `StaticTokenScopeAuthorizer` with a secret token for each scope.
 
 ## [8.4.0] - 2026-12-30
 
