@@ -122,4 +122,6 @@ def zoned_text(moment: datetime, zone: tzinfo, unit: str) -> str:
         return there.isoformat(timespec=unit).replace("+00:00", "Z")
     if zone is SYSTEM_ZONE and there.utcoffset() != datetime.now(zone).utcoffset():
         return there.isoformat(timespec=unit)
+    if there.utcoffset() != there.replace(fold=1 - there.fold).utcoffset():
+        return there.isoformat(timespec=unit)  # The clock shows this hour twice.
     return there.replace(tzinfo=None).isoformat(timespec=unit)

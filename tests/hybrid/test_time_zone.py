@@ -307,6 +307,20 @@ def test_a_shown_time_has_an_offset_only_where_the_label_does_not_give_it(
     assert zoned_text(december, other, "minutes").endswith("+01:00") is summer
 
 
+def test_an_hour_that_comes_twice_is_shown_with_its_offset(stockholm: tzinfo) -> None:
+    """Two notes an hour apart would read as noted in the same minute."""
+    first = datetime(2026, 10, 25, 0, 30, tzinfo=UTC)
+    shown = [
+        zoned_text(first + timedelta(hours=hours), stockholm, "minutes")
+        for hours in range(3)
+    ]
+    assert shown == [
+        "2026-10-25T02:30+02:00",
+        "2026-10-25T02:30+01:00",
+        "2026-10-25T03:30",
+    ]
+
+
 # --- Memories that name the date ---------------------------------------------
 
 DAY = "2026-12-08"
