@@ -14,7 +14,7 @@
   <a href="https://registry.modelcontextprotocol.io/v0/servers?search=mnemocore"><img src="https://img.shields.io/badge/MCP%20Registry-io.github.RobinALG87%2Fmnemocore--mcp-111827?style=flat-square" alt="Official MCP Registry" /></a>
   <a href="https://glama.ai/mcp/servers/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory"><img src="https://glama.ai/mcp/servers/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory/badges/score.svg" alt="Glama MCP" /></a>
   <a href="https://huggingface.co/spaces/Granis87/MnemoCore-Demo"><img src="https://img.shields.io/badge/%F0%9F%A7%A0%20Live%20Demo-Hugging%20Face%20Space-FFD21E?style=flat-square" alt="Interactive Hugging Face Demo" /></a>
-  <a href="https://huggingface.co/spaces/memroi/memroi-leaderboard"><img src="https://img.shields.io/badge/MemROI%20v9%20(v8.1.0)-108.2%2F110%20%7C%20index%2045.31%20(%231%2F17%20k%3D1)-0f766e?style=flat-square" alt="MemROI Leaderboard" /></a>
+  <a href="https://huggingface.co/spaces/memroi/memroi-leaderboard"><img src="https://img.shields.io/badge/MemROI%20v9%20(v8.4.0)-108.6%2F110%20%7C%20index%2052.65%20(%231%2F17%20k%3D1)-0f766e?style=flat-square" alt="MemROI Leaderboard" /></a>
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/Core%20Dependencies-Zero%20(stdlib)-2ea44f?style=flat-square" alt="Zero Core Dependencies" />
   <img src="https://img.shields.io/badge/Persistence-SQLite%20Bitemporal-003B57?style=flat-square" alt="SQLite Bitemporal" />
@@ -22,6 +22,21 @@
 </p>
 
 [Install](#install) · [Quickstart](#quickstart) · [Status](#status) · [Docs](#documentation) · [Live demo](https://huggingface.co/spaces/Granis87/MnemoCore-Demo)
+
+## Try it locally
+
+A staging service moves from port 8080 to 9090 and back to 8080. Two smoke-test checklists now say exactly the same thing. Which one was written against a source that has since changed?
+
+[Run the example](examples/mnemocore_demo.py) from a checkout with Python 3.10+ and SQLite FTS5, preferably in a fresh virtual environment. It uses a temporary database and needs no agent or API key.
+
+```sh
+python -m pip install mnemocore==8.4.0
+python examples/mnemocore_demo.py
+```
+
+The example reopens the database and checks the source of each checklist. The earlier checklist returns `True` for `source_revised_since_derivation`, the newer one returns `False`. This tells you which note to review. It requires explicit source links and cannot tell whether a note is factually wrong.
+
+When using the editor plugin manifests (Claude Code, Codex, Gemini CLI), the MCP server starts in read-only mode by default; write your first memories via the CLI (`mnemocore-v3`) or opt in to MCP writes with `--allow-write`.
 
 ## What it is
 
@@ -40,30 +55,30 @@ MnemoCore gives an AI agent durable memory in a single SQLite file. There is no 
   <img src="https://raw.githubusercontent.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory/main/docs/assets/mnemocore_architecture.png" alt="MnemoCore Architecture — Zero-Dependency Local Memory Engine" width="100%" />
 </p>
 
-Independent end-to-end benchmark ([MemROI `v9-season1`](https://huggingface.co/spaces/memroi/memroi-leaderboard), `mnemocore==8.1.0`, [PR #34](https://github.com/sl4m3/memroi/pull/34) / `a8d658f`, `semantic-judge-v2` 2026-12-26; `17` arms, `15` memory arms, `24` probes, `110` fields, `5` repeats/arm, `λ=10`, `R=323/24`, zero LLM/embedding calls, [dataset](https://huggingface.co/datasets/memroi/memroi-benchmark/tree/v9-season1) — `v8.2.0`–`v8.4.0` have not yet been live-measured on MemROI):
+Independent end-to-end benchmark ([MemROI `v9-season1`](https://huggingface.co/spaces/memroi/memroi-leaderboard), `mnemocore==8.4.0`, [`sl4m3/memroi` `39e2fe1`](https://github.com/sl4m3/memroi/commit/39e2fe1), `semantic-judge-v2` 2026-12-31; `17` arms, `15` memory arms, `24` probes, `110` fields, `5` repeats/arm, `λ=10`, `R=323/24`, zero LLM/embedding calls, [dataset](https://huggingface.co/datasets/memroi/memroi-benchmark/tree/v9-season1)):
 
-| Metric | MnemoCore `v8.1.0` | Rank / Context (2026-12-26, `17` arms / `15` memory arms) |
+| Metric | MnemoCore `v8.4.0` | Rank / Context (2026-12-31, `17` arms / `15` memory arms) |
 | --- | --- | --- |
-| MemROI Index (`λ=10, k=1`) | **45.31** (`39.56–49.80`, `Q=0.836`) | **#1/17** arms (up from `v8.0.0`: `40.27`, `v7.5.0`: `23.56`) |
-| MemROI Index (`λ=10, k=10`) | **45.31** | **#3/17** arms (`build×=0.00`, no build-cost amortization; up from `v8.0.0`: `#5/17`) |
-| Accuracy (`semantic-judge-v2`) | **108.2 / 110** (`98.4%`, `107–109`) | **#1/15** memory arms (`#2/17` overall); `W=1.8`, `U=0.0`, `stale=0.2` (`22.2/24` probes) |
-| Literal fields (no judge) | **101.4 / 110** (`92.2%`) | **#1/15** memory arms (zero LLM judge) |
-| Agent / build cost | **`agent×=3.41`** (`$0.0350`) / **`build×=0.00`** (`$0.0000`) | Down from `v8.0.0`: `agent×=3.77` (`$0.0387`), `v7.5.0`: `10.01` |
+| MemROI Index (`λ=10, k=1`) | **52.65** | **#1/17** arms (up `+16.2%` from `v8.1.0`: `45.31`, `v8.0.0`: `40.27`, `v7.5.0`: `23.56`) |
+| MemROI Index (`λ=10, k=10`) | **52.65** | **#2/15** memory arms (`#2/17` overall; `build×=0.00`, no build-cost amortization; up from `v8.1.0`: `#3/17`, `v8.0.0`: `#5/17`) |
+| Accuracy (`semantic-judge-v2`) | **108.6 / 110** (`98.7%`, `108–109` per repeat) | **#1/15** memory arms; `W=1.4`, `U=0.0`, `0` tool errors, `0` clamps |
+| Literal fields (no judge) | **101.6 / 110** (`92.4%`) | **#1/15** memory arms (zero LLM judge) |
+| Agent / build cost | **`agent×=2.75`** (`$0.0282`) / **`build×=0.00`** (`$0`) | Down from `v8.1.0`: `agent×=3.41` (`$0.0350`), `v8.0.0`: `3.77` (`$0.0387`), `v7.5.0`: `10.01`; tool-result tokens `~118–132k` (down from `~198–230k`) |
 
-Selected live leaderboard comparison (`v9-season1`, 2026-12-26 `semantic-judge-v2`):
+Selected live leaderboard comparison (`v9-season1`, 2026-12-31 `semantic-judge-v2`):
 
-| Arm | `k=1` Index | `k=10` Index | Score (`/110`) | Literal (`/110`) | `agent×` | `build×` | `stale` |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **`mnemocore v8.1.0`** | **45.31** (`#1/17`) | **45.31** (`#3/17`) | **108.2** (`#1/15`) | **101.4** (`#1/15`) | 3.41 | **0.00** | 0.2 |
-| `ledgermind 5.10.0` | 44.18 (`#2/17`) | **56.83** (`#1/17`) | 107.0 | 98.8 | 1.59 | 1.25 (`$0.1722`) | 0.0 |
-| `kyb_journal` | 37.40 (`#3/17`) | 37.40 (`#6/17`) | 107.8 | 98.2 | 4.58 | 0.00 | 0.0 |
-| `claude_mem` | 34.92 (`#4/17`) | 47.79 (`#2/17`) | 106.8 | 95.4 | 2.79 | 3.00 | 0.4 |
-| `langmem` | 30.42 (`#5/17`) | 43.72 (`#4/17`) | 103.0 | 92.4 | 1.80 | 2.42 | 0.0 |
-| `hindsight` | 29.52 (`#6/17`) | 42.00 (`#5/17`) | 89.6 | 82.2 | 1.27 | 1.64 | 1.4 |
-| `raw_history` *(baseline)* | 19.02 (`#8/17`) | 19.02 (`#8/17`) | 109.2 | 102.6 | 23.77 | 0.00 | 0.0 |
-| `sqlite_fts5` *(baseline)* | -6.13 (`#15/17`) | -6.13 (`#15/17`) | 76.2 | 73.0 | 1.98 | 0.00 | 4.4 |
+| Arm | `k=1` Index | `k=10` Index | Score (`/110`) | Literal (`/110`) | `agent×` | `build×` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`mnemocore v8.4.0`** | **52.65** (`#1/17`) | **52.65** (`#2/17`) | **108.6** (`#1/15`) | **101.6** (`#1/15`) | 2.75 | **0.00** |
+| `ledgermind 5.10.0` | 44.18 (`#2/17`) | **56.83** (`#1/17`) | 107.0 | 98.8 | 1.59 | 1.25 (`$0.1722`) |
+| `kyb_journal` | 37.40 (`#3/17`) | 37.40 (`#6/17`) | 107.8 | 98.2 | 4.58 | 0.00 |
+| `claude_mem` | 34.92 (`#4/17`) | 47.79 (`#3/17`) | 106.8 | 95.4 | 2.79 | 3.00 |
+| `langmem` | 30.42 (`#5/17`) | 43.72 (`#4/17`) | 103.0 | 92.4 | 1.80 | 2.42 |
+| `hindsight` | 29.52 (`#6/17`) | 42.00 (`#5/17`) | 89.6 | 82.2 | 1.27 | 1.64 |
+| `raw_history` *(baseline)* | 19.02 (`#8/17`) | 19.02 (`#8/17`) | 109.2 | 102.6 | 23.77 | 0.00 |
+| `sqlite_fts5` *(baseline)* | -6.13 (`#15/17`) | -6.13 (`#15/17`) | 76.2 | 73.0 | 1.98 | 0.00 |
 
-> *Honest note:* **`k=1` vs `k=10`:** at `k=1` (single session, full build cost charged), `mnemocore v8.1.0` ranks **`#1/17`** (`45.31`, narrowly ahead of `ledgermind 5.10.0` at `44.18`). At `k=10` (build cost amortized 10×), `mnemocore v8.1.0` stays at `45.31` (**`#3/17`**) because its build cost is already `$0.0000`, trailing `ledgermind 5.10.0` (`56.83`) and `claude_mem` (`47.79`). Results come from **`24` probes and `5` repeats/arm** — treat small differences cautiously. `W` is the mean number of incorrect fields per run (not a weight); `U` is unanswered fields. Compared to `v8.0.0` (`40.27`, `P=107.6`, `W=2.4`, `agent×=3.77`), the `+5.04` (`+12.5%`) gain occurred with zero `max_total_chars_clamped` events and no adapter changes, attributing the delta to shipped `v8.1.0` defaults (`min_factor=0.9`, `enable_ppr=False`). Measurement caveat reported in [PR #34](https://github.com/sl4m3/memroi/pull/34): repeat `r2` logged `tool_errors=2` (requesting a non-existent `memory_id` twice inside one probe that still completed accurately). `v8.2.0`–`v8.4.0` have not yet been live-measured on MemROI.
+> *Honest note:* **`k=1` vs `k=10`:** at `k=1` (single session, full build cost charged), `mnemocore v8.4.0` ranks **`#1/17`** (`52.65`, ahead of `ledgermind 5.10.0` at `44.18`). At `k=10` (build cost amortized 10×), `mnemocore v8.4.0` stays at `52.65` (**`#2/15`** memory arms / **`#2/17`** overall) because its build cost is already `$0`, trailing `ledgermind 5.10.0` (`56.83`) and ahead of `claude_mem` (`47.79`). Results come from **`24` probes and `5` repeats/arm** — treat small differences cautiously. `W` is the mean number of incorrect fields per run (not a weight); `U` is unanswered fields. Compared to `v8.1.0` (`45.31`, `P=108.2`, `W=1.8`, `agent×=3.41`, `$0.0350`, tool-result tokens `~198–230k`), `v8.4.0` gained `+7.34` (`+16.2%`) with `W=1.4`, `U=0.0`, `0` tool errors, `0` clamps, simulated agent cost `$0.0282` (`agent×=2.75`), and tool-result tokens down to `~118–132k`.
 
 Offline retrieval-only replays (`mode=hybrid_fts5`, `embedder=None` — **retrieval-only, not QA accuracy**; see [docs/PERFORMANCE.md](docs/PERFORMANCE.md) and [docs/SEARCH_EVALUATION.md](docs/SEARCH_EVALUATION.md)). The first two rows use the shipped `v8.3.0` / `v8.4.0` MCP/CLI defaults (with records at their real age; `v8.4.0` is 500/500 identical to `v8.3.0` at turn granularity); the last two were measured on `v7.1.0` without age decay or graph/PPR steps:
 
@@ -232,8 +247,8 @@ with SyncAgentMemory.open("./memory.db", scope=scope) as memory:
 
 MnemoCore `8.x` is classified as **Production/Stable** on PyPI for its stable surface and SQLite schema v3. Always keep backups of your SQLite store before upgrades; experimental modules under `mnemocore.experimental` are excluded from semantic-version guarantees (see [docs/BETA_POLICY.md](docs/BETA_POLICY.md) for historical beta caveats).
 
-- **Released version:** 8.4.0 (GitHub Release, PyPI, Hugging Face Model/Space, and the Official MCP Registry `io.github.RobinALG87/mnemocore-mcp`, published automatically by `release-publish.yml`; `mcp-registry-publish.yml` is manual fallback only). Live MemROI `v9-season1` results above are measured on `v8.1.0` (`45.31`); `v8.2.0`–`v8.4.0` have not yet been live-measured on MemROI. See [docs/ROADMAP.md](docs/ROADMAP.md) for the change summary and release-channel status.
-- **MemROI leaderboard (`v8.1.0`, protocol `v9-season1`, 2026-12-26 `a8d658f`, `semantic-judge-v2`):** MnemoCore `v8.1.0` ([PR #34](https://github.com/sl4m3/memroi/pull/34)) scores MemROI Index **45.31** (`k=1` **`#1/17`**, range `39.56–49.80`, `Q=0.836`; `k=10` **`#3/17`**), Judged **108.2/110** (`98.4%`, `107–109`, **`#1/15`** memory arms / `#2/17` overall, `W=1.8`, `U=0.0`, `stale=0.2`, `22.2/24` probes), and Literal **101.4/110** (`92.2%`, **`#1/15`** memory arms, zero LLM judge), with `agent×=3.41` (`$0.0350`) and `build×=0.00` (`$0.0000`) — up from `v8.0.0` (`40.27`, `agent×=3.77`, `W=2.4`) and `v7.5.0` (`23.56`, `agent×=10.01`, `stale=1.0`). At `k=10`, `ledgermind 5.10.0` leads (`56.83`, `44.18` `k=1`) and `claude_mem` is `#2` (`47.79`). The `sqlite_fts5` baseline sits at `-6.13`. Benchmark covers `24` probes / `5` repeats/arm (`λ=10`, `R=323/24`).
+- **Released version:** 8.4.0 (GitHub Release, PyPI, Hugging Face Model/Space, and the Official MCP Registry `io.github.RobinALG87/mnemocore-mcp`, published automatically by `release-publish.yml`; `mcp-registry-publish.yml` is manual fallback only). See [docs/ROADMAP.md](docs/ROADMAP.md) for the change summary and release-channel status.
+- **MemROI leaderboard (`v8.4.0`, protocol `v9-season1`, 2026-12-31 `39e2fe1`, `semantic-judge-v2`):** MnemoCore `v8.4.0` ([`sl4m3/memroi` `39e2fe1`](https://github.com/sl4m3/memroi/commit/39e2fe1)) scores MemROI Index **52.65** (`k=1` **`#1/17`**; `k=10` **`#2/15`** memory arms / **`#2/17`** overall, up `+16.2%` from `v8.1.0`: `45.31`), Judged **108.6/110** (`98.7%`, `108–109` per repeat, **`#1/15`** memory arms, `W=1.4`, `U=0.0`, `0` tool errors, `0` clamps), and Literal **101.6/110** (`92.4%`, **`#1/15`** memory arms, zero LLM judge), with simulated agent cost **`$0.0282`** (`agent×=2.75`, down from `$0.0350` / `3.41×`), `build×=0.00` (`$0`), and tool-result tokens `~118–132k` (down from `~198–230k`) — up from `v8.1.0` (`45.31`), `v8.0.0` (`40.27`), and `v7.5.0` (`23.56`). At `k=10`, `ledgermind 5.10.0` leads (`56.83`, `44.18` `k=1`) and `claude_mem` is `#3` (`47.79`). The `sqlite_fts5` baseline sits at `-6.13`. Benchmark covers `24` probes / `5` repeats/arm (`λ=10`, `R=323/24`).
 - **Stable surface:** the 120 names exported from `mnemocore`, the CLI, the MCP server and the REST layer (for single-machine local/embedded use with explicit scopes and backups).
 - **Experimental:** everything in `mnemocore.experimental` (36 names: dreamer model execution, ground-truth sleep, conformal risk control, contradiction detection, utility readers and verifier receipts, the deterministic retriever, tier and graph projections). These are implemented and tested but no shipped surface calls them. They are not covered by semantic versioning. The 17 of them that used to be in the top-level `mnemocore` namespace still import from there for one release and emit a `DeprecationWarning`; import everything from `mnemocore.experimental`. Details: [docs/FEATURES.md](docs/FEATURES.md).
 - **Tests:** 3,272 offline tests collected in the CI `test-v3` selection on `v8.4.0` (up from 3,130 on `v8.3.0`, 3,034 on `v8.2.0`, 2,838 on `v8.1.0`, 2,750 on `v8.0.0`, 2,061 on `v7.5.0` `ed7af5e`, 1,805 on `v7.4.0`, 1,679 on `v7.2.0` and 1,594 on tagged `v7.1.0` `2b63d0e`, including 14 Hypothesis property/fuzz tests), collected with the command in [docs/TEST_LANES.md](docs/TEST_LANES.md). No external service or API key is needed.
