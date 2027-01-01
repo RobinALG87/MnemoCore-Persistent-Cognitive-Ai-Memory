@@ -11,6 +11,7 @@ import os
 import sqlite3
 import stat
 import sys
+import tempfile
 import uuid
 from collections.abc import Mapping, Sequence
 from contextlib import closing
@@ -18,7 +19,13 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, BinaryIO, NoReturn, TextIO
 
-from mnemocore._paths import DB_PATH_ENV, DEFAULT_DB_PATH, resolve_db_path
+from mnemocore._paths import (
+    DB_PATH_ENV,
+    DEFAULT_DB_PATH,
+    db_path_source,
+    prepare_default_folder,
+    resolve_db_path,
+)
 from mnemocore._surface import (
     DEFAULT_MAX_LINEAGE_DEPTH,
     DEFAULT_SESSION_BRIEF_MAX_CHARS,
@@ -73,13 +80,15 @@ from mnemocore.agent_memory.recall_keywords import (
     normalize_recall_keywords,
 )
 from mnemocore.agent_memory.untrusted import strip_invisible
-from mnemocore.cli import doctor, recall_hook, session_brief, suggest_update
-from mnemocore.hybrid import (
-    DecayConfig,
-    DreamError,
-    DreamProviderError,
-    SyncHybridMemoryRuntime,
+from mnemocore.cli import (
+    adopt,
+    doctor,
+    hook_entry,
+    recall_hook,
+    session_brief,
+    suggest_update,
 )
+from mnemocore.hybrid import DecayConfig, SyncHybridMemoryRuntime
 from mnemocore.hybrid.fts_index import SEARCH_LANGUAGES
 from mnemocore.hybrid.semantic import add_semantic_options, local_search_options
 from mnemocore.mcp import v3_stdio
@@ -273,7 +282,10 @@ _COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "For coding clients",
         ("recall-hook", "session-brief", "onboard", "blocks", "compile-context"),
     ),
-    ("Operate", ("stats", "verify", "manifest", "export", "import", "dream")),
+    (
+        "Operate",
+        ("stats", "verify", "manifest", "export", "import", "adopt", "dream"),
+    ),
 )
 _ROOT_EXAMPLES = """\
 examples:
@@ -810,6 +822,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="Environment variable name containing the HMAC-SHA256 bundle verification key.",
     )
 
+    p_adopt = subparsers.add_parser(
+        "adopt",
+        help="Copy an older database file into the one in use; the old file stays.",
+    )
+    _add_common_options(p_adopt, suppress_defaults=True)
+    p_adopt.add_argument("old_db", metavar="OLD.db", help="Database file to copy.")
+    p_adopt.add_argument(
+        "--merge",
+        action="store_true",
+        help=(
+            "When the database in use already has memories, import the active "
+            "memories of this scope (without their earlier values)."
+        ),
+    )
+    p_adopt.add_argument(
+        "--allow-secrets",
+        action="store_true",
+        help="With --merge, also import text that looks like a secret.",
+    )
+
     p_blocks = subparsers.add_parser(
         "blocks", help="Manage pinned core memory blocks in the bound scope."
     )
@@ -1060,9 +1092,13 @@ _EXISTING_DB_REQUIRED_COMMANDS = frozenset(
         "verify",
     }
 )
-_HOOK_COMMAND = "recall-hook"
-_BRIEF_COMMAND = "session-brief"
-# These answer from an empty store on first use, and say so on stderr.
+_HOOK_COMMAND = hook_entry.RECALL_HOOK
+_BRIEF_COMMAND = hook_entry.SESSION_BRIEF
+# These say nothing of an old database: a hook has nobody to tell, and the others
+# are about it.
+_NO_OLD_DB_NOTE_COMMANDS = frozenset({_HOOK_COMMAND, _BRIEF_COMMAND, "adopt", "doctor"})
+# These answer as from an empty store on first use, say so on stderr, and create
+# nothing.
 _EMPTY_DB_NOTICE_COMMANDS = frozenset({"compile-context", "dream", "recall", "stats"})
 
 
@@ -1109,7 +1145,7 @@ def _resolve_common(
     args: argparse.Namespace, err: TextIO
 ) -> tuple[str, MemoryScope, bool]:
     db_path, note = resolve_db_path(args.db)
-    if note:
+    if note and args.command not in _NO_OLD_DB_NOTE_COMMANDS:
         err.write(note + "\n")
     if db_path == ":memory:":
         raise ValueError(
@@ -1152,6 +1188,12 @@ def _read_signing_key_from_env(env_var: str | None) -> str | None:
             f"Signing key environment variable {env_var!r} is unset or empty"
         )
     return val
+
+
+def _open_to_save(db_path: str, scope: MemoryScope) -> SyncAgentMemory:
+    """Open the database for a command that creates it when it is missing."""
+    prepare_default_folder(db_path)
+    return SyncAgentMemory.open(db_path, scope=scope)
 
 
 def _write_restricted_text(path: Path, content: str) -> None:
@@ -1282,6 +1324,7 @@ def main(
     out = stdout if stdout is not None else sys.stdout
     err = stderr if stderr is not None else sys.stderr
 
+    empty: tempfile.TemporaryDirectory[str] | None = None
     parser = build_parser()
     words = list(argv) if argv is not None else sys.argv[1:]
     args, forwarded_args = _parse_arguments(parser, words)
@@ -1289,8 +1332,12 @@ def main(
     try:
         db_path, scope, as_json = _resolve_common(args, err)
         if args.command in _EMPTY_DB_NOTICE_COMMANDS and not Path(db_path).exists():
-            err.write(f"Note: no database at {db_path}; starting an empty one.\n")
+            err.write(f"Note: no database at {db_path} yet, so it has no memories.\n")
             err.flush()
+            empty = tempfile.TemporaryDirectory(
+                prefix="mnemocore-", ignore_cleanup_errors=True
+            )
+            db_path = os.path.join(empty.name, "memory.db")
 
         if args.command == "mcp":
             mcp_argv = [
@@ -1324,7 +1371,7 @@ def main(
                     raise ValueError(
                         "--valid-from and --valid-to cannot be combined with --source"
                     )
-            with SyncAgentMemory.open(db_path, scope=scope) as memory:
+            with _open_to_save(db_path, scope) as memory:
                 if source_ids is not None:
                     record = memory.remember_derived(
                         args.content,
@@ -1607,11 +1654,12 @@ def main(
             if not low <= args.max_chars <= high:
                 raise ValueError(f"--max-chars must be between {low} and {high}")
             source = stdin if stdin is not None else sys.stdin.buffer
-            prompt = recall_hook.read_prompt(
-                source.read(recall_hook._MAX_EVENT_BYTES + 1)
+            event, prompt = hook_entry.read_event(
+                source.read(hook_entry._MAX_EVENT_BYTES + 1)
             )
             if not Path(db_path).is_file():
-                err.write(f"Note: no database at {db_path}; nothing to recall.\n")
+                err.write(hook_entry.missing_note(db_path, "recall"))
+                out.write(hook_entry.as_reply(event, ""))
                 return 0
             try:
                 ready = recall_hook.is_ready(db_path)
@@ -1626,19 +1674,18 @@ def main(
                 )
             if stdout is None:
                 _use_client_utf8(out)
-            out.write(
-                asyncio.run(
-                    recall_hook.recall_for_prompt(
-                        db_path,
-                        scope,
-                        prompt,
-                        limit=args.limit,
-                        max_chars=args.max_chars,
-                        language=args.language,
-                        model_id=args.model,
-                    )
+            found = asyncio.run(
+                recall_hook.recall_for_prompt(
+                    db_path,
+                    scope,
+                    prompt,
+                    limit=args.limit,
+                    max_chars=args.max_chars,
+                    language=args.language,
+                    model_id=args.model,
                 )
             )
+            out.write(hook_entry.as_reply(event, found))
             out.flush()
             return 0
 
@@ -1752,7 +1799,7 @@ def main(
                         text_lines=[],
                     )
                 else:
-                    err.write(f"Note: no database at {db_path}; nothing to brief.\n")
+                    err.write(hook_entry.missing_note(db_path, "brief"))
                     err.flush()
                 return 0
             try:
@@ -1788,8 +1835,23 @@ def main(
                     err.flush()
             return 0
 
+        if args.command == "adopt":
+            adopted = adopt.adopt(
+                args.old_db,
+                db_path,
+                scope,
+                merge=args.merge,
+                allow_secrets=args.allow_secrets,
+            )
+            _emit(
+                out, adopted, as_json=as_json, text_lines=adopt.format_report(adopted)
+            )
+            return 0
+
         if args.command == "doctor":
-            doctor_report = doctor.run_doctor(db_path, scope, deep=args.deep)
+            doctor_report = doctor.run_doctor(
+                db_path, scope, deep=args.deep, db_source=db_path_source(args.db)
+            )
             lines = [
                 f"Healthy: {doctor_report['healthy']}",
                 f"Python: {doctor_report['python_version']} (ok={doctor_report['python_ok']}) | "
@@ -1797,6 +1859,7 @@ def main(
                 f"Database: {doctor_report['db_path']} (exists={doctor_report['db_exists']}, "
                 f"size={doctor_report['db_size_bytes']}B, wal={doctor_report['wal_size_bytes']}B, "
                 f"schema={doctor_report['schema_version']}/{doctor_report['expected_schema_version']})",
+                *doctor.format_database_choice(doctor_report),
                 f"Scope: tenant={scope.tenant_id} user={scope.user_id} "
                 f"agent={scope.agent_id} workspace={scope.project_id or '-'}",
                 f"Records in scope: {doctor_report['bound_scope_total']} | "
@@ -1823,7 +1886,7 @@ def main(
                     f"record(s) exist in {doctor_report['other_scopes_count']} other scope(s) in this DB "
                     "(check --tenant/--user/--agent/--workspace)."
                 )
-            elif doctor_report["warnings"]:
+            elif doctor_report["warnings"] and not doctor_report["fresh_install"]:
                 lines.append("Warnings: " + ", ".join(doctor_report["warnings"]))
             if args.deep:
                 lines.extend(doctor.format_deep_report(doctor_report))
@@ -1855,7 +1918,10 @@ def main(
 
         if args.command == "dream":
             from mnemocore.hybrid.dream import DreamBudget, DreamSettings, plan_dream
-            from mnemocore.hybrid.dream_providers import resolve_model
+            from mnemocore.hybrid.dream_providers import (
+                DreamProviderError,
+                resolve_model,
+            )
 
             settings = DreamSettings.from_env()
             similarity = (
@@ -1885,7 +1951,10 @@ def main(
                 args.max_usd if args.max_usd is not None else settings.budget.max_usd
             )
 
-            model_profile = resolve_model(model_name)
+            try:
+                model_profile = resolve_model(model_name)
+            except DreamProviderError as error:
+                raise ValueError(str(error)) from error
             # Validates --max-usd while preserving env-configured token/call ceilings.
             budget = DreamBudget(
                 max_input_tokens=settings.budget.max_input_tokens,
@@ -2023,7 +2092,7 @@ def main(
                     caller_agent_id=scope.agent_id,
                 )
             else:
-                with SyncAgentMemory.open(db_path, scope=scope) as memory:
+                with _open_to_save(db_path, scope) as memory:
                     existing_blocks_live = memory.list_blocks()
                     existing_contents = []
                     quarantined_contents = []
@@ -2253,7 +2322,7 @@ def main(
                     f"Bundle file exceeds maximum size of {_MAX_IMPORT_BUNDLE_BYTES} bytes"
                 )
             raw_bundle = json.loads(bundle_path.read_text(encoding="utf-8-sig"))
-            with SyncAgentMemory.open(db_path, scope=scope) as memory:
+            with _open_to_save(db_path, scope) as memory:
                 report = memory.import_bundle(
                     raw_bundle,
                     trust_ledger=bool(args.trust_ledger),
@@ -2271,7 +2340,7 @@ def main(
             return 0
 
         if args.command == "blocks":
-            with SyncAgentMemory.open(db_path, scope=scope) as memory:
+            with _open_to_save(db_path, scope) as memory:
                 if args.blocks_command == "list":
                     blocks = memory.list_blocks()
                     payload = {
@@ -2561,8 +2630,6 @@ def main(
     except (
         AgentMemoryError,
         BundleError,
-        DreamError,
-        DreamProviderError,
         FileNotFoundError,
         OSError,
         OverflowError,
@@ -2574,6 +2641,9 @@ def main(
         err.write(f"Error: {exc}\n")
         err.flush()
         return 1
+    finally:
+        if empty is not None:
+            empty.cleanup()
 
 
 if __name__ == "__main__":

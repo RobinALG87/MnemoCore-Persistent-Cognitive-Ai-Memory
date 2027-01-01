@@ -11,20 +11,42 @@ DB_PATH_ENV = "MNEMOCORE_DB"
 OLD_DEFAULT_DB_PATH = "mnemocore_v3.db"
 
 
-def resolve_db_path(option: str | None) -> tuple[str, str | None]:
-    """Return the database to use and a note for stderr when the choice may surprise.
+def _named_db_path(option: str | None) -> str | None:
+    return option if option is not None else os.environ.get(DB_PATH_ENV) or None
 
-    The order is ``--db``, ``MNEMOCORE_DB``, a ``mnemocore_v3.db`` that an older
-    version left in this folder, and then one file in the user's home.
+
+def resolve_db_path(option: str | None) -> tuple[str, str | None]:
+    """Return the database to use and a note for stderr when there is one.
+
+    The order is ``--db``, ``MNEMOCORE_DB``, and then one file in the user's home.
+    A ``mnemocore_v3.db`` in this folder is named in the note and never read: a
+    cloned repository can bring such a file, and its text would reach the model.
     """
-    named = option if option is not None else os.environ.get(DB_PATH_ENV) or None
+    named = _named_db_path(option)
     if named is not None:
         return os.path.expanduser(named), None
-    old = Path(OLD_DEFAULT_DB_PATH)
-    if old.is_file():
-        return str(old), (
-            f"Note: using {old.resolve()}, the default of MnemoCore 8. The default is "
-            f"now {DEFAULT_DB_PATH}; pass --db or set {DB_PATH_ENV} to choose. This "
-            "fallback ends in 10.0."
+    note = None
+    if os.path.isfile(OLD_DEFAULT_DB_PATH):
+        note = (
+            f"Note: ./{OLD_DEFAULT_DB_PATH}, where MnemoCore 8 kept its memories, is "
+            f"not read. 'mnemocore adopt ./{OLD_DEFAULT_DB_PATH}' copies it to "
+            f"{DEFAULT_DB_PATH}."
         )
-    return str(Path(DEFAULT_DB_PATH).expanduser()), None
+    return str(Path(DEFAULT_DB_PATH).expanduser()), note
+
+
+def db_path_source(option: str | None) -> str:
+    """Return what named the database: ``--db``, ``MNEMOCORE_DB`` or ``default``."""
+    if option is not None:
+        return "--db"
+    return DB_PATH_ENV if _named_db_path(None) is not None else "default"
+
+
+def prepare_default_folder(db_path: str | Path) -> None:
+    """Create ``~/.mnemocore`` for its owner only, if *db_path* is in it.
+
+    Call this before something is saved, so that a read leaves no folder behind.
+    """
+    folder = Path(DEFAULT_DB_PATH).expanduser().parent
+    if Path(db_path).parent == folder:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
