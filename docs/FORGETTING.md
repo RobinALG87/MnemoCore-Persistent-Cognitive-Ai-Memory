@@ -1,6 +1,6 @@
-# Memory Lifecycle, Decay, Quarantine & Cryptographic Erasure — v8.4.0
+# Memory Lifecycle, Decay, Quarantine & Cryptographic Erasure — v9.0.0
 
-MnemoCore v8.4.0 replaces legacy spaced repetition with **four explicit, auditable lifecycle and forgetting levers** designed for agent safety, counterfactual quality, and provable GDPR deletion.
+MnemoCore v9.0.0 replaces legacy spaced repetition with **four explicit, auditable lifecycle and forgetting levers** designed for agent safety, counterfactual quality, and provable GDPR deletion.
 
 ---
 

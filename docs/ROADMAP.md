@@ -2,7 +2,7 @@
 
 **Local-first, zero-dependency, bitemporal SQLite memory engine for AI agents**
 
-Version: 8.4.0 · License: MIT · **This file is the single canonical roadmap.**
+Version: 9.0.0 · License: MIT · **This file is the single canonical roadmap.**
 
 ---
 
@@ -15,7 +15,7 @@ retrieval, abstention, and graph reasoning.
 
 ---
 
-## Current Status (`v8.4.0`)
+## Current Status (`v9.0.0`)
 
 `v8.4.0` (2026-12-30) adds `doctor --deep` (content-free index coverage, duplicate, stale-derived, and bounded contradiction review suggestions), `suggest-update` (read-only correction previews), opt-in CLI/MCP `--semantic` local ONNX search, `weak_match` low-evidence flags across MCP/CLI/REST, REST source-revision warnings, and `V3StdioMCPServer.render_compact_search()`. `later_related` / `find_later()` reject competing-attribute collisions structurally, detect implicit typed-value and corpus-derived categorical updates, support abbreviation-aware sentence splitting (`t.ex.`, `kl.`, `e.g.`, `v2.4.1`), and search overflow records beyond `candidate_budget`; `recall-hook` emits framed compact plain-text lines; `session-brief` runs in a single SQLite snapshot (153.52 ms -> 7.33 ms median at 10,000 observations); `snapshot_timeline_query()` resolves same-tick `restore`/`recall`/`explain` races; and tied candidates break by stable content before random IDs. On LongMemEval-S as shipped (`n=500`, `turn`), retrieval is 500/500 identical to `v8.3.0` (`86.8%` R@1, `96.0%` R@5, `76.8%` `turn@5`). Live MemROI `v9-season1` results (`sl4m3/memroi` `39e2fe1`, 2026-12-31, `semantic-judge-v2`, `24` probes / `5` repeats) are measured on `v8.4.0`: MemROI Index **52.65** (`#1/17` `k=1`, `#2/15` memory arms at `k=10`, up `+16.2%` from `v8.1.0`: `45.31`), Judged **108.6/110** (`#1/15` memory arms; `108–109` per repeat, `W=1.4`, `U=0.0`, `0` tool errors, `0` clamps), Literal **101.6/110**, simulated agent cost **`$0.0282`** (`agent×=2.75`, down from `$0.0350` / `3.41×`), build `$0`, and tool-result tokens `~118–132k` (down from `~198–230k`). See [SEARCH_EVALUATION.md](SEARCH_EVALUATION.md) for offline search replays.
 

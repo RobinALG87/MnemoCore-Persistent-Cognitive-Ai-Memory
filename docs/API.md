@@ -1,6 +1,6 @@
-# MnemoCore v8.4.0 API Reference
+# MnemoCore v9.0.0 API Reference
 
-This reference covers the v8.4.0 public Python API, the `mnemocore-mcp` stdio JSON-RPC tool contract, and the optional `mnemocore[server]` FastAPI endpoints. Entries marked **(experimental)** are not covered by semantic versioning and are imported from `mnemocore.experimental`; see [section 4](#4-experimental-api-mnemocoreexperimental) and [FEATURES.md](FEATURES.md).
+This reference covers the v9.0.0 public Python API, the `mnemocore-mcp` stdio JSON-RPC tool contract, and the optional `mnemocore[server]` FastAPI endpoints. Entries marked **(experimental)** are not covered by semantic versioning and are imported from `mnemocore.experimental`; see [section 4](#4-experimental-api-mnemocoreexperimental) and [FEATURES.md](FEATURES.md).
 
 ---
 
