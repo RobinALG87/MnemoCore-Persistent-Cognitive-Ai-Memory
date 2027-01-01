@@ -5,6 +5,7 @@ from __future__ import annotations
 import zoneinfo
 from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -24,7 +25,9 @@ from mnemocore.agent_memory import (
     SyncAgentMemory,
 )
 from mnemocore.hybrid import (
+    AbstentionConfig,
     HybridMemoryRuntime,
+    PlannedRetrievalResponse,
     SyncHybridMemoryRuntime,
     filter_records_by_temporal_plan,
 )
@@ -457,6 +460,108 @@ def test_a_search_finds_what_was_noted_before_the_day(
         found = runtime.recall_with_plan(SCOPE, "which conference is on 2026-11-18?")
     assert found.results[0].memory.id == wanted.id
     assert found.time_window_dropped is False
+
+
+NOW = datetime(2026, 12, 20, 12, tzinfo=UTC)
+NAMING = "The vendor conference is on 2026-11-18."
+FREEZE = "Release freeze starts 18 November 2026."
+NOTED = "The invoice run stopped."
+
+
+@pytest.fixture
+def dated(tmp_path: Path) -> Path:
+    """Two memories that name a day, one that was noted on it, and one that was not."""
+    db = tmp_path / "memory.db"
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        for content, kind, noted in (
+            (NAMING, MemoryKind.FACT, datetime(2026, 9, 1, tzinfo=UTC)),
+            (FREEZE, MemoryKind.DECISION, datetime(2026, 9, 2, tzinfo=UTC)),
+            (NOTED, MemoryKind.OBSERVATION, datetime(2026, 11, 18, 9, tzinfo=UTC)),
+            ("Parcels go by rail.", MemoryKind.FACT, datetime(2026, 9, 3, tzinfo=UTC)),
+        ):
+            memory.remember(content, kind=kind, observed_at=noted.isoformat())
+    return db
+
+
+def _ask(
+    db: Path,
+    query: str,
+    *more: str,
+    candidate_budget: int = 5000,
+    **options: Any,
+) -> tuple[list[str], PlannedRetrievalResponse]:
+    with SyncHybridMemoryRuntime.open(
+        db, scope=SCOPE, candidate_budget=candidate_budget
+    ) as runtime:
+        response = runtime.recall_multi_query(
+            SCOPE,
+            query,
+            queries=more,
+            reference_time=NOW,
+            drop_empty_time_window=True,
+            **options,
+        )
+        observed = runtime.last_retrieval_observability
+    assert observed.abstained is response.abstained is (not response.results)
+    return [hit.memory.content for hit in response.results], response
+
+
+@pytest.mark.parametrize(
+    ("query", "weak"),
+    [
+        ("what do we do on 2026-11-18?", False),
+        ("what happens on 2026-11-18?", True),
+        ("will Olga sing in November 2026?", True),
+        ("Vad händer i november 2026?", True),
+    ],
+)
+def test_what_names_the_day_is_found_without_another_word_in_common(
+    dated: Path, query: str, weak: bool
+) -> None:
+    found, response = _ask(dated, query)
+
+    assert found == [FREEZE, NAMING]
+    assert response.periods and not response.time_window_dropped
+    assert response.weak_match is weak
+
+
+def test_a_day_that_no_memory_names_is_still_answered_with_nothing(
+    dated: Path,
+) -> None:
+    for query in ("did Olga sing on 2026-11-17?", "what happened in October 2026?"):
+        found, response = _ask(dated, query)
+        assert found == [] and response.abstained
+
+
+def test_what_names_the_day_keeps_every_other_limit(dated: Path) -> None:
+    day = "what happens on 2026-11-18?"
+    _, response = _ask(dated, day)
+    hidden = {response.results[0].memory.id}
+
+    assert _ask(dated, day, limit=1)[0] == [FREEZE]
+    assert _ask(dated, day, kind=MemoryKind.FACT)[0] == [NAMING]
+    assert _ask(dated, day, hidden_memory_ids=hidden)[0] == [NAMING]
+    assert _ask(dated, day, abstention=AbstentionConfig(True))[0] == []
+    with SyncAgentMemory.open(dated, scope=SCOPE) as memory:
+        memory.forget(response.results[1].memory.id)
+    assert _ask(dated, day)[0] == [FREEZE]
+
+
+def test_the_day_is_found_among_more_memories_than_are_read(dated: Path) -> None:
+    with SyncAgentMemory.open(dated, scope=SCOPE) as memory:
+        for number in range(30):
+            memory.remember(f"Lamp {number} glows.", observed_at=NOW.isoformat())
+
+    assert NAMING in _ask(dated, "what happens on 2026-11-18?", candidate_budget=10)[0]
+
+
+def test_a_reworded_question_finds_what_names_the_day_too(dated: Path) -> None:
+    found, response = _ask(dated, "what happens on 2026-11-18?", "events on 2026-11-18")
+    assert found == [FREEZE, NAMING] and response.weak_match
+
+    # One wording that finds something is enough: nothing is added to it.
+    found, _ = _ask(dated, "what happens on 2026-11-18?", "parcels by rail")
+    assert found == ["Parcels go by rail."]
 
 
 # --- How a period is written -------------------------------------------------

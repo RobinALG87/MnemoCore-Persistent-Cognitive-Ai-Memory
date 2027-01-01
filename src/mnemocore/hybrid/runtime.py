@@ -52,8 +52,10 @@ from .later import (
 from .multi_query import fuse_ranked_lists, normalize_reformulations
 from .planner import (
     RetrievalPlan,
+    _names_period,
     dates_rule_out_period,
     filter_records_by_temporal_plan,
+    names_of_period,
     plan_retrieval,
 )
 from .plans import (
@@ -115,6 +117,8 @@ class PlannedRetrievalResponse:
     _reference_time: datetime | None = field(default=None, repr=False, compare=False)
     weak_match: bool = False
     periods: tuple[ParsedTemporalQuery | None, ...] = ()
+    #: What the period left to search in; empty without one.
+    _pool: Sequence[MemoryRecord] = field(default=(), repr=False, compare=False)
 
 
 DEFAULT_CANDIDATE_BUDGET = 5_000
@@ -937,6 +941,7 @@ def _execute_planned_retrieval(
         ppr_hits=ppr_hits,
         _reference_time=reference_time,
         periods=(plan.temporal if temporal_active else None,),
+        _pool=visible_records if temporal_active else (),
     )
 
 
@@ -1442,7 +1447,9 @@ class HybridMemoryRuntime:
         With *drop_empty_time_window* a search that finds nothing there is repeated
         for all dates, and ``time_window_dropped`` says so; pass that on to whoever
         reads the results. The repeated search leaves out the words of the period and
-        the records whose own dates say that they did not hold in it.
+        the records whose own dates say that they did not hold in it. If that finds
+        nothing either, the memories that name the day or month are listed, newest
+        first, as a ``weak_match`` if the query has other words.
         """
         reference_time = reference_time or utc_now()
         response = await self._recall_planned(
@@ -1459,21 +1466,22 @@ class HybridMemoryRuntime:
         if not drop_empty_time_window or response.results:
             return response
         observed = self._last_retrieval_observability
-        anywhere = await self._recall_all_dates(
-            scope,
-            response.plan,
-            limit=limit,
-            hidden_memory_ids=hidden_memory_ids,
-            kind=kind,
-            reference_time=reference_time,
-            utility_scores=utility_scores,
-            utility_weight=utility_weight,
-            abstention=abstention,
-        )
-        if anywhere is None:
-            self._last_retrieval_observability = observed
-            return response
-        return anywhere
+        for repeat in (self._recall_all_dates, self._recall_named):
+            found = await repeat(
+                scope,
+                response.plan,
+                limit=limit,
+                hidden_memory_ids=hidden_memory_ids,
+                kind=kind,
+                reference_time=reference_time,
+                utility_scores=utility_scores,
+                utility_weight=utility_weight,
+                abstention=abstention,
+            )
+            if found is not None:
+                return found
+        self._last_retrieval_observability = observed
+        return response
 
     async def _recall_all_dates(
         self, scope: MemoryScope, plan: RetrievalPlan, **options: Any
@@ -1504,6 +1512,56 @@ class HybridMemoryRuntime:
             time_window_dropped=True,
         )
         return replace(response, plan=plan, time_window_dropped=True)
+
+    async def _recall_named(
+        self,
+        scope: MemoryScope,
+        plan: RetrievalPlan,
+        *,
+        limit: int,
+        abstention: AbstentionConfig | None,
+        **options: Any,
+    ) -> PlannedRetrievalResponse | None:
+        """List the memories that name the day or month of *plan*; None without any.
+
+        "What happens on 2026-11-18?" can share no word with the memory that names
+        that day. To find nothing would say that nothing is known about it.
+        """
+        phrases = plan.temporal.matched_phrases
+        named = names_of_period(plan.temporal)
+        weak = self._fts_index.has_search_words(_words_beside_period(plan))
+        if (
+            not phrases
+            or named is None
+            or (weak and (abstention or self._retriever._abstention).enabled)
+        ):
+            return None
+        # Ask for the day alone: a large scope is then also searched for its name.
+        response = await self._recall_planned(
+            scope, " ".join(phrases), limit=limit, abstention=abstention, **options
+        )
+        records = sorted(
+            (r for r in response._pool if _names_period(r, named, plan.temporal)),
+            key=newest_first,
+        )[:limit]
+        if not records:
+            return None
+        decision = replace(response.abstention, abstained=False, reason="period_named")
+        self._last_retrieval_observability = replace(
+            self._last_retrieval_observability,
+            intent=plan.intent,
+            abstained=False,
+            abstention_reason=decision.reason,
+        )
+        return replace(
+            response,
+            results=tuple(HybridRecallResult(r, 0.0, 0.0, 0.0) for r in records),
+            plan=plan,
+            abstained=False,
+            abstention=decision,
+            ppr_hits=(),
+            weak_match=weak,
+        )
 
     async def _recall_planned(
         self,
@@ -1860,9 +1918,11 @@ class HybridMemoryRuntime:
                 primary_period = responses[0].plan.temporal
         # The periods go only when every query came back empty: one that answers
         # inside its period must not be mixed with hits from other dates.
-        if drop_empty_time_window and not any(r.results for r in responses):
+        for repeat in (self._recall_all_dates, self._recall_named):
+            if not drop_empty_time_window or any(r.results for r in responses):
+                break
             for index, response in enumerate(responses):
-                anywhere = await self._recall_all_dates(
+                found_now = await repeat(
                     scope,
                     response.plan,
                     limit=per_query_limit,
@@ -1871,8 +1931,8 @@ class HybridMemoryRuntime:
                     reference_time=reference_time,
                     abstention=abstention,
                 )
-                if anywhere is not None:
-                    responses[index] = anywhere
+                if found_now is not None:
+                    responses[index] = found_now
                     observed[index] = self._last_retrieval_observability
         primary = responses[0]
         answering = [r for r in responses if not r.abstained]
