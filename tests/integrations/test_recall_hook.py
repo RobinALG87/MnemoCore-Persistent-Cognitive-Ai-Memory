@@ -385,7 +385,7 @@ def test_harmless_text_is_shown_as_it_was_written(tmp_path: Path) -> None:
 
     _, output, _ = _run(db, _event())
 
-    assert _entries(output)[0]["content"] == text.replace("</b>", "\\u003c/b>")
+    assert _entries(output)[0]["content"] == text
 
 
 def test_only_the_bound_scope_is_searched(tmp_path: Path) -> None:
@@ -890,7 +890,7 @@ def test_client_tags_in_stored_text_are_not_opened(tmp_path: Path, tag: str) -> 
         "<\u0085/system>",
         "<\U0001d42c\U0001d432\U0001d42c\U0001d42d\U0001d41e\U0001d426>",
         "<\u24e3\u24de\u24de\u24db_\u24e1esult>",
-        "<\ufb01le-name>",
+        "<sy\ufb06em-reminder>",
         "<\u2800system-reminder>",
         "<\U0001d159/system>",
         "<command\u2011name>",
@@ -1347,8 +1347,6 @@ def test_is_ready_propagates_shm_ioerr_code(
         "<instructions>",
         "<prompt>",
         "<reminder>",
-        "<command>",
-        "<role>",
         "<function>",
         "<parameters>",
     ],

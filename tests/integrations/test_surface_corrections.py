@@ -43,7 +43,8 @@ def _call(
         "method": "tools/call",
         "params": {"name": tool, "arguments": arguments},
     }
-    response: dict[str, Any] = _rpc(db, [request], "--allow-write", *flags)[0]["result"]
+    flags = ("--allow-write", "--response-format", "full", *flags)
+    response: dict[str, Any] = _rpc(db, [request], *flags)[0]["result"]
     return response
 
 

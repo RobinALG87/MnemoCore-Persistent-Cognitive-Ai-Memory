@@ -612,7 +612,9 @@ def test_a_long_history_shows_the_current_value_and_says_what_it_leaves_out(
             ids.append(record.id)
 
     def chain_of(version: int) -> list[dict[str, Any]]:
-        reply = _mcp_wire(db, "memory_history", {"memory_id": ids[version]})
+        reply = _mcp_wire(
+            db, "memory_history", {"memory_id": ids[version]}, response_format="full"
+        )
         chain: list[dict[str, Any]] = json.loads(reply["content"][0]["text"])[
             "revision_chain"
         ]

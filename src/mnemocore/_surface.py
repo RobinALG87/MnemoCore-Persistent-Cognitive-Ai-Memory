@@ -71,6 +71,7 @@ from mnemocore.agent_memory.sqlite_store import (
 )
 from mnemocore.agent_memory.sqlite_writes import supersede_neighbors
 from mnemocore.agent_memory.untrusted import (
+    DELIMITER_PLACEHOLDER,
     escape_tags,
     escape_untrusted_line,
     neutralize_delimiters,
@@ -419,6 +420,7 @@ def serialize_block(block: MemoryBlock) -> dict[str, Any]:
 
 
 def serialize_utility_stats(stats: UtilityStats) -> dict[str, Any]:
+    reason = stats.retired_reason  # A trusted import can bring any text here.
     return {
         "memory_id": stats.memory_id,
         "cf_helps": float(stats.cf_helps),
@@ -428,7 +430,7 @@ def serialize_utility_stats(stats: UtilityStats) -> dict[str, Any]:
         "online_hurts": float(stats.online_hurts),
         "distinct_harmful_tasks": stats.distinct_harmful_tasks,
         "retired": stats.retired,
-        "retired_reason": stats.retired_reason,
+        "retired_reason": reason and escape_tags(escape_untrusted_line(reason)),
         "score": float(stats.score),
     }
 
@@ -1013,6 +1015,8 @@ def _serialize_chain_node(
     }
     if visible:
         safe = neutralize_delimiters(record.content)
+        if DELIMITER_PLACEHOLDER not in safe:
+            safe = record.content  # It is normalized too, which shows 10\u00b2 as 102.
         if max_content_chars > 0 and len(safe) > max_content_chars:
             payload["content"] = safe[: max(1, max_content_chars - 1)] + "…"
             payload["content_truncated"] = True

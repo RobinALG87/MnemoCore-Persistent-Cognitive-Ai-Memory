@@ -183,7 +183,7 @@ def test_the_size_of_a_part_can_be_chosen_and_zero_means_all(db: Path) -> None:
         {"offset": True},
         {"offset": 27},
         {"max_chars": 10},
-        {"max_chars": "80"},
+        {"max_chars": "eighty"},
     ],
 )
 def test_a_part_that_does_not_exist_is_refused(

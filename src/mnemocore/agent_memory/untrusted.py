@@ -301,15 +301,19 @@ LOOKS_LIKE = {
     **dict.fromkeys("\u2044\u2215", "/"),
     **dict.fromkeys("\u2800\U0001d159", " "),
 }
-# Clients wrap the output in tags of their own, nearly all of them with a dash or an
-# underscore in the name. A line break in the stored text is ``\n`` here.
+#: The tags that clients and models put around turns, tools and notices. To them any
+#: other tag, such as HTML or a placeholder, is text like the rest.
+_CLIENT_TAGS = (
+    r"(?:system|developer|user|assistant|human|tool|functions?|invoke|parameters?"
+    r"|instructions?|prompt|reminder)\b"
+    r"|tool\d*[-_]|function_|antml:|command[-_:]|local-command-|system_reminder"
+    r"|user_query|task-notification|ide_|bash-(?:input|stdout|stderr)\b"
+)
+# A line break in the stored text can be written as ``\n`` here.
+_TAG_BLANKS = r"(?:\s|\\[nt])*"
 _TAG_START = re.compile(
-    r"<(?=(?:\s|\\[nt])*"
-    r"(?:/"
-    r"|(?:system|developer|user|assistant|human|tool|invoke"
-    r"|instructions|prompt|reminder|command|role|function|parameters)\b"
-    r"|\|(?:\s|\\[nt])*[/|a-z0-9_]"
-    r"|[a-z_][a-z0-9]*[-_:]+[a-z0-9]))",
+    rf"<(?={_TAG_BLANKS}"
+    rf"(?:(?:/{_TAG_BLANKS})?_?(?:{_CLIENT_TAGS})|\|[^<>]{{1,64}}>))",
     re.IGNORECASE,
 )
 
@@ -344,8 +348,9 @@ def places_in(text: str, spans: Iterable[tuple[int, int]]) -> list[tuple[int, in
 
 
 def escape_tags(text: str) -> str:
-    """Write each ``<`` that starts a tag as ``\\u003c``, which JSON reads as the same.
+    """Write each ``<`` that starts a client's tag as ``\\u003c``.
 
+    JSON reads that as the same. Every place that shows stored text uses this rule.
     The letters of a tag count in every form: fullwidth, bold, or with marks on them.
     """
     if text.isascii():

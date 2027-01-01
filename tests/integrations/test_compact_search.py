@@ -523,7 +523,6 @@ def test_the_shared_budget_only_touches_responses_that_exceed_it(
         {"max_total_chars": True},
         {"max_total_chars": -1},
         {"response_format": "tiny"},
-        {"response_format": None},
     ],
 )
 def test_bad_options_are_refused(tmp_path: Path, arguments: dict[str, Any]) -> None:

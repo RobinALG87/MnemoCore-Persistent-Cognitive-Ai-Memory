@@ -21,7 +21,11 @@ from .errors import MemoryConflictError, MemoryNotFoundError, ValidationError
 from .models import MAX_IDENTIFIER_LENGTH, MemoryScope, utc_now
 from .sqlite_codecs import _timestamp_from_storage, _timestamp_to_storage
 from .tx import write_tx
-from .untrusted import sanitize_block_description, sanitize_block_text
+from .untrusted import (
+    escape_tags,
+    sanitize_block_description,
+    sanitize_block_text,
+)
 
 # Journal event types for pinned-block mutations. Block bodies are rendered
 # into every prompt, so their writes belong in the same hash-chained journal as
@@ -886,11 +890,11 @@ def delete_block(
 
 
 def _escape_block_content(text: str) -> str:
-    return sanitize_block_text(text)
+    return escape_tags(sanitize_block_text(text))
 
 
 def _escape_block_description(text: str) -> str:
-    return sanitize_block_description(text)
+    return escape_tags(sanitize_block_description(text))
 
 
 def render_blocks_prompt(

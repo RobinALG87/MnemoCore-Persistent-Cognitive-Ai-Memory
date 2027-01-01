@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import errno
 import functools
 import json
 import math
@@ -66,12 +67,14 @@ from mnemocore.agent_memory import (
     AgentMemory,
     AgentMemoryError,
     MemoryKind,
+    MemoryNotFoundError,
     MemoryRecord,
     MemoryScope,
     MemoryStatus,
     OutcomeSource,
     SourceTrust,
     StorageError,
+    ValidationError,
 )
 from mnemocore.agent_memory.admission import (
     AdmissionFilter,
@@ -96,9 +99,11 @@ from mnemocore.agent_memory.review import (
     ReviewPolicy,
     parse_approved_ids,
 )
+from mnemocore.agent_memory.sqlite_codecs import _timestamp_from_input
 from mnemocore.agent_memory.untrusted import (
     DELIMITER_PLACEHOLDER,
     LOOKS_LIKE,
+    escape_tags,
     places_in,
     strip_invisible,
     without_marks,
@@ -187,6 +192,11 @@ from mnemocore.mcp._framing import (
 )
 from mnemocore.mcp._framing import (
     write_framed_message as write_framed_message,
+)
+from mnemocore.mcp.arguments import (
+    ID_ARGUMENTS,
+    read_arguments,
+    unknown_arguments,
 )
 
 MAX_APPROVED_FILE_BYTES = 5 * 1024 * 1024
@@ -562,6 +572,9 @@ def _search_warnings(observability: Mapping[str, Any]) -> dict[str, Any]:
 
 _SEARCH_FRAME_OPEN = "<<<UNTRUSTED_STORED_CONTENT:SEARCH>>>"
 _GET_FRAME_OPEN = "<<<UNTRUSTED_STORED_CONTENT:GET>>>"
+_HISTORY_FRAME_OPEN = "<<<UNTRUSTED_STORED_CONTENT:HISTORY>>>"
+_EARLIER_FRAME_OPEN = "<<<UNTRUSTED_STORED_CONTENT:EARLIER>>>"
+_BLOCKS_FRAME_OPEN = "<<<UNTRUSTED_STORED_CONTENT:BLOCKS>>>"
 _SEARCH_FRAME_CLOSE = "<<<END_UNTRUSTED_STORED_CONTENT>>>"
 _EXTRA_LINE_SEPARATORS = (
     "\r\n",
@@ -613,6 +626,10 @@ _STRUCTURAL_TOP_KEYS = frozenset({"trust", "results", "later_related"})
 _POSITIONAL_HIT_KEYS = ("id", "observed_at", "kind")
 _EXCLUDED_HIT_KEYS = frozenset({"id", "observed_at", "kind", "content", "score"})
 _HEX32_ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")
+_ANY_CASE_ID_RE = re.compile(r"[0-9a-fA-F]{8,32}")
+#: An id, or most of one. A model that copies 32 characters can get one wrong.
+_LONG_ID_RE = re.compile(r"[0-9a-f]{9,40}")
+_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _SHORT_ID_MIN_LEN = 8
 _MAX_SHORT_SOURCES = 16
 _EARLIER_CHARS = 160
@@ -624,6 +641,33 @@ _EARLIER_NEXT = (
 _EARLIER_OTHER_KIND_NEXT = (
     "If this replaces possible_earlier, call memory_forget with its id. "
     "If both hold, do nothing."
+)
+_SQLITE_BUSY = 5
+_DAMAGED = (
+    "The memory database is damaged.",
+    "The user can find out more with 'mnemocore doctor'.",
+)
+_BUSY = ("The memory database is busy.", "Try again in a moment.")
+#: What happened and what helps, by SQLite's primary result code.
+_STORAGE_ERRORS = {
+    _SQLITE_BUSY: _BUSY,
+    6: _BUSY,
+    11: _DAMAGED,
+    13: (
+        "The disk with the memory database is full.",
+        "The user must free some space.",
+    ),
+    26: _DAMAGED,
+}
+_SQLITE_SAYS = (
+    ("is locked", _SQLITE_BUSY),
+    ("is malformed", 11),
+    ("is full", 13),
+    ("is not a database", 26),
+)
+_NEAR_ID_NOTE = (
+    "No memory has the requested id. This is the only one that starts with the same "
+    f"{_SHORT_ID_MIN_LEN} characters."
 )
 _TIMESTAMP_RENDER_KEYS = ("observed_at", "valid_from", "valid_to", "created_at")
 #: Boundaries, where the date alone can name the wrong day.
@@ -817,7 +861,7 @@ def _format_header_value(value: Any) -> str:
 def _format_content_lines(content: str) -> list[str]:
     if not content:
         return []
-    return [f"  {line}" for line in inert(content).split("\n")]
+    return [f"  {line}" for line in escape_tags(inert(content)).split("\n")]
 
 
 def _sources_of(entry: Mapping[str, Any]) -> list[str]:
@@ -1003,6 +1047,146 @@ def render_get_text(payload: Mapping[str, Any]) -> str:
         lines.extend(_format_content_lines(passage["content"]))
     lines.append(_SEARCH_FRAME_CLOSE)
     return "\n".join(lines)
+
+
+def _format_fields(payload: Mapping[str, Any], *omitted: str) -> str:
+    """Return *payload* without *omitted* as one line of ``key=value``."""
+    return " ".join(
+        f"{_format_header_value(str(key))}={_format_header_value(value)}"
+        for key, value in payload.items()
+        if key not in omitted
+    )
+
+
+def _without_silent(entry: Mapping[str, Any], *omitted: str) -> dict[str, Any]:
+    """Return *entry* without *omitted*, empty values and what the frame says."""
+    return {
+        key: value
+        for key, value in entry.items()
+        if key not in omitted
+        and value is not None
+        and value is not False
+        and value not in ("", [], {})
+        and (key, value) != ("trust", UNTRUSTED_CONTENT_TRUST_TAG)
+    }
+
+
+def render_history_text(
+    payload: Mapping[str, Any], *, id_map: Mapping[str, str] | None = None
+) -> str:
+    """Render a ``memory_history`` payload as framed plain text.
+
+    The versions stand first, each with its text below it, and then what happened
+    to this memory. The ids of the events, which no tool takes, are left out.
+    """
+    memory_id = payload["memory_id"]
+    versions = [
+        _without_silent(
+            node,
+            *(("valid_from",) if node["valid_from"] == node["observed_at"] else ()),
+        )
+        for node in payload["revision_chain"]
+    ]
+    events = [
+        _without_silent(
+            entry,
+            "id",
+            "event_id",
+            *(("memory_id",) if entry.get("memory_id") == memory_id else ()),
+        )
+        for entry in payload["history"]
+    ]
+    lines = [
+        _HISTORY_FRAME_OPEN,
+        _format_fields({"memory_id": memory_id, "count": payload["count"]}),
+    ]
+    for title, marks, entries in (
+        ("revision_chain", [f"[{at}]" for at in range(1, len(versions) + 1)], versions),
+        ("history", ["-"] * len(events), events),
+    ):
+        lines.append(f"{title}:")
+        times = {
+            key: _adaptive_time_map(entries, key) for key in _TIMESTAMP_RENDER_KEYS
+        }
+        for mark, entry in zip(marks, entries, strict=True):
+            lines += _render_entry_lines(mark, entry, id_map=id_map, time_maps=times)
+    lines.append(_SEARCH_FRAME_CLOSE)
+    return "\n".join(lines)
+
+
+def render_receipt_text(payload: Mapping[str, Any]) -> str:
+    """Render what a write answers: one line, and in a frame the text it names."""
+    if "content" in payload:  # The full format: a whole record.
+        return render_get_text(payload)
+    receipt = _format_fields(payload, "possible_earlier")
+    earlier = payload.get("possible_earlier")
+    if earlier is None:
+        return receipt
+    entry = _without_silent(earlier)
+    lines = [receipt, _EARLIER_FRAME_OPEN]
+    lines += _render_entry_lines("[possible_earlier]", entry)
+    return "\n".join((*lines, _SEARCH_FRAME_CLOSE))
+
+
+def render_blocks_text(payload: Mapping[str, Any]) -> str:
+    """Render one memory block, or a list of them, as framed plain text."""
+    lines = [_BLOCKS_FRAME_OPEN]
+    if "blocks" in payload:
+        lines.append(_format_fields({"count": payload["count"]}))
+    for block in payload.get("blocks", (payload,)):
+        entry = _without_silent(block, "scope_key", "value")
+        entry["content"] = block["value"]
+        lines += _render_entry_lines("[block]", entry)
+    lines.append(_SEARCH_FRAME_CLOSE)
+    return "\n".join(lines)
+
+
+def render_context_text(payload: Mapping[str, Any]) -> str:
+    """Render a compiled context: its counts, and the prompt with its own frames."""
+    counts = _format_fields(
+        payload, "stable_prefix", "dynamic_tail", "full_prompt", "scope", "trust"
+    )
+    return f"{counts}\n{payload['full_prompt']}"
+
+
+def _json_text(payload: Mapping[str, Any]) -> str:
+    return json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+    )
+
+
+def _bundle_text(payload: Mapping[str, Any]) -> str:
+    """Return an exported bundle as JSON that shows no stored tag or hidden sign.
+
+    It has no frame, because it is there to be saved and read back.
+    """
+    text = json.dumps(payload, separators=(",", ":"), allow_nan=False)
+    return text.replace("<", "\\u003c")
+
+
+#: How the compact format shows what the tools with stored text, and the writes, answer.
+#: ``memory_search`` and ``memory_history`` have short ids, which takes a lookup.
+_COMPACT_TEXT: dict[str, Callable[[Mapping[str, Any]], str]] = {
+    "memory_get": render_get_text,
+    "memory_compile_cache_context": render_context_text,
+    "memory_export": _bundle_text,
+    **dict.fromkeys(
+        (
+            "memory_remember",
+            "memory_supersede",
+            "memory_forget",
+            "memory_revalidate",
+            "memory_quarantine",
+            "memory_restore",
+        ),
+        render_receipt_text,
+    ),
+    **dict.fromkeys(
+        ("memory_blocks_list", "memory_block_append", "memory_block_replace"),
+        render_blocks_text,
+    ),
+}
+_COMPACT_TEXT_TOOLS = frozenset(_COMPACT_TEXT) | {"memory_search", "memory_history"}
 
 
 def _with_annotations(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1832,12 +2016,15 @@ def _tool_definitions(
     return _with_annotations(tools)
 
 
-_TOOL_ALLOWED_ARGS: dict[str, frozenset[str]] = {
-    tool["name"]: frozenset(tool["inputSchema"].get("properties", {}).keys())
+_TOOL_PROPERTIES: dict[str, dict[str, dict[str, Any]]] = {
+    tool["name"]: tool["inputSchema"].get("properties", {})
     for tool in (
         _tool_definitions(allow_write=True, allow_export=True, memory_review_mode="off")
         + _review_tool_definitions()
     )
+}
+_TOOL_ALLOWED_ARGS = {
+    name: frozenset(properties) for name, properties in _TOOL_PROPERTIES.items()
 }
 
 
@@ -1850,10 +2037,43 @@ def _parse_bool_arg(arguments: Mapping[str, Any], key: str, default: bool) -> bo
     return value
 
 
-def _parse_time_argument(arguments: Mapping[str, Any], key: str) -> str | None:
+def _parse_kind(value: Any) -> MemoryKind:
+    try:
+        return MemoryKind(value)
+    except ValueError:
+        kinds = ", ".join(kind.value for kind in MemoryKind)
+        raise ValueError(f"'kind' must be one of {kinds}") from None
+
+
+def _start_of_day(date: str) -> str:
+    """Return when the day *date*, ``2026-01-31``, starts where this computer is."""
+    midnight = datetime.fromisoformat(date)
+    try:
+        return midnight.astimezone().isoformat()
+    except (OSError, OverflowError):
+        # Windows knows no local time before 1970: take the offset of today.
+        return midnight.replace(tzinfo=utc_now().astimezone().tzinfo).isoformat()
+
+
+def _parse_time_argument(
+    arguments: Mapping[str, Any], key: str, *, or_date: bool = False
+) -> str | None:
+    """Return the time that *key* gives. A date alone can only say a start."""
     value = arguments.get(key)
-    if value is not None and (not isinstance(value, str) or not value.strip()):
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{key!r} must be an ISO-8601 string when provided")
+    try:
+        if or_date and _DATE_RE.fullmatch(value.strip()):
+            return _start_of_day(value.strip())
+        _timestamp_from_input(value, key)
+    except (ValidationError, ValueError):
+        raise ValueError(
+            f"{key!r} must be a timezone-aware ISO-8601 time, such as "
+            "2026-01-31T09:00:00+01:00"
+            + (", or a date, such as 2026-01-31" if or_date else "")
+        ) from None
     return value
 
 
@@ -1960,6 +2180,36 @@ class _MissingDatabase:
 
     def remove_stand_in(self) -> None:
         self._folder.cleanup()
+
+
+def _sqlite_code(error: BaseException | None) -> int | None:
+    """Return the primary SQLite result code behind *error*, if it has one."""
+    while error is not None:
+        if isinstance(error, sqlite3.Error):
+            code = getattr(error, "sqlite_errorcode", None)
+            if code is not None:
+                return int(code) & 0xFF
+            # Python 3.10 passes on only what SQLite says.
+            said = str(error)
+            return next((code for text, code in _SQLITE_SAYS if text in said), None)
+        if isinstance(error, OSError) and error.errno == errno.EDEADLK:
+            return _SQLITE_BUSY  # Another process kept the lock file.
+        error = error.__cause__
+    return None
+
+
+def _storage_error_text(error: Exception, tool_name: str) -> str:
+    """Say what a model can do about *error*, without a path or other detail.
+
+    A write is one transaction, and a failure after it is never raised, so an error
+    of these kinds means that nothing was saved.
+    """
+    said = _STORAGE_ERRORS.get(_sqlite_code(error) or 0)
+    if said is None:
+        return "Storage backend error"
+    what, advice = said
+    saved = " Nothing was saved." if tool_name in WRITE_TOOL_NAMES else ""
+    return f"{what}{saved} {advice}"
 
 
 class V3StdioMCPServer:
@@ -2163,6 +2413,11 @@ class V3StdioMCPServer:
         except (AgentMemoryError, sqlite3.Error):
             return False
 
+    async def _empty_scope_fields(self) -> dict[str, Any]:
+        """Tell a search that found nothing apart from a scope that holds nothing."""
+        stats = await collect_stats(self._memory, self._scope)
+        return {} if stats["total"] else {"scope_empty": True}
+
     def list_tools(self) -> list[dict[str, Any]]:
         return _tool_definitions(
             allow_write=self._allow_write,
@@ -2183,6 +2438,21 @@ class V3StdioMCPServer:
         ]
         id_map = await self._memory.unique_short_ids(shown_ids(entries))
         return render_search_text(payload, id_map=id_map)
+
+    async def render_compact(self, tool_name: str, payload: Mapping[str, Any]) -> str:
+        """Return the text that stdio sends for *payload* in the compact format.
+
+        For in-process hosts that send the answers of :meth:`call_tool` to a model.
+        Stored text comes escaped, in a frame that says that it is data.
+        """
+        if tool_name == "memory_search":
+            return await self.render_compact_search(payload)
+        if tool_name == "memory_history":
+            id_map = await self._memory.unique_short_ids(
+                shown_ids(payload["revision_chain"])
+            )
+            return render_history_text(payload, id_map=id_map)
+        return _COMPACT_TEXT.get(tool_name, _json_text)(payload)
 
     async def _stats_payload(self) -> dict[str, Any]:
         stats = await collect_stats(self._memory, self._scope)
@@ -2287,20 +2557,110 @@ class V3StdioMCPServer:
             raise PermissionError(error)
 
     async def _resolve_memory_id(self, memory_id: Any) -> str:
-        """Resolve a unique 8..31-char lowercase hex prefix in the bound scope."""
+        """Resolve an id, in any case, or a unique 8..31-char hex prefix of one."""
+        if (
+            isinstance(memory_id, str)
+            and _ANY_CASE_ID_RE.fullmatch(memory_id)
+            and memory_id != memory_id.lower()
+            # An imported memory can have capitals in its id.
+            and not await self._is_stored(memory_id)
+        ):
+            memory_id = memory_id.lower()
         return await self._memory.resolve_id_prefix(memory_id)
+
+    async def _is_stored(self, memory_id: str) -> bool:
+        try:
+            await self._memory.get(
+                memory_id, include_forgotten=True, include_quarantined=True
+            )
+        except MemoryNotFoundError:
+            return False
+        return True
+
+    async def _near_id(self, memory_id: Any) -> str | None:
+        """Return the one readable memory that *memory_id* is probably a slip for.
+
+        It starts with the same 8 characters. An id that is right, but whose memory
+        cannot be read, gives ``None``: nothing may hint at a hidden memory.
+        """
+        asked = memory_id.lower() if isinstance(memory_id, str) else ""
+        if not _LONG_ID_RE.fullmatch(asked):
+            return None
+        try:
+            near = await self._memory.resolve_id_prefix(asked[:_SHORT_ID_MIN_LEN])
+            if near.startswith(asked):
+                return None
+            await self._memory.get(near)
+        except (MemoryNotFoundError, ValueError):  # Hidden or none, or several.
+            return None
+        return near
+
+    async def _near_id_hint(self, arguments: Mapping[str, Any]) -> str | None:
+        """Name the memory that an id in *arguments* is probably a slip for."""
+        for name, value in arguments.items():
+            if name not in ID_ARGUMENTS:
+                continue
+            for asked in value if isinstance(value, list) else [value]:
+                near = await self._near_id(asked)
+                if near is not None:
+                    return (
+                        f"Only {near[:_SHORT_ID_MIN_LEN]} starts with the same "
+                        f"{_SHORT_ID_MIN_LEN} characters as {asked!r}. Read it with "
+                        "memory_get, and use its id if it is the one you mean."
+                    )
+        return None
+
+    def _read_arguments(
+        self, tool_name: str, arguments: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Return *arguments* as the schema of the tool has them, or refuse a name."""
+        properties = _TOOL_PROPERTIES[tool_name]
+        unknown = sorted(arguments.keys() - properties.keys())
+        if unknown:
+            listed = {tool["name"]: tool["inputSchema"] for tool in self.list_tools()}
+            shown = listed.get(tool_name, {}).get("properties", properties)
+            raise ValueError(unknown_arguments(tool_name, unknown, list(shown)))
+        return read_arguments(tool_name, arguments, properties)
+
+    async def _downstream_fields(
+        self,
+        memory_id: str,
+        *,
+        replaced_by: str | None = None,
+        merged_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Name the memories that a change to *memory_id* puts in doubt.
+
+        The change is stored when this runs, so a failure must not look like one of it.
+        """
+        try:
+            found = await collect_active_downstream(
+                self._memory, memory_id, replaced_by=replaced_by, merged_id=merged_id
+            )
+        except (AgentMemoryError, sqlite3.Error):
+            return {"downstream_checked": False}
+        return downstream_notice_fields(found)
 
     async def call_tool(
         self, name: str, arguments: Mapping[str, Any]
     ) -> dict[str, Any]:
+        """Run one tool and return its answer.
+
+        Values are read by the tool's schema first, so ``"10"`` is a limit of 10.
+        """
         self._ensure_tool_allowed(name)
-        allowed_keys = _TOOL_ALLOWED_ARGS.get(name)
-        if allowed_keys is not None:
-            unknown = sorted(set(arguments.keys()) - allowed_keys)
-            if unknown:
-                raise ValueError(
-                    f"Unknown argument(s) for {name}: {', '.join(unknown)}"
-                )
+        arguments = self._read_arguments(name, arguments)
+        try:
+            return await self._run_tool(name, arguments)
+        except MemoryNotFoundError as error:
+            hint = await self._near_id_hint(arguments)
+            if hint is None:
+                raise
+            raise MemoryNotFoundError(f"{error}. {hint}") from error
+
+    async def _run_tool(
+        self, name: str, arguments: Mapping[str, Any]
+    ) -> dict[str, Any]:
         if name == "memory_search":
             query = arguments.get("query")
             if not isinstance(query, str) or not query.strip():
@@ -2313,7 +2673,7 @@ class V3StdioMCPServer:
             ):
                 raise ValueError("'limit' must be an integer between 1 and 100")
             kind_raw = arguments.get("kind")
-            kind_filter = MemoryKind(kind_raw) if kind_raw is not None else None
+            kind_filter = _parse_kind(kind_raw) if kind_raw is not None else None
             use_abstention = _parse_bool_arg(arguments, "abstention", False)
             hidden_ids: set[str] | None = None
             if self._model_id:
@@ -2373,6 +2733,7 @@ class V3StdioMCPServer:
             # Read before the next await: another call may search meanwhile.
             observability = asdict(self._runtime.last_retrieval_observability)
             hits = response.results
+            empty_fields = {} if hits else await self._empty_scope_fields()
             later = await self._runtime.find_later(
                 self._scope,
                 query,
@@ -2425,6 +2786,7 @@ class V3StdioMCPServer:
                 return {
                     "trust": UNTRUSTED_CONTENT_TRUST_TAG,
                     "count": len(kept_hits),
+                    **empty_fields,
                     **({"omitted_tail": omitted_tail} if omitted_tail else {}),
                     **({"score_kind": RRF_SCORE_KIND} if reformulations else {}),
                     "results": kept_hits,
@@ -2437,6 +2799,7 @@ class V3StdioMCPServer:
                 "scope": serialize_scope(self._scope),
                 "trust": UNTRUSTED_CONTENT_TRUST_TAG,
                 "count": len(hits),
+                **empty_fields,
                 "query_count": 1 + len(reformulations),
                 **({"weak_match": True} if response.weak_match else {}),
                 "score_kind": RRF_SCORE_KIND if reformulations else "hybrid",
@@ -2462,17 +2825,26 @@ class V3StdioMCPServer:
                 arguments.get("max_depth", DEFAULT_MAX_LINEAGE_DEPTH),
                 "'max_depth'",
             )
-            record = await self._memory.get(
-                resolved_id,
-                include_forgotten=include_forgotten,
-                include_quarantined=include_quarantined,
-            )
+            asked: dict[str, Any] = {}
+            try:
+                record = await self._memory.get(
+                    resolved_id,
+                    include_forgotten=include_forgotten,
+                    include_quarantined=include_quarantined,
+                )
+            except MemoryNotFoundError:
+                near = await self._near_id(resolved_id)
+                if near is None:
+                    raise
+                record = await self._memory.get(near)
+                asked = {"requested_id": resolved_id, "note": _NEAR_ID_NOTE}
             revisions = await fetch_source_revisions(
                 self._memory, [record.id], max_depth=max_depth
             )
             payload = serialize_record(record, source_revision=revisions.get(record.id))
             if self._response_format == "compact":
                 payload = compact_record(payload)
+            payload.update(asked)
             return _part_of(
                 payload,
                 arguments.get("offset", 0),
@@ -2595,9 +2967,9 @@ class V3StdioMCPServer:
             if not isinstance(content, str) or not content.strip():
                 raise ValueError("'content' must be a non-empty string")
             kind_str = arguments.get("kind", MemoryKind.OBSERVATION.value)
-            kind = MemoryKind(kind_str)
+            kind = _parse_kind(kind_str)
             metadata, confidence, idempotency_key = _parse_write_arguments(arguments)
-            valid_from = _parse_time_argument(arguments, "valid_from")
+            valid_from = _parse_time_argument(arguments, "valid_from", or_date=True)
             valid_to = _parse_time_argument(arguments, "valid_to")
             raw_source_ids = arguments.get("source_ids")
             source_ids: list[str] | None = None
@@ -2724,16 +3096,12 @@ class V3StdioMCPServer:
                     confidence=confidence,
                     idempotency_key=idempotency_key,
                 )
-            downstream = await collect_active_downstream(
-                self._memory,
-                resolved_id,
-                replaced_by=record.id,
-                merged_id=replacement_id,
-            )
             return {
                 **self._receipt(record),
                 "superseded_id": resolved_id,
-                **downstream_notice_fields(downstream),
+                **await self._downstream_fields(
+                    resolved_id, replaced_by=record.id, merged_id=replacement_id
+                ),
             }
 
         if name == "memory_forget":
@@ -2748,10 +3116,9 @@ class V3StdioMCPServer:
                         "'reason' must be a non-empty string when provided"
                     )
             record = await self._memory.forget(resolved_id, reason=reason)
-            downstream = await collect_active_downstream(self._memory, resolved_id)
             return {
                 **self._receipt(record),
-                **downstream_notice_fields(downstream),
+                **await self._downstream_fields(resolved_id),
             }
 
         if name == "memory_record_outcome":
@@ -2804,11 +3171,13 @@ class V3StdioMCPServer:
                 agent_id=self._scope.agent_id,
                 idempotency_key=idempotency_key,
             )
-            stats = await self._memory.utility_stats(resolved_id)
-            return {
-                "recorded": recorded,
-                "stats": serialize_utility_stats(stats),
-            }
+            try:
+                stats = serialize_utility_stats(
+                    await self._memory.utility_stats(resolved_id)
+                )
+            except (AgentMemoryError, sqlite3.Error):
+                stats = None  # The outcome is recorded all the same.
+            return {"recorded": recorded, "stats": stats}
 
         if name == "memory_block_append":
             label = arguments.get("label")
@@ -2859,10 +3228,9 @@ class V3StdioMCPServer:
             if not isinstance(reason, str) or not reason.strip():
                 raise ValueError("'reason' must be a non-empty string")
             record = await self._memory.quarantine(resolved_id, reason=reason)
-            downstream = await collect_active_downstream(self._memory, resolved_id)
             return {
-                **serialize_record(record),
-                **downstream_notice_fields(downstream),
+                **self._receipt(record),
+                **await self._downstream_fields(resolved_id),
             }
 
         if name == "memory_restore":
@@ -2877,7 +3245,7 @@ class V3StdioMCPServer:
                         "'reason' must be a non-empty string when provided"
                     )
             record = await self._memory.restore(resolved_id, reason=reason)
-            return serialize_record(record)
+            return self._receipt(record)
 
         if name == "memory_revalidate":
             memory_id = arguments.get("memory_id")
@@ -2934,8 +3302,8 @@ class V3StdioMCPServer:
                 await self._resolve_memory_id(arguments.get("source_id")),
                 await self._resolve_memory_id(arguments.get("target_id")),
                 arguments.get("relation_type"),
-                valid_from=arguments.get("valid_from"),
-                valid_to=arguments.get("valid_to"),
+                valid_from=_parse_time_argument(arguments, "valid_from", or_date=True),
+                valid_to=_parse_time_argument(arguments, "valid_to"),
                 confidence=arguments.get("confidence", 1.0),
             )
             return rel.to_dict()
@@ -3111,46 +3479,19 @@ class V3StdioMCPServer:
             if access_error is not None:
                 return _jsonrpc_error(req_id, -32601, access_error)
 
-            allowed_keys = _TOOL_ALLOWED_ARGS.get(tool_name)
-            if allowed_keys is not None:
-                unknown = sorted(set(arguments.keys()) - allowed_keys)
-                if unknown:
-                    return _jsonrpc_result(
-                        req_id,
-                        {
-                            "content": [
-                                {
-                                    "type": "text",
-                                    "text": (
-                                        f"Unknown argument(s) for {tool_name}: "
-                                        f"{', '.join(unknown)}"
-                                    ),
-                                }
-                            ],
-                            "isError": True,
-                        },
-                    )
-            if tool_name == "memory_record_outcome" and "source" in arguments:
-                raw_source = arguments.get("source")
-                if raw_source != OutcomeSource.ONLINE.value:
-                    return _jsonrpc_result(
-                        req_id,
-                        {
-                            "content": [
-                                {
-                                    "type": "text",
-                                    "text": (
-                                        f"Disallowed outcome source {raw_source!r}: "
-                                        "ordinary MCP outcome reports support 'online' only"
-                                    ),
-                                }
-                            ],
-                            "isError": True,
-                        },
-                    )
             try:
+                arguments = self._read_arguments(tool_name, arguments)
                 await self._look_for_database()
                 result_payload = await self.call_tool(tool_name, arguments)
+                # Only memory_search lets a call choose its format.
+                compact = tool_name in _COMPACT_TEXT_TOOLS and (
+                    arguments.get("response_format", self._response_format) == "compact"
+                )
+                text = (
+                    await self.render_compact(tool_name, result_payload)
+                    if compact
+                    else _json_text(result_payload)
+                )
             except (StorageError, sqlite3.Error) as exc:
                 print(
                     f"Storage error in MCP tool {tool_name!r}: {exc}",
@@ -3159,65 +3500,33 @@ class V3StdioMCPServer:
                 return _jsonrpc_result(
                     req_id,
                     {
-                        "content": [{"type": "text", "text": "Storage backend error"}],
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": _storage_error_text(exc, tool_name),
+                            }
+                        ],
                         "isError": True,
                     },
                 )
             except (AgentMemoryError, OverflowError, TypeError, ValueError) as exc:
+                # It can quote what is stored, such as the agent that owns a block.
+                said = escape_tags(inert(str(exc)))
                 return _jsonrpc_result(
                     req_id,
                     {
-                        "content": [{"type": "text", "text": str(exc)}],
+                        "content": [{"type": "text", "text": said}],
                         "isError": True,
                     },
                 )
-            if (
-                tool_name == "memory_search"
-                and arguments.get("response_format", self._response_format) == "compact"
-            ):
-                # Claude Code, Codex and VS Code show the model structuredContent
-                # and drop the text next to it, and with it the frame and the
-                # escaping. So the framed text goes alone.
-                return _jsonrpc_result(
-                    req_id,
-                    {
-                        "content": [
-                            {
-                                "type": "text",
-                                "text": await self.render_compact_search(
-                                    result_payload
-                                ),
-                            }
-                        ],
-                        "isError": False,
-                    },
-                )
-            if tool_name == "memory_get" and self._response_format == "compact":
-                return _jsonrpc_result(
-                    req_id,
-                    {
-                        "content": [
-                            {"type": "text", "text": render_get_text(result_payload)}
-                        ],
-                        "isError": False,
-                    },
-                )
-            text_content = json.dumps(
-                result_payload,
-                ensure_ascii=False,
-                separators=(",", ":"),
-                allow_nan=False,
-            )
+            # Claude Code, Codex and VS Code show the model structuredContent and drop
+            # the text next to it, and with it the frame and the escaping. So framed
+            # text goes alone.
             return _jsonrpc_result(
                 req_id,
                 {
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": text_content,
-                        }
-                    ],
-                    "structuredContent": result_payload,
+                    "content": [{"type": "text", "text": text}],
+                    **({} if compact else {"structuredContent": result_payload}),
                     "isError": False,
                 },
             )
@@ -3235,7 +3544,7 @@ class V3StdioMCPServer:
                 last_framing = exc.framing
                 write_framed_message(
                     writer,
-                    _jsonrpc_error(None, -32600, str(exc)),
+                    _jsonrpc_error(exc.request_id, -32600, str(exc)),
                     framing=exc.framing,
                 )
                 if exc.fatal:
@@ -3446,8 +3755,11 @@ def build_parser() -> argparse.ArgumentParser:
         choices=RESPONSE_FORMATS,
         default=DEFAULT_RESPONSE_FORMAT,
         help=(
-            "Default memory_search payload; 'compact' leaves out values at their "
-            f"default and metadata (default: {DEFAULT_RESPONSE_FORMAT})."
+            "What the model gets. 'compact': short text, with stored text escaped and "
+            "marked as data, for memory_search, memory_get, memory_history, the "
+            "blocks, the compiled context and writes, without values at their "
+            "default. 'full': exact JSON with every field, for programs "
+            f"(default: {DEFAULT_RESPONSE_FORMAT})."
         ),
     )
     parser.add_argument(
