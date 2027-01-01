@@ -61,7 +61,7 @@ To keep assisted memory review strictly bounded:
 
 [`recall-hook.example.json`](recall-hook.example.json) makes Codex search the memory for each prompt and give the matches to the model before it starts. It is separate from the review above, **experimental**, and off until you add it. The [plugin](../../docs/AGENT_MEMORY_INTEGRATIONS.md#2-plugins) has it already; use the example if you installed MnemoCore with `pip`, and not both.
 
-1. Install MnemoCore 9.0.0 or later so that `mnemocore` is on `PATH`.
+1. Install MnemoCore 9.0.0 or later so that `mnemocore` is on `PATH`. Windows can refuse to start that program, because it is not signed. Then write `python -I -m mnemocore` in its place, if `python` on `PATH` is the one that you installed it in.
 2. Merge the example into `.codex/hooks.json` in a trusted project, or into `~/.codex/hooks.json` for all projects.
 3. Keep the command as it is, with `; exit 0` at the end. **A hook that ends with exit code 2 makes Codex reject the prompt**, and MnemoCore before 8.0.0, which does not know the command, ends that way. Codex ignores `args` in a hook.
 4. Start Codex, review the new hook with `/hooks` and trust it. Codex skips new and changed hooks until you do.
