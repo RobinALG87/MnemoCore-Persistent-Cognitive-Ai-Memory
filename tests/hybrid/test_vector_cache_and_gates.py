@@ -20,7 +20,6 @@ from mnemocore.hybrid.fts_index import ScopedFTSIndex
 from mnemocore.hybrid.retrieval import (
     AbstentionConfig,
     BinaryHDV,
-    DeterministicHybridRetriever,
     HybridRetriever,
     evaluate_abstention,
     informative_query_coverage,
@@ -148,9 +147,7 @@ def test_vector_cache_gives_exact_parity_and_reuses_vectors_across_queries(
     ]
 
     retriever = HybridRetriever(fusion_mode=fusion_mode)
-    det_retriever = DeterministicHybridRetriever()
     cache = ScopedHDVCache(scope)
-    det_cache = ScopedHDVCache(scope)
 
     queries = [
         "Beacon API gateway TLS port 8443",
@@ -169,10 +166,6 @@ def test_vector_cache_gives_exact_parity_and_reuses_vectors_across_queries(
             )
             assert cached == uncached
 
-            det_uncached = det_retriever.retrieve(req, records)
-            det_cached = det_retriever.retrieve(req, records, vector_cache=det_cache)
-            assert det_cached == det_uncached
-
             if idx == 0:
                 assert cache.stats().misses == 3
                 assert cache.stats().hits == 0
@@ -181,13 +174,11 @@ def test_vector_cache_gives_exact_parity_and_reuses_vectors_across_queries(
                 assert cache.stats().misses == 3
                 assert cache.stats().hits == 3 * idx
 
-    # Foreign cache scope raises ExactScopeError on both retrievers.
+    # Foreign cache scope raises ExactScopeError.
     foreign_cache = ScopedHDVCache(foreign)
     req = RetrievalRequest(scope=scope, query="Beacon TLS", limit=5)
     with pytest.raises(ExactScopeError):
         retriever.retrieve_with_abstention(req, records, vector_cache=foreign_cache)
-    with pytest.raises(ExactScopeError):
-        det_retriever.retrieve(req, records, vector_cache=foreign_cache)
 
 
 def test_vector_cache_sync_with_forget_and_supersede(tmp_path) -> None:

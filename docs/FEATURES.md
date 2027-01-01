@@ -6,12 +6,12 @@ This page lists what MnemoCore does, split by stability. The README is the short
 
 | Tier | Where it lives | Promise |
 | --- | --- | --- |
-| **Stable** | Names exported from `mnemocore` (`len(mnemocore.__all__) == 120`, pinned by `tests/agent_memory/test_top_level_exports.py`), the `mnemocore-v3` CLI, the `mnemocore-mcp` stdio server, the `create_v3_app` REST layer, `mnemocore.integrations` and `mnemocore.onboarding` | Semantic versioning. A shipped surface calls the feature at runtime, or it is core storage and retrieval. |
-| **Experimental** | `mnemocore.experimental` (36 names) | No semver promise. Implemented and tested, but no shipped surface calls these at runtime. They may change or be removed in any minor release. Their continued existence is decided by benchmark evidence. |
+| **Stable** | Names exported from `mnemocore` (`len(mnemocore.__all__) == 119`, pinned by `tests/agent_memory/test_top_level_exports.py`), the `mnemocore-v3` CLI, the `mnemocore-mcp` stdio server, the `create_v3_app` REST layer, `mnemocore.integrations` and `mnemocore.onboarding` | Semantic versioning. A shipped surface calls the feature at runtime, or it is core storage and retrieval. |
+| **Experimental** | `mnemocore.experimental` (30 names) | No semver promise. Implemented and tested, but no shipped surface calls these at runtime. They may change or be removed in any minor release. Their continued existence is decided by benchmark evidence. |
 
 The experimental contract is written in the module docstring of [`src/mnemocore/experimental.py`](../src/mnemocore/experimental.py). The real implementations stay in `mnemocore.hybrid` and `mnemocore.agent_memory`; `mnemocore.experimental` is the one supported place to import them from.
 
-Importing an experimental name from the top-level package (for example `from mnemocore import run_sleep_cycle`) still works for one release but emits a `DeprecationWarning` that points to `mnemocore.experimental`. `dir(mnemocore)` still equals `mnemocore.__all__`. Both behaviors are asserted in `tests/agent_memory/test_top_level_exports.py`.
+The top-level package no longer resolves experimental names (9.0); use `from mnemocore.experimental import run_sleep_cycle`. `dir(mnemocore)` equals `mnemocore.__all__`. Both behaviors are asserted in `tests/agent_memory/test_top_level_exports.py`.
 
 MnemoCore `8.x` is classified as `Development Status :: 5 - Production/Stable` on PyPI for the stable surface above (single-machine local/embedded use with explicit scopes and backups). Experimental modules under `mnemocore.experimental` remain outside semantic versioning and follow the historical no-stability caveats in [BETA_POLICY.md](BETA_POLICY.md).
 
@@ -74,7 +74,7 @@ MnemoCore `8.x` is classified as `Development Status :: 5 - Production/Stable` o
 
 ## Experimental features (`mnemocore.experimental`)
 
-Import from `mnemocore.experimental`. None of these 36 names is called by a shipped surface at runtime, none is covered by semantic versioning, and **no experimental group may perform silent LLM writes**.
+Import from `mnemocore.experimental`. None of these 30 names is called by a shipped surface at runtime, none is covered by semantic versioning, and **no experimental group may perform silent LLM writes**.
 
 ### Experimental decision matrix (wire / park / remove)
 
@@ -87,6 +87,5 @@ The table below mirrors `mnemocore.experimental.EXPERIMENTAL_GROUP_DECISIONS` (e
 | Utility readers and verifier receipts | `ContextualUtilityScore`, `verdict_from_checks`, `verdict_from_tests`, `ReceiptError` | `agent_memory/utility` | `park` | Hierarchical Bayesian shrinkage score and deterministic check/test verdict helpers; zero online ranking weight. Tested in `tests/agent_memory/test_utility_and_checks.py` and `tests/hybrid/test_utility_ranking.py`. | Promote only alongside verified host-harness callers; never weight unverified online outcomes in ranking. |
 | Conformal risk control | `calibrate_conformal_threshold`, `apply_conformal_gate`, `ConformalCalibrationSample`, `ConformalThresholdResult`, `DEFAULT_THRESHOLD_GRID` | `hybrid/conformal` | `park` | Distribution-free threshold calibration with finite-sample bound. Tested in `tests/hybrid/test_conformal.py`. | Wire only after measuring abstention impact against the pinned `v7.1.0` baseline without moving calibrated top-score abstention unintentionally. |
 | Contradiction detection | `detect_contradictions`, `find_contradictions`, `ContradictionConfig`, `ContradictionCandidate` | `agent_memory/conflicts` | `park` | Zero-LLM write-time candidate detector behind opt-in `AdmissionConfig.detect_contradictions` (default off). Tested in `tests/agent_memory/test_conflicts_and_admission.py`. | Benchmark false-positive/false-negative supersession rates on real corpora before enabling on shipped surfaces. |
-| Alternative retriever and projections | `DeterministicHybridRetriever`, `MemoryTier`, `TierProjection`, `GraphProjection`, `rebuild_tier_projection`, `rebuild_graph_projection` | `hybrid/retrieval` | `remove` | Superseded by `HybridRetriever`, `ScopedGraphIndex`, and `ScopedProjectionStore`. Tested in `tests/hybrid/test_projections.py` and `tests/hybrid/test_latest_revision_everywhere.py`. | Scheduled for removal in a future release unless a benchmark demonstrates a capability not covered by `HybridRetriever` and `ScopedProjectionStore`. |
 
 Experimental features are kept only while governed by an explicit decision above and backed by tests. See [ROADMAP.md](ROADMAP.md) and [BETA_POLICY.md](BETA_POLICY.md).

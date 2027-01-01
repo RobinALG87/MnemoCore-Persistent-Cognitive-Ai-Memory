@@ -318,73 +318,6 @@ class BinaryHDV:
         return cls.similarity_from_vectors(cls.encode(left), cls.encode(right))
 
 
-class DeterministicHybridRetriever:
-    """Exact-scope union of HDV and lexical candidates with hybrid ranking.
-
-    Experimental: no shipped surface calls this; may change or be removed in any minor release (see ``mnemocore.experimental``).
-    """
-
-    def retrieve(
-        self,
-        request: RetrievalRequest,
-        records: Iterable[MemoryRecord],
-        *,
-        vector_cache: ScopedHDVCache | None = None,
-    ) -> tuple[HybridRecallResult, ...]:
-        if vector_cache is not None and vector_cache.scope != request.scope:
-            raise ExactScopeError(
-                "vector_cache scope does not match the retrieval request scope"
-            )
-        # Deduplicate keeping the latest revision per ID BEFORE is_retrievable()
-        # so a newer quarantined/forgotten revision suppresses an older active
-        # copy regardless of the order the caller supplied the snapshots in.
-        latest_scoped = dedupe_latest_revisions(
-            memory for memory in records if memory.scope == request.scope
-        )
-
-        query_has_features = bool(_hdv_features(request.query))
-        query_hdv = BinaryHDV.encode(request.query) if query_has_features else 0
-        query_tokens = _token_set(request.query)
-        candidates: dict[str, HybridRecallResult] = {}
-        for memory in latest_scoped.values():
-            if not is_retrievable(memory):
-                continue
-            if query_has_features:
-                record_hdv = (
-                    vector_cache.get_or_encode(memory, encode=BinaryHDV.encode)
-                    if vector_cache is not None
-                    else BinaryHDV.encode(memory.content)
-                )
-                hdv_score = BinaryHDV.similarity_from_vectors(query_hdv, record_hdv)
-            else:
-                hdv_score = 0.0
-            lexical_score = _lexical_similarity_cached(
-                query_tokens, memory, vector_cache
-            )
-            hybrid_score = (lexical_score + hdv_score) / 2.0
-            result = HybridRecallResult(
-                memory=memory,
-                lexical_score=lexical_score,
-                hdv_score=hdv_score,
-                score=hybrid_score,
-            )
-            if hdv_score >= _HDV_MINIMUM_SIMILARITY:
-                candidates[memory.id] = result
-            if lexical_score > 0.0:
-                candidates[memory.id] = result
-
-        results = list(candidates.values())
-        results.sort(
-            key=lambda result: (
-                -result.score,
-                -result.hdv_score,
-                -result.lexical_score,
-                newest_first(result.memory),
-            )
-        )
-        return tuple(results[: request.limit])
-
-
 @dataclass(frozen=True, slots=True)
 class AbstentionConfig:
     """Deterministic channel-specific score-shape abstention thresholds.
@@ -606,8 +539,6 @@ class HybridRetrievalResponse:
 
 
 FusionMode = Literal["convex", "rrf"]
-StrategyBoostLevel = Literal["low", "normal", "high"]
-
 _STRATEGY_BOOST_DIVISORS: dict[str, float] = {
     "low": 0.5,
     "normal": 1.0,

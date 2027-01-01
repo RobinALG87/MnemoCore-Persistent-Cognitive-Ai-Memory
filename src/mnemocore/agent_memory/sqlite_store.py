@@ -63,9 +63,7 @@ from .sqlite_provenance import (
     _trace_downstream_sqlite,
 )
 from .sqlite_rebuild import _rebuild
-from .sqlite_recall import _apply_hdv_rerank as _recall_apply_hdv_rerank
 from .sqlite_recall import _lexical_candidates, _recall
-from .sqlite_recall import _rows_to_recall_results as _recall_rows_to_recall_results
 from .sqlite_relations import (
     MemoryRelation,
     add_relation_sync,
@@ -336,38 +334,6 @@ def _compile_context_sqlite(
     except sqlite3.Error as error:
         raise StorageError(f"Failed to compile context in {path}: {error}") from error
     return (results_by_level, revisions)
-
-
-def _apply_hdv_rerank(
-    query: str,
-    rows: list[sqlite3.Row],
-) -> list[sqlite3.Row]:
-    return _recall_apply_hdv_rerank(
-        query,
-        rows,
-        fingerprint_fn=fingerprint_similarity,
-    )
-
-
-def _rows_to_recall_results(
-    path: Path,
-    rows: list[sqlite3.Row],
-    evidence_ids: Mapping[str, tuple[str, ...]],
-    limit: int,
-    *,
-    query: Optional[str] = None,
-    use_hdv_rerank: bool = False,
-) -> list[RecallResult]:
-    return _recall_rows_to_recall_results(
-        path,
-        rows,
-        evidence_ids,
-        limit,
-        query=query,
-        use_hdv_rerank=use_hdv_rerank,
-        fingerprint_fn=fingerprint_similarity,
-        row_to_record_fn=_row_to_lifecycle_record,
-    )
 
 
 class SQLiteMemoryStore:
@@ -1350,12 +1316,10 @@ class SQLiteMemoryStore:
 
 __all__ = [
     "SQLiteMemoryStore",
-    "_apply_hdv_rerank",
     "_canonical_json",
     "_connect",
     "_initialize_schema",
     "_row_to_lifecycle_record",
-    "_rows_to_recall_results",
     "_thaw_json",
     "fingerprint_similarity",
 ]

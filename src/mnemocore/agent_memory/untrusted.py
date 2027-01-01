@@ -72,12 +72,6 @@ _MEMORY_BLOCK_TAG_RE = re.compile(
     r"<\s*(?:/\s*)?M\s*E\s*M\s*O\s*R\s*Y\s*(?:_\s*)?B\s*L\s*O\s*C\s*K\b[^>]*>",
     re.IGNORECASE,
 )
-_CACHE_BREAKPOINT_RE = re.compile(
-    r"<!--(?:(?!<!--|--!?>)[\s\S])*?"
-    r"m\s*n\s*e\s*m\s*o\s*c\s*o\s*r\s*e"
-    r"(?:(?!<!--|--!?>)[\s\S])*?--!?>",
-    re.IGNORECASE,
-)
 _HTML_COMMENT_RE = re.compile(r"<!--(?:(?!<!--)[\s\S])*?--!?>")
 _MNEMOCORE_DIRECTIVE_RE = re.compile(
     r"m\s*n\s*e\s*m\s*o\s*c\s*o\s*r\s*e",

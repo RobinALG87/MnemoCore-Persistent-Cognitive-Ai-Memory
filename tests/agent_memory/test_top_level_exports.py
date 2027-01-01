@@ -26,7 +26,6 @@ from mnemocore import (
     AgentMemory,
     HybridMemoryRuntime,
     HybridRetriever,
-    Memory,
     MemoryKind,
     MemoryRecord,
     MemoryScope,
@@ -66,7 +65,6 @@ from mnemocore.hybrid import dream as dream_mod
 from mnemocore.hybrid import dream_providers as dream_providers_mod
 from mnemocore.hybrid import fts_index as fts_mod
 from mnemocore.hybrid import graph_builder as graph_builder_mod
-from mnemocore.hybrid import projections as projections_mod
 from mnemocore.hybrid import query_parser as query_parser_mod
 from mnemocore.hybrid import retrieval as retrieval_mod
 from mnemocore.hybrid import runtime as runtime_mod
@@ -76,8 +74,7 @@ from mnemocore.hybrid import vector_cache as vector_cache_mod
 from mnemocore.hybrid.contracts import RetrievalRequest
 
 # Names that no shipped surface calls. They left ``mnemocore.__all__`` in v7 and
-# live in ``mnemocore.experimental``; top-level access still resolves for one
-# release but warns.
+# live in ``mnemocore.experimental``; the top level stopped resolving them in v9.
 EXPERIMENTAL_FROM_TOP_LEVEL = frozenset(
     {
         "ConformalCalibrationSample",
@@ -99,7 +96,7 @@ EXPERIMENTAL_FROM_TOP_LEVEL = frozenset(
         "verdict_from_tests",
     }
 )
-STABLE_TOP_LEVEL_EXPORT_COUNT = 120
+STABLE_TOP_LEVEL_EXPORT_COUNT = 119
 
 
 def test_top_level_exports_identity_and_all() -> None:
@@ -219,10 +216,7 @@ def test_top_level_exports_identity_and_all() -> None:
             assert name not in mnemocore.__all__, name
             assert name not in dir(mnemocore), name
             assert getattr(experimental_pkg, name) is target, name
-            with pytest.warns(
-                DeprecationWarning, match=f"mnemocore.{name} is experimental"
-            ):
-                assert getattr(mnemocore, name) is target
+            assert not hasattr(mnemocore, name), name
             continue
         assert name in mnemocore.__all__
         assert getattr(mnemocore, name) is target
@@ -311,9 +305,7 @@ def test_top_level_exports_identity_and_all() -> None:
     ):
         assert name in agent_memory_pkg.__all__
         assert getattr(agent_memory_pkg, name) is expected[name]
-    assert "Memory" in mnemocore.__all__
     assert "__version__" in mnemocore.__all__
-    assert "Memory" in dir(mnemocore)
 
 
 def test_export_surface_is_consistent_across_both_levels() -> None:
@@ -390,12 +382,9 @@ def test_stable_top_level_surface_is_pinned_and_free_of_experimental_names() -> 
         mnemocore.definitely_not_a_name
 
 
-def test_from_import_of_moved_name_warns_but_still_works() -> None:
-    with pytest.warns(
-        DeprecationWarning, match="import it from mnemocore.experimental"
-    ):
-        from mnemocore import run_sleep_cycle
-    assert run_sleep_cycle is sleep_mod.run_sleep_cycle
+def test_names_retired_in_v9_are_gone_from_the_top_level() -> None:
+    for name in (*EXPERIMENTAL_FROM_TOP_LEVEL, "Memory"):
+        assert not hasattr(mnemocore, name), name
 
 
 def test_experimental_module_contract_and_identity() -> None:
@@ -411,7 +400,6 @@ def test_experimental_module_contract_and_identity() -> None:
 
     # Real implementations stay in their original modules.
     real = {
-        "DeterministicHybridRetriever": retrieval_mod.DeterministicHybridRetriever,
         "DreamLedger": dream_mod.DreamLedger,
         "DreamProposal": dream_mod.DreamProposal,
         "DreamReport": dream_mod.DreamReport,
@@ -421,12 +409,7 @@ def test_experimental_module_contract_and_identity() -> None:
         "OpenAICompatibleDreamer": dream_providers_mod.OpenAICompatibleDreamer,
         "SleepPrunePolicy": sleep_mod.SleepPrunePolicy,
         "DEFAULT_THRESHOLD_GRID": conformal_mod.DEFAULT_THRESHOLD_GRID,
-        "GraphProjection": projections_mod.GraphProjection,
-        "MemoryTier": projections_mod.MemoryTier,
-        "TierProjection": projections_mod.TierProjection,
         "build_dreamer": dream_providers_mod.build_dreamer,
-        "rebuild_graph_projection": projections_mod.rebuild_graph_projection,
-        "rebuild_tier_projection": projections_mod.rebuild_tier_projection,
         "render_cluster_prompt": dream_mod.render_cluster_prompt,
         "run_dream": dream_mod.run_dream,
         "validate_proposals": dream_mod.validate_proposals,
@@ -444,7 +427,7 @@ def test_experimental_module_contract_and_identity() -> None:
         assert getattr(experimental_pkg, name) is target, name
     assert EXPERIMENTAL_FROM_TOP_LEVEL <= set(names)
     # Experimental-only names were never part of the top-level surface.
-    for name in ("build_dreamer", "run_dream", "DeterministicHybridRetriever"):
+    for name in ("build_dreamer", "run_dream"):
         assert not hasattr(mnemocore, name)
 
     # Dream planning, settings and the CLI error types remain stable.
@@ -465,11 +448,6 @@ def test_experimental_module_contract_and_identity() -> None:
     assert "CheckVerdict" not in names
 
 
-def test_legacy_memory_facade_still_raises_migration_error() -> None:
-    with pytest.raises(RuntimeError, match="v3 migration"):
-        Memory()
-
-
 def test_pyproject_metadata_zero_core_deps_and_v3_scripts() -> None:
     pyproject_path = Path(__file__).resolve().parents[2] / "pyproject.toml"
     data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
@@ -481,7 +459,8 @@ def test_pyproject_metadata_zero_core_deps_and_v3_scripts() -> None:
     assert "legacy" not in extras
     scripts = project["scripts"]
     assert scripts["mnemocore-mcp"] == "mnemocore.mcp.v3_stdio:main"
-    assert scripts["mnemocore-v3"] == "mnemocore.cli.v3_cli:main"
+    for name in ("mnemocore", "mnemocore-v3", "mnemocore-cli"):
+        assert scripts[name] == "mnemocore.cli.v3_cli:main"
 
 
 def test_top_level_quickstart_and_hybrid_flow(tmp_path: Path) -> None:

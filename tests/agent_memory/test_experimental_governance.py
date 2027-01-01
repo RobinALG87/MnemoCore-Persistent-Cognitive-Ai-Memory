@@ -18,7 +18,7 @@ VALID_DECISIONS = frozenset({"wire", "park", "remove"})
 
 def test_every_experimental_export_has_group_owner_decision_and_tests() -> None:
     decisions = getattr(experimental, "EXPERIMENTAL_GROUP_DECISIONS", None)
-    assert isinstance(decisions, tuple) and len(decisions) >= 6, (
+    assert isinstance(decisions, tuple) and len(decisions) >= 5, (
         "mnemocore.experimental.EXPERIMENTAL_GROUP_DECISIONS must declare all groups"
     )
 

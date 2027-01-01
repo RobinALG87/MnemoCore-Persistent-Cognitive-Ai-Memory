@@ -53,7 +53,7 @@ Prior `v8.1.0` (2026-12-25) consolidated repaired search defaults (`min_factor=0
 
 ### Planned for a future release
 
-- **Removal of alternative experimental retriever and projections** (deferred from `v8.0.0`, `v8.1.0`, `v8.2.0`, `v8.3.0`, and `v8.4.0`): `DeterministicHybridRetriever`, `MemoryTier`, `TierProjection`, `GraphProjection`, `rebuild_tier_projection`, and `rebuild_graph_projection` in `mnemocore.experimental` remain classified `remove` and are scheduled for removal in a future release unless a benchmark demonstrates a capability not covered by `HybridRetriever` and `ScopedProjectionStore`.
+- **Alternative experimental retriever and projections**: removed in `v9.0.0` (`DeterministicHybridRetriever`, `MemoryTier`, `TierProjection`, `GraphProjection`, `rebuild_tier_projection`, `rebuild_graph_projection`).
 
 Evidence: `v8.4.0` `test-v3` selection collects **3,272 offline tests** (Windows CPython 3.12; Linux CI Python 3.10–3.13 plus `lint`, `security`, and `packaging-smoke`). Prior baseline evidence on `v8.3.0` (`51e31f6`: `3,130` collected / `3,128 passed, 2 skipped` Windows), `v8.2.0` (`a905fb85`: `3,034` collected), `v8.1.0` (`0a9727dc`: `2,838` collected / `2,833 passed, 5 skipped` Linux CI), `v8.0.0` (`c69b1b77`: `2,750` collected / `2,745 passed, 5 skipped` Linux CI; `2,748 passed, 2 skipped` Windows), `v7.5.0` (`ed7af5e`), and `v7.1.0` (`2b63d0e`) is recorded in [TEST_LANES.md](TEST_LANES.md) and [PERFORMANCE.md](PERFORMANCE.md).
 

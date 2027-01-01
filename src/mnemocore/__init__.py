@@ -9,15 +9,9 @@ bitemporal Personalized PageRank, associative graph building, and NL temporal
 query parsing.
 Features that no shipped surface calls (dreamer model execution, ground-truth
 sleep, conformal risk control, contradiction detection, contextual utility
-readers, verifier receipts, the deterministic retriever and tier projections)
-live in :mod:`mnemocore.experimental` and are not covered by semver. Importing
-them from this top-level package still works for one release but emits a
-``DeprecationWarning``.
-``Memory`` remains a lazy compatibility export only so it can raise the v3
-migration error without importing any legacy engine stack.
+readers and verifier receipts)
+live in :mod:`mnemocore.experimental` and are not covered by semver.
 """
-
-from typing import TYPE_CHECKING, Any
 
 from ._version import __version__
 from .agent_memory import (
@@ -143,9 +137,6 @@ from .hybrid import (
     parse_temporal_query,
 )
 
-if TYPE_CHECKING:
-    from ._memory import Memory
-
 __all__ = [
     "AbstentionConfig",
     "AbstentionDecision",
@@ -183,7 +174,6 @@ __all__ = [
     "ImportReport",
     "JournalEntry",
     "MANIFEST_FORMAT",
-    "Memory",
     "MemoryBlock",
     "MemoryConflictError",
     "MemoryEvent",
@@ -268,49 +258,6 @@ __all__ = [
     "verify_chain",
     "verify_manifest",
 ]
-
-
-_MOVED_TO_EXPERIMENTAL = frozenset(
-    {
-        "ConformalCalibrationSample",
-        "ConformalThresholdResult",
-        "ContextualUtilityScore",
-        "ContradictionCandidate",
-        "ContradictionConfig",
-        "CounterfactualObservation",
-        "ReceiptError",
-        "RunResult",
-        "SleepReport",
-        "SleepTask",
-        "apply_conformal_gate",
-        "calibrate_conformal_threshold",
-        "detect_contradictions",
-        "find_contradictions",
-        "run_sleep_cycle",
-        "verdict_from_checks",
-        "verdict_from_tests",
-    }
-)
-
-
-def __getattr__(name: str) -> Any:
-    if name == "Memory":
-        from ._memory import Memory
-
-        globals()[name] = Memory
-        return Memory
-    if name in _MOVED_TO_EXPERIMENTAL:
-        import warnings
-
-        from . import experimental
-
-        warnings.warn(
-            f"mnemocore.{name} is experimental; import it from mnemocore.experimental",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return getattr(experimental, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def __dir__() -> list[str]:

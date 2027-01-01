@@ -72,7 +72,7 @@ Limits:
 `observe_memory_inputs(memory_ids, *, max_depth=16) -> MemoryInputObservations` (on `AgentMemory`, `SyncAgentMemory`, `MemorySession`, `SyncMemorySession`, CLI `mnemocore-v3 observe-inputs`, and read-only MCP `memory_observe_inputs`) is an additive, read-only batch read for agents and external systems that must decide whether a derived memory may be relied on. For every distinct requested id it resolves, in one SQLite read snapshot of the exact scope, the record's own status, the original source revisions, their current heads, the native verdict above, the latest review, eligibility history (quarantine, restore, forget) from the audit journal, allowlisted `prior_quarantine_reason` (ordered by `audit_journal.seq`), `unreviewed_ancestor_ids` (`ANCESTOR_NOT_CURRENT`), and ancestor coverage. Ids absent from the scope get an opaque unavailable result. It separates `origin_matches_current` (revision identity) from `revalidated` (native live review), `review_current` (strict review) and `eligibility_changed_since_derivation`, so two identically worded reviewed notes written from different revisions stay distinguishable. Unknown values are `null` and never read as valid. `to_dict()` emits the stable `mnemocore.memory-input-observation/1` JSON shape. A store without the capability raises `StorageError`. Fields, status rules, reason codes, the quarantine/restore comparison table, an example and limitations are in [MEMORY_INPUT_OBSERVATION.md](MEMORY_INPUT_OBSERVATION.md).
 
 ### Contradiction Detection (experimental, `mnemocore.experimental`)
-Implemented in `mnemocore.agent_memory.conflicts`; import from `mnemocore.experimental`. Importing these names from `mnemocore` still works for one release but emits a `DeprecationWarning`.
+Implemented in `mnemocore.agent_memory.conflicts`; import from `mnemocore.experimental`. The top-level `mnemocore` package no longer resolves these names (9.0).
 - `find_contradictions(content, candidates, *, kind=FACT, config=None) -> tuple[ContradictionCandidate, ...]`: pure, zero-LLM; flags active stateful candidates (`FACT`, `PREFERENCE`, `DECISION`, `PROCEDURE`) that `content` contradicts.
 - `await detect_contradictions(memory, scope, content, *, kind=FACT, candidate_limit=32, config=None) -> tuple[ContradictionCandidate, ...]`: fetches full-scope FTS plus recent active candidates from an `AgentMemory` (the `scope` must equal the client's scope) and runs `find_contradictions`. Never writes.
 - `ContradictionConfig(min_confidence=0.65, stateful_kinds=STATEFUL_CONTRADICTION_KINDS)`; `ContradictionCandidate(memory_id, confidence, reason, shared_entities, matched_slot, target_kind)` where `reason` is `transition_update`, `polarity_inversion`, or `singular_slot_conflict`.
@@ -224,7 +224,7 @@ Everything below is **experimental**: implemented and tested, but not called by 
 from mnemocore.experimental import run_sleep_cycle, calibrate_conformal_threshold
 ```
 
-The 17 of these names that were previously exported from the top-level `mnemocore` package still import from there for one release but emit `DeprecationWarning: mnemocore.<name> is experimental; import it from mnemocore.experimental`. The others were never top-level; import them from `mnemocore.experimental`.
+Import all of them from `mnemocore.experimental`. The 17 names that the top-level `mnemocore` package still resolved with a `DeprecationWarning` in 7.x and 8.x were removed from it in 9.0.
 
 | Group | Names |
 | --- | --- |
@@ -233,7 +233,6 @@ The 17 of these names that were previously exported from the top-level `mnemocor
 | Utility readers and verifier receipts | `ContextualUtilityScore`, `verdict_from_checks`, `verdict_from_tests`, `ReceiptError` |
 | Conformal risk control | `calibrate_conformal_threshold(samples, *, alpha=0.05, grid=None) -> ConformalThresholdResult`, `apply_conformal_gate(score, calibration) -> bool`, `ConformalCalibrationSample`, `ConformalThresholdResult`, `DEFAULT_THRESHOLD_GRID` |
 | Contradiction detection | `detect_contradictions`, `find_contradictions`, `ContradictionConfig`, `ContradictionCandidate` (see above) |
-| Alternative retriever and projections | `DeterministicHybridRetriever`, `MemoryTier`, `TierProjection`, `GraphProjection`, `rebuild_tier_projection(scope, records)`, `rebuild_graph_projection(scope, records)` |
 
 The stability contract is also written in the module docstring of `src/mnemocore/experimental.py` and asserted by `tests/agent_memory/test_top_level_exports.py`.
 

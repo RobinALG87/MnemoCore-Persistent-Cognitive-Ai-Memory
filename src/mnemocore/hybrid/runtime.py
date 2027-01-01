@@ -1288,26 +1288,6 @@ class HybridMemoryRuntime:
             if wm_before == wm_after:
                 return
 
-    async def _refresh_active_records(self) -> tuple[MemoryRecord, ...]:
-        """Bring the active pool and its search index up to date.
-
-        Decodes and indexes only what changed, so a search right after a write
-        does not pay for the whole scope again.
-        """
-        start_epoch = self._cache_epoch
-        records, rows, used_delta, pool, known = await self._read_active_snapshot()
-        if self._cache_epoch != start_epoch:
-            return self._cached_active_records
-        self._commit_active_snapshot(
-            records,
-            rows=rows,
-            used_delta=used_delta,
-            pool=pool,
-            known=known,
-            watermark=None,
-        )
-        return records
-
     async def _overflow_records(
         self,
         query: str,

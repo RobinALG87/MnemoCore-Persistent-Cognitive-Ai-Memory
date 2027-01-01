@@ -9,7 +9,7 @@ from mnemocore.hybrid.associative import RelationEdge, bitemporal_ppr
 from mnemocore.hybrid.contracts import RetrievalRequest
 from mnemocore.hybrid.fts_index import ScopedFTSIndex
 from mnemocore.hybrid.graph_builder import infer_associative_edges
-from mnemocore.hybrid.retrieval import DeterministicHybridRetriever, HybridRetriever
+from mnemocore.hybrid.retrieval import HybridRetriever
 
 
 @pytest.fixture
@@ -44,10 +44,8 @@ def test_quarantine_prevents_edge_inference(notes):
     assert not infer_associative_edges([seed, quarantined])
 
 
-@pytest.mark.parametrize(
-    "retriever", [HybridRetriever(), DeterministicHybridRetriever()]
-)
-def test_quarantine_prevents_ranking(notes, retriever):
+def test_quarantine_prevents_ranking(notes):
+    retriever = HybridRetriever()
     seed, target, quarantined = notes
     req = RetrievalRequest(scope=seed.scope, query=target.content)
     assert retriever.retrieve(req, [target])
@@ -93,24 +91,3 @@ def test_scoped_graph_index_sync_is_order_independent(notes):
     index = ScopedGraphIndex(seed.scope)
     node_ids = set(index.sync_records([quarantined, target]) and index.node_ids())
     assert quarantined.id not in node_ids
-
-
-def test_tier_and_graph_projections_are_order_independent(notes):
-    """Both projections must drop a quarantined revision whatever the input order."""
-    from mnemocore.hybrid.projections import (
-        rebuild_graph_projection,
-        rebuild_tier_projection,
-    )
-
-    seed, target, quarantined = notes
-    pool = [seed, target, quarantined]
-    forward = rebuild_tier_projection(seed.scope, pool)
-    reverse = rebuild_tier_projection(seed.scope, list(reversed(pool)))
-    assert forward.tiers == reverse.tiers
-    assert all(quarantined.id not in ids for _tier, ids in forward.tiers)
-
-    forward_graph = rebuild_graph_projection(seed.scope, pool)
-    reverse_graph = rebuild_graph_projection(seed.scope, list(reversed(pool)))
-    assert forward_graph.node_ids == reverse_graph.node_ids
-    assert forward_graph.edges == reverse_graph.edges
-    assert quarantined.id not in forward_graph.node_ids

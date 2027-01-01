@@ -4,7 +4,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from mnemocore.agent_memory import MemoryKind, MemoryRecord, MemoryScope, sqlite_store
+from mnemocore.agent_memory import MemoryKind, MemoryRecord, MemoryScope, sqlite_recall
 from mnemocore.agent_memory.fingerprint import (
     _FINGERPRINT_BYTES,
     fingerprint_similarity,
@@ -54,8 +54,8 @@ def test_two_rerank_invocations_return_the_same_order():
         {"id": "c", "content": "shared gamma"},
     ]
 
-    first = sqlite_store._apply_hdv_rerank("shared alpha", rows)
-    second = sqlite_store._apply_hdv_rerank("shared alpha", rows)
+    first = sqlite_recall._apply_hdv_rerank("shared alpha", rows)
+    second = sqlite_recall._apply_hdv_rerank("shared alpha", rows)
 
     assert [row["id"] for row in first] == [row["id"] for row in second]
 
@@ -83,15 +83,15 @@ def test_fingerprint_failure_preserves_fts_order_and_lexical_components(monkeypa
     def fail_fingerprint(_left, _right):
         raise RuntimeError("fingerprint unavailable")
 
-    monkeypatch.setattr(sqlite_store, "fingerprint_similarity", fail_fingerprint)
+    monkeypatch.setattr(sqlite_recall, "fingerprint_similarity", fail_fingerprint)
     monkeypatch.setattr(
-        sqlite_store,
+        sqlite_recall,
         "_row_to_lifecycle_record",
         lambda _path, row: records[row["id"]],
     )
 
-    reranked = sqlite_store._apply_hdv_rerank("sharedterm", rows)
-    results = sqlite_store._rows_to_recall_results(
+    reranked = sqlite_recall._apply_hdv_rerank("sharedterm", rows)
+    results = sqlite_recall._rows_to_recall_results(
         Path("memory.db"),
         reranked,
         {"first": ("event-first",), "second": ("event-second",)},
