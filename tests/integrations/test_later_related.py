@@ -250,7 +250,7 @@ def test_the_tool_says_that_absence_proves_nothing(db: Path) -> None:
 
     text = asyncio.run(describe())
 
-    assert "later_related" in text
+    assert "[L1->2] (later_related)" in text  # The mark that an answer has.
     assert "proves nothing" in text
 
 

@@ -189,7 +189,10 @@ def test_mcp_direct_call_tool_enforces_permissions_and_sanitizes_storage_errors(
             assert resp is not None
             assert resp["result"]["isError"] is True
             text = resp["result"]["content"][0]["text"]
-            assert text == "Storage backend error"
+            assert text == (
+                "Storage backend error. The user can find out more with 'mnemocore "
+                "doctor' and the --db of this server."
+            )
             assert "/secret/server/path.sqlite" not in text
 
             # Unexpected error in serve() returns -32603 Internal error without crashing.

@@ -173,6 +173,15 @@ def test_only_an_active_memory_of_this_scope_that_holds_is_named(db: Path) -> No
     assert "possible_earlier" not in new
 
 
+def test_a_memory_that_is_replaced_later_is_not_named(db: Path) -> None:
+    """It still holds, but the hint could not be followed: it has a successor."""
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        old = memory.remember(OLD, kind=MemoryKind.FACT)
+        memory.supersede(old.id, NEW, effective_at="2090-01-01T00:00:00Z")
+    (new,) = _calls(db, _remember("The api port of Zephyr is 7000."))
+    assert "possible_earlier" not in new
+
+
 def test_a_memory_that_is_about_the_past_gets_no_hint(db: Path) -> None:
     _old, past = _calls(
         db,
@@ -276,12 +285,33 @@ def test_the_hint_can_be_followed_in_one_call(db: Path) -> None:
         merged = await server.call_tool("memory_supersede", change)
         assert merged["superseded_id"] == old["id"]
         assert merged["id"] not in (old["id"], new["id"])
+        # The id that the save gave is gone, and only this answer can say so.
+        assert merged["forgotten_id"] == new["id"]
         assert await server.call_tool("memory_supersede", change) == merged
         found = await server.call_tool("memory_search", {"query": "listener"})
         assert [hit["id"] for hit in found["results"]] == [merged["id"]]
 
     _session(db, steps)
     assert _active(db) == [NEW]
+
+
+def test_a_change_to_a_replaced_memory_names_what_shows_the_new_one(db: Path) -> None:
+    async def steps(server: V3StdioMCPServer) -> None:
+        old = await server.call_tool(*_remember(OLD))
+        new = await server.call_tool(
+            "memory_supersede", {"memory_id": old["id"], "content": NEW}
+        )
+        assert "forgotten_id" not in new
+        with pytest.raises(MemoryConflictError, match="memory_history shows"):
+            await server.call_tool(
+                "memory_supersede", {"memory_id": old["id"], "content": "Port 1."}
+            )
+        told = await server.call_tool("memory_history", {"memory_id": old["id"]})
+        assert told["revision_chain"][0]["id"] == new["id"]
+        text = await server.render_compact("memory_history", told)
+        assert "reason" not in text  # None was given.
+
+    _session(db, steps)
 
 
 def test_a_client_that_sends_the_default_confidence_can_merge(db: Path) -> None:
@@ -499,6 +529,15 @@ def test_secrets_and_dumps_are_still_errors(db: Path, derived: bool) -> None:
 
     _session(db, steps, admission_mode="strict")
     assert _active(db) == [OLD]
+
+
+@pytest.mark.parametrize("mode", ["content", "strict"])
+def test_a_text_that_is_too_long_is_refused_with_the_limit(db: Path, mode: str) -> None:
+    async def steps(server: V3StdioMCPServer) -> None:
+        with pytest.raises(ValueError, match="exceeds_max_length of 8000 characters"):
+            await server.call_tool(*_remember("The pump runs. " * 600))
+
+    _session(db, steps, admission_mode=mode)
 
 
 def test_a_repeated_request_gets_its_own_memory_back(db: Path) -> None:
