@@ -36,7 +36,6 @@ from mnemocore.agent_memory.hashchain import verify_chain, verify_commitments
 from mnemocore.agent_memory.models import MemoryScope, MemoryStatus
 from mnemocore.agent_memory.schema import SCHEMA_VERSION, _is_up_to_date
 from mnemocore.cli.plain_errors import is_damage
-from mnemocore.hybrid.fts_index import fts5_available
 
 _SLUG_UNSAFE_RE = re.compile(r"[^a-z0-9._-]+")
 _GIT_TIMEOUT_SECONDS = 3
@@ -125,6 +124,15 @@ def resolve_auto_workspace(cwd: str | Path | None = None) -> str:
     normalized = os.path.normcase(str(common_dir)).replace("\\", "/")
     digest = hashlib.sha256(os.fsencode(normalized)).hexdigest()[:8]
     return f"{slug}-{digest}"
+
+
+def _probe_fts5() -> bool:
+    try:
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.execute("CREATE VIRTUAL TABLE _fts5_probe USING fts5(content)")
+            return True
+    except sqlite3.Error:
+        return False
 
 
 #: ``integrity_check`` reads the full-text index from SQLite 3.44 on.
@@ -231,7 +239,7 @@ def run_doctor(
         f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     )
     python_ok = sys.version_info >= (3, 10)
-    has_fts5 = fts5_available()
+    has_fts5 = _probe_fts5()
     db_exists, db_size_bytes = _file_info(path)
     wal_exists, wal_size_bytes = _file_info(wal_path)
 
