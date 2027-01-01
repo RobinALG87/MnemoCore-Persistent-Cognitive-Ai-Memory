@@ -27,6 +27,9 @@
         "mnemocore",
         "mcp",
         "--admission=strict"
+      ],
+      "env_vars": [
+        "MNEMOCORE_DB"
       ]
     }
   },

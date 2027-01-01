@@ -129,6 +129,7 @@ The command line, the MCP server and the hooks use one database: the file that `
 
 - **A file in the working folder is never used on its own.** MnemoCore 8 kept memories in `./mnemocore_v3.db`. If one lies here, a line on `stderr` names it and the [`adopt`](#adopt) command that copies it. It is not read, because a cloned repository can bring such a file, and its text would reach your agent.
 - **Reading creates nothing.** Without a database, `recall`, `stats`, `compile-context` and `dream` answer as from an empty one and say so on `stderr`. The folder `~/.mnemocore` is made, for your user only, when the first memory is saved.
+- **`MNEMOCORE_DB` must reach the server.** Some clients start a server without your environment variables. Codex does, unless `env_vars` lists them; the plugin lists this one.
 - `mnemocore doctor` shows which database is used and why. [Migrating to 9](MIGRATING_TO_9.md#one-database) lists what version 8 used.
 
 ---
@@ -502,8 +503,8 @@ mnemocore adopt ./memory.db --merge --workspace shop
 | `--allow-secrets` | `false` | With `--merge`, also import text that looks like a secret. |
 
 - **A missing or empty target gets the whole file:** every scope, old values, pinned blocks and the audit journal. The copy is made next to the target, upgraded if it is of an older version, and checked (SQLite's own check, the journal and the content commitments of every scope). Only then is it moved into place.
-- **A target with memories is refused unless you add `--merge`.** That imports active memories of one scope, like [`import`](#import) of an unsigned bundle. Old values, pinned blocks and other scopes stay behind; the output says how many. A memory that was erased from the target does not come back.
-- **A second run changes nothing.** A file that is damaged, was changed outside MnemoCore, or is not a MnemoCore database is refused. Close the clients that use the target first; if it is in use, the command says so and changes nothing.
+- **A target with memories is refused unless you add `--merge`.** That imports active memories of one scope, like [`import`](#import) of an unsigned bundle; if the scope has none, it says so and ends with an error. Old values, pinned blocks and other scopes stay behind; the output says how many. A memory that was erased from the target does not come back.
+- **A second run changes nothing.** A file that is damaged, was changed outside MnemoCore, or is not a MnemoCore database is refused, and so is a target that belongs to another program. Close the clients that use the target first; if it is in use, the command says so and changes nothing.
 - **The old file still holds its text.** Delete it yourself when you no longer need it. SQLite can leave two small files beside it, `-wal` and `-shm`, as it does for every read.
 
 ---

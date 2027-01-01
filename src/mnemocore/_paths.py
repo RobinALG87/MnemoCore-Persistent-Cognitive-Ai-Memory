@@ -32,7 +32,12 @@ def resolve_db_path(option: str | None) -> tuple[str, str | None]:
             f"not read. 'mnemocore adopt ./{OLD_DEFAULT_DB_PATH}' copies it to "
             f"{DEFAULT_DB_PATH}."
         )
-    return str(Path(DEFAULT_DB_PATH).expanduser()), note
+    try:
+        return str(Path(DEFAULT_DB_PATH).expanduser()), note
+    except RuntimeError as error:  # A container can run as a user without a home.
+        raise ValueError(
+            f"{error} Name the database with --db or {DB_PATH_ENV}."
+        ) from error
 
 
 def db_path_source(option: str | None) -> str:
@@ -47,6 +52,7 @@ def prepare_default_folder(db_path: str | Path) -> None:
 
     Call this before something is saved, so that a read leaves no folder behind.
     """
-    folder = Path(DEFAULT_DB_PATH).expanduser().parent
+    # os.path leaves "~" as it is for a user without a home; Path would raise.
+    folder = Path(os.path.expanduser(DEFAULT_DB_PATH)).parent
     if Path(db_path).parent == folder:
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)

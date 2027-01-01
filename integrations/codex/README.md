@@ -37,6 +37,7 @@ To keep assisted memory review strictly bounded:
      "--memory-review", "assisted",
      "--review-approved-file", ".mnemocore/review-approved-ids.txt",
    ]
+   env_vars = ["MNEMOCORE_DB"]  # passed on if you set it
    ```
 
 3. Explicitly ask Codex to spawn the reviewer on demand (keep automatic delegation disabled):

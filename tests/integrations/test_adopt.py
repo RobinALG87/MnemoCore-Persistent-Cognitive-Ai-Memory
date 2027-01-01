@@ -135,6 +135,26 @@ def test_a_target_with_memories_is_not_replaced(tmp_path: Path, old: Path) -> No
     assert _digest(target) == digest
 
 
+@pytest.mark.parametrize("options", [(), ("--merge",)])
+@pytest.mark.parametrize("extra", ["alone", "beside empty memory tables"])
+def test_the_database_of_another_program_is_not_replaced(
+    tmp_path: Path, old: Path, extra: str, options: tuple[str, ...]
+) -> None:
+    target = tmp_path / "app.db"
+    if extra != "alone":
+        SyncAgentMemory.open(target, scope=SCOPE).close()
+    with closing(sqlite3.connect(target)) as connection, connection:
+        connection.execute("CREATE TABLE notes (text)")
+        connection.execute("INSERT INTO notes VALUES ('keep me')")
+
+    code, _, errors = _run("adopt", str(old), "--db", str(target), *options)
+
+    assert code == 1
+    assert "notes" in errors
+    with closing(sqlite3.connect(target)) as connection:
+        assert connection.execute("SELECT text FROM notes").fetchall() == [("keep me",)]
+
+
 def test_merge_imports_what_is_active_in_the_scope(tmp_path: Path, old: Path) -> None:
     target = tmp_path / "memory.db"
     _save(target, "The office is in Lund.")
@@ -171,6 +191,19 @@ def test_merge_takes_the_scope_that_is_named(tmp_path: Path, old: Path) -> None:
     assert _active(target) == {"The office is in Lund."}
 
 
+def test_merge_says_when_the_scope_has_nothing(tmp_path: Path) -> None:
+    # "Nothing to do, delete the old file" would lose what is in the other scope.
+    old, target = tmp_path / "old.db", tmp_path / "memory.db"
+    _save(old, "The shop sells kilns.", scope=OTHER)
+    _save(target, "The office is in Lund.")
+
+    code, output, errors = _run("adopt", str(old), "--merge", "--db", str(target))
+
+    assert (code, output) == (1, "")
+    assert "no active memories in this scope" in errors
+    assert "--workspace" in errors and "1 " in errors
+
+
 def test_an_erased_memory_does_not_come_back(tmp_path: Path, old: Path) -> None:
     target = tmp_path / "memory.db"
     _adopt(old, target)
@@ -183,6 +216,14 @@ def test_an_erased_memory_does_not_come_back(tmp_path: Path, old: Path) -> None:
 
     assert (report["merged"], report["erased_before"]) == (0, 1)
     assert _active(target) == {"The database is PostgreSQL."}
+
+    digest = _digest(target)
+    assert _adopt(old, target, "--merge")["erased_before"] == 1
+    assert _digest(target) == digest, "a second run changes nothing"
+    assert (
+        "were not brought back"
+        in _run("adopt", str(old), "--merge", "--db", str(target))[1]
+    )
 
 
 def test_a_target_with_only_erased_memories_is_not_replaced(
@@ -318,9 +359,12 @@ def test_an_open_target_is_not_replaced(tmp_path: Path, old: Path) -> None:
     assert _active(target) == {"The office is in Lund."}
 
 
-def test_the_log_of_another_database_is_not_applied(tmp_path: Path, old: Path) -> None:
+@pytest.mark.parametrize("log", ["-wal", "-journal"])
+def test_the_log_of_another_database_is_not_applied(
+    tmp_path: Path, old: Path, log: str
+) -> None:
     target = tmp_path / "memory.db"
-    Path(f"{target}-wal").write_bytes(b"left behind")
+    Path(f"{target}{log}").write_bytes(b"left behind")
 
     code, _, errors = _run("adopt", str(old), "--db", str(target))
 
@@ -349,6 +393,28 @@ def test_a_copy_is_moved_under_the_lock_of_the_target(
     assert held == [True]
     with database_operation_lock(target):
         pass
+
+
+@pytest.mark.skipif(os.name != "nt", reason="an open file can be deleted elsewhere")
+def test_a_copy_that_cannot_be_removed_is_named(
+    tmp_path: Path, old: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It holds the whole text of the old file, so nobody may be left unaware of it."""
+    from mnemocore.cli import adopt
+
+    target, merge, held = tmp_path / "memory.db", adopt._merge, []
+    _save(target, "The office is in Lund.")
+
+    def hold(copy: Path, *words: Any, **options: Any) -> int:
+        held.append(copy.open("rb"))
+        return merge(copy, *words, **options)
+
+    monkeypatch.setattr(adopt, "_merge", hold)
+    code, _, errors = _run("adopt", str(old), "--merge", "--db", str(target))
+    held[0].close()
+
+    assert code == 1
+    assert ".adopt-" in errors
 
 
 def _try_lock(handle: Any) -> None:

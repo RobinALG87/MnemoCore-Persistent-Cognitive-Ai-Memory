@@ -23,9 +23,10 @@ from mnemocore.cli import v3_cli
 from mnemocore.mcp import v3_stdio
 
 ROOT = Path(__file__).resolve().parents[2]
+CODEX = "plugins/codex/.codex-plugin/plugin.json"
 PLUGINS = (
     "plugins/claude-code/.claude-plugin/plugin.json",
-    "plugins/codex/.codex-plugin/plugin.json",
+    CODEX,
     "plugins/cursor/.cursor-plugin/plugin.json",
     "gemini-extension.json",
 )
@@ -39,7 +40,7 @@ HOOKS = {
 }
 SERVERS = (
     "plugins/claude-code/.claude-plugin/plugin.json",
-    "plugins/codex/.codex-plugin/plugin.json",
+    CODEX,
     "plugins/cursor/mcp.json",
     "gemini-extension.json",
     "integrations/claude_code/mcp_config.json",
@@ -89,7 +90,15 @@ def test_no_manifest_names_a_database_or_a_scope(path: str) -> None:
     assert not re.search(r"memory\.db|mnemocore_v3\.db|PROJECT_DIR|\$HOME|~/", text)
     if path not in ("server.json", "smithery.yaml"):
         assert not re.search(r"--(db|tenant|user|agent|workspace)\b", text)
-        assert DB_PATH_ENV not in text
+        assert (DB_PATH_ENV in text) == (path == CODEX)
+
+
+def test_codex_hands_the_named_database_to_the_server() -> None:
+    # Codex gives its hooks the whole environment, but a server only what is listed.
+    # Without this, MNEMOCORE_DB would move the hooks to a file the server never reads.
+    (server,) = _read(CODEX)["mcpServers"].values()
+    assert server["env_vars"] == [DB_PATH_ENV]
+    assert "env" not in server
 
 
 def test_the_registry_entries_offer_a_database_without_a_default() -> None:
@@ -151,7 +160,7 @@ def test_a_hook_cannot_reject_a_prompt(path: str) -> None:
 
 
 def test_the_plugins_find_their_hooks() -> None:
-    codex = _read("plugins/codex/.codex-plugin/plugin.json")
+    codex = _read(CODEX)
     assert (ROOT / "plugins/codex" / codex["hooks"]).is_file()
     # Claude Code and Gemini CLI read hooks/hooks.json without being told.
     assert "hooks" not in _read("plugins/claude-code/.claude-plugin/plugin.json")

@@ -135,6 +135,45 @@ def test_the_first_save_creates_the_folder_for_its_owner(
     assert "8100" in output
 
 
+@pytest.mark.parametrize("words", [["remember", "The office is in Lund."], ["mcp"]])
+def test_a_user_without_a_home_names_the_database(
+    tmp_path: Path, words: list[str]
+) -> None:
+    """A container can run as a user that has no home folder."""
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "def expanduser(self):\n"
+        "    if str(self).startswith('~'):\n"
+        "        raise RuntimeError('Could not determine home directory.')\n"
+        "    return self\n"
+        "Path.expanduser = expanduser\n"
+        "from mnemocore.__main__ import main\n"
+        "raise SystemExit(main())\n"
+    )
+    env = {**os.environ, "PYTHONPATH": SRC}
+    env.pop(_paths.DB_PATH_ENV, None)
+
+    def run(*options: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-c", code, *words, *options],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            cwd=tmp_path,
+            env=env,
+            timeout=60,
+        )
+
+    named = run(*(["--allow-write"] if words == ["mcp"] else []), "--db", "named.db")
+    assert named.returncode == 0, named.stderr
+    assert (tmp_path / "named.db").is_file()
+
+    unnamed = run()
+    assert unnamed.returncode != 0 and "Traceback" not in unnamed.stderr
+    assert "--db" in unnamed.stderr and _paths.DB_PATH_ENV in unnamed.stderr
+
+
 def test_a_planted_database_is_named_and_not_read(places: tuple[Path, Path]) -> None:
     work, home = places
     planted = work / _paths.OLD_DEFAULT_DB_PATH
@@ -174,7 +213,11 @@ def test_doctor_says_which_database_and_why(
     assert (fresh["db_path"], fresh["db_source"]) == (default, "default")
     assert fresh["old_databases"] == []
     assert _run("doctor", "--deep")[0] == 0
-    assert "No database yet" in _run("doctor")[1]
+    plain = _run("doctor")[1]
+    assert "No database yet" in plain and "Warnings" not in plain
+    code, output, _ = _run("doctor", "--strict")
+    assert code == 1
+    assert "Warnings: database_missing" in output, "a failure has a reason"
 
     (work / "memory.db").write_bytes(b"not opened")
     (work / "mnemocore_v3.db").write_bytes(b"not opened")
@@ -187,6 +230,9 @@ def test_doctor_says_which_database_and_why(
     code, output, _ = _run("doctor", "--json")
     named = json.loads(output)
     assert (code, named["db_source"], named["healthy"]) == (1, "MNEMOCORE_DB", False)
+    advice = [line for line in _run("doctor")[1].splitlines() if "adopt" in line]
+    assert len(advice) == 2, "adopt copies to the database that is named here"
+    assert all(str(work / "named.db") in line for line in advice)
 
     (work / "memory.db").unlink()
     assert _run("remember", "The office is in Lund.", "--db", "memory.db")[0] == 0

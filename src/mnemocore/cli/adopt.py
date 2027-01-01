@@ -18,12 +18,22 @@ from typing import Any
 from mnemocore._paths import prepare_default_folder
 from mnemocore.agent_memory import MemoryScope, MemoryStatus, SyncAgentMemory
 from mnemocore.agent_memory.erasure import database_operation_lock
-from mnemocore.agent_memory.hashchain import verify_chain, verify_commitments
+from mnemocore.agent_memory.hashchain import (
+    _erased_memory_ids,
+    verify_chain,
+    verify_commitments,
+)
+from mnemocore.agent_memory.schema import (
+    _ALLOWED_SQLITE_INTERNAL_TABLES,
+    _OPTIONAL_TABLES_V3,
+    _TABLES_V3,
+)
 from mnemocore.cli.doctor import _find_damage, _readonly_sqlite_uri
 
 _ACTIVE = MemoryStatus.ACTIVE.value
 #: Table and column of everything that is kept of a scope, the audit journal included.
 _SCOPED_TABLES = ("memories", "memory_blocks", "audit_journal")
+_OWN_TABLES = _TABLES_V3 | _OPTIONAL_TABLES_V3 | _ALLOWED_SQLITE_INTERNAL_TABLES
 
 
 def _tables(connection: sqlite3.Connection) -> set[str]:
@@ -59,6 +69,18 @@ def _entries(connection: sqlite3.Connection) -> dict[str, tuple[str, str]]:
     return found
 
 
+def _erased(connection: sqlite3.Connection, scope: MemoryScope) -> set[str]:
+    """Return the memories that were erased from *scope* for good."""
+    if "audit_journal" not in _tables(connection):
+        return set()
+    rows = connection.execute(
+        "SELECT payload_json FROM audit_journal "
+        "WHERE scope_key = ? AND event_type = 'erased'",
+        (scope.scope_key,),
+    )
+    return {key for (payload,) in rows for key in _erased_memory_ids(payload)}
+
+
 def _read(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(_readonly_sqlite_uri(path), uri=True, timeout=10)
 
@@ -79,12 +101,26 @@ def _look_at_old(old: Path) -> dict[str, tuple[str, str]]:
     return found
 
 
-def _look_at_target(target: Path) -> tuple[bool, dict[str, tuple[str, str]]]:
-    """Return whether *target* can be replaced, and what it holds."""
+def _look_at_target(
+    target: Path, scope: MemoryScope
+) -> tuple[bool, dict[str, tuple[str, str]], set[str]]:
+    """Return whether *target* can be replaced, what it holds, and what it erased.
+
+    A file with other tables belongs to another program, and is refused.
+    """
     if not target.exists():
-        return True, {}
+        return True, {}, set()
     with closing(_read(target)) as connection:
-        return not _scope_keys(connection), _entries(connection)
+        foreign = _tables(connection) - _OWN_TABLES
+        if foreign:
+            raise ValueError(
+                f"{target} is not a MnemoCore database: it has a table {min(foreign)!r}"
+            )
+        return (
+            not _scope_keys(connection),
+            _entries(connection),
+            _erased(connection, scope),
+        )
 
 
 def _checked_copy(old: Path, copy: Path, scope: MemoryScope) -> None:
@@ -124,26 +160,25 @@ def _put_in_place(copy: Path, target: Path) -> None:
                     current.execute("PRAGMA journal_mode=DELETE")
             except sqlite3.OperationalError as error:
                 raise ValueError(in_use) from error
-        log = Path(f"{target}-wal")
-        if log.exists() and log.stat().st_size:
-            raise ValueError(f"{log} belongs to another database; move it away first")
+        for log in (Path(f"{target}-wal"), Path(f"{target}-journal")):
+            if log.exists() and log.stat().st_size:
+                raise ValueError(
+                    f"{log} belongs to another database; move it away first"
+                )
         try:
             os.replace(copy, target)
         except PermissionError as error:
             raise ValueError(in_use) from error
 
 
-def _merge(
-    copy: Path, target: Path, scope: MemoryScope, *, allow_secrets: bool
-) -> tuple[int, int]:
-    """Import the active memories of *scope*; return how many, and how many were erased."""
+def _merge(copy: Path, target: Path, scope: MemoryScope, *, allow_secrets: bool) -> int:
+    """Import the active memories of *scope*, and return how many were new."""
     with SyncAgentMemory.open(copy, scope=scope) as memory:
         bundle = memory.export_bundle(
             include_blocks=False, include_utility=False, allow_secrets=allow_secrets
         )
     with SyncAgentMemory.open(target, scope=scope) as memory:
-        report = memory.import_bundle(bundle, allow_secrets=allow_secrets)
-    return report.imported, report.skipped_erased
+        return memory.import_bundle(bundle, allow_secrets=allow_secrets).imported
 
 
 def _count(entries: Iterable[tuple[str, str]], scope: MemoryScope) -> dict[str, int]:
@@ -172,21 +207,30 @@ def adopt(
     entries = _look_at_old(old)
     if target.exists() and os.path.samefile(old, target):
         raise ValueError(f"{old} is the database in use; there is nothing to adopt")
-    replaceable, present = _look_at_target(target)
+    replaceable, present, erased = _look_at_target(target, scope)
     wanted = {
         key
         for key, entry in entries.items()
         if not merge or entry == (scope.scope_key, _ACTIVE)
     }
+    counts = _count(entries.values(), scope)
+    merging = merge and not replaceable
+    if merging and not wanted:
+        raise ValueError(
+            f"{old} has no active memories in this scope; {counts['other_scopes']} "
+            "entries are in other scopes. Name one with --workspace, --agent, --user "
+            "or --tenant"
+        )
+    not_again = wanted & erased if merging else set()
     report: dict[str, Any] = {
         "action": "nothing_to_do",
         "source": str(old),
         "target": str(target),
         "merged": 0,
-        "erased_before": 0,
-        "source_counts": _count(entries.values(), scope),
+        "erased_before": len(not_again),
+        "source_counts": counts,
     }
-    if not replaceable and wanted <= present.keys():
+    if not replaceable and wanted <= present.keys() | not_again:
         return report
     if not replaceable and not merge:
         raise ValueError(
@@ -196,17 +240,15 @@ def adopt(
         )
     prepare_default_folder(target_db)
     target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(
-        prefix=".adopt-", dir=target.parent, ignore_cleanup_errors=True
-    ) as folder:
+    with tempfile.TemporaryDirectory(prefix=".adopt-", dir=target.parent) as folder:
         copy = Path(folder) / "memory.db"
         _checked_copy(old, copy, scope)
         if replaceable:
             _put_in_place(copy, target)
             report["action"] = "copied"
         else:
-            merged, erased = _merge(copy, target, scope, allow_secrets=allow_secrets)
-            report.update(action="merged", merged=merged, erased_before=erased)
+            report["merged"] = _merge(copy, target, scope, allow_secrets=allow_secrets)
+            report["action"] = "merged"
     return report
 
 
@@ -237,11 +279,11 @@ def format_report(report: dict[str, Any]) -> list[str]:
             f"Left behind in {source}: {counts['old_values']} old values, "
             f"{counts['blocks']} pinned blocks, and {elsewhere} entries of other scopes.",
         ]
-        if report["erased_before"]:
-            lines.append(
-                f"{report['erased_before']} were erased from {target} earlier and "
-                "were not brought back."
-            )
+    if report["erased_before"]:
+        lines.append(
+            f"{report['erased_before']} were erased from {target} earlier and were "
+            "not brought back."
+        )
     lines.append(
         f"{source} is unchanged and still holds its text. Delete it yourself when you "
         "no longer need it."

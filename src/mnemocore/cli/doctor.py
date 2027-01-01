@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from mnemocore._paths import DEFAULT_DB_PATH, OLD_DEFAULT_DB_PATH
+from mnemocore._paths import OLD_DEFAULT_DB_PATH
 from mnemocore._surface import serialize_scope
 from mnemocore.agent_memory.errors import AgentMemoryError
 from mnemocore.agent_memory.hashchain import verify_chain, verify_commitments
@@ -401,9 +401,10 @@ def format_database_choice(report: dict[str, Any]) -> list[str]:
     lines = [f"Database chosen: {reason}"]
     if report["fresh_install"]:
         lines.append("No database yet: the first memory that is saved creates it.")
+    same = " with the same --db" if source == "--db" else ""
     lines += [
         f"{name} lies in this folder and is not read. If it is an older memory "
-        f"database, 'mnemocore adopt {name}' copies it to {DEFAULT_DB_PATH}."
+        f"database, 'mnemocore adopt {name}'{same} copies it to {report['db_path']}."
         for name in report["old_databases"]
     ]
     return lines

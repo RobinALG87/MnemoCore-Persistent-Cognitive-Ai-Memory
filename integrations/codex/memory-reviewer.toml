@@ -52,4 +52,5 @@ Workflow:
 #   "--memory-review", "assisted",
 #   "--review-approved-file", ".mnemocore/review-approved-ids.txt",
 # ]
+# env_vars = ["MNEMOCORE_DB"]  # passed on if you set it
 # ---------------------------------------------------------------------------

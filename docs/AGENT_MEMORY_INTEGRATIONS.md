@@ -63,6 +63,8 @@ The Claude Code and Codex plugins were installed and listed with the real progra
   codex mcp add mnemocore -- uvx --from mnemocore==9.0.0 python -I -m mnemocore mcp --allow-write --admission=strict
   ```
 
+  If you use `MNEMOCORE_DB`, also write `env_vars = ["MNEMOCORE_DB"]` under `[mcp_servers.mnemocore]` in `~/.codex/config.toml`, as the plugin does. Codex gives its hooks every environment variable, but a server only those that are listed.
+
 - **A hook cannot stop a prompt.** Its command ends with `; exit 0`, and it never downloads anything (`--offline`): until `uvx` has fetched the package for the server, or if that fails, the prompt is sent without memories. That ending works in `sh`, `bash` and PowerShell, not in Windows' `cmd.exe`.
 - **Only the installed package runs.** `python -I` keeps a folder named `mnemocore` in the open project from being loaded in its place.
 

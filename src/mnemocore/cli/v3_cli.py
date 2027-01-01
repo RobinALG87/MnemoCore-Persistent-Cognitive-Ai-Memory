@@ -1886,7 +1886,9 @@ def main(
                     f"record(s) exist in {doctor_report['other_scopes_count']} other scope(s) in this DB "
                     "(check --tenant/--user/--agent/--workspace)."
                 )
-            elif doctor_report["warnings"] and not doctor_report["fresh_install"]:
+            elif doctor_report["warnings"] and (
+                args.strict or not doctor_report["fresh_install"]
+            ):
                 lines.append("Warnings: " + ", ".join(doctor_report["warnings"]))
             if args.deep:
                 lines.extend(doctor.format_deep_report(doctor_report))

@@ -89,7 +89,10 @@ def settle(words: Sequence[str]) -> tuple[bool, bytes | None]:
     understood, option = _db_option(words[1:])
     if not understood or words[0] not in (RECALL_HOOK, SESSION_BRIEF):
         return False, None
-    db_path, _ = resolve_db_path(option)
+    try:
+        db_path, _ = resolve_db_path(option)
+    except ValueError:
+        return False, None
     if db_path in ("", ":memory:") or os.path.isdir(db_path):
         return False, None
     missing = not os.path.isfile(db_path)
