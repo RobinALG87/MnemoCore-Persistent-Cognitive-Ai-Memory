@@ -1184,8 +1184,7 @@ def _forget_in_tx(
         raise sqlite3.DatabaseError(
             "forgotten memory projection disappeared during forget"
         )
-    result = _row_to_record(path, forgotten)
-    return result
+    return _row_to_record(path, forgotten)
 
 
 def _validate_supersede_idempotency_key(value: Any) -> Optional[str]:
