@@ -689,7 +689,7 @@ def _merge_per_query(
 
 
 _CHANGE = re.compile(
-    r"(?<![\w.])(\d{1,12})([a-zA-Z]{0,5})[ \t]*(?:→|->)[ \t]*"
+    r"(?<![\w.+-])(\d{1,12})([a-zA-Z]{0,5})[ \t]*(?:→|->)[ \t]*"
     r"(\d{1,12})([a-zA-Z]{1,5})(?!\w)"
 )
 
@@ -727,18 +727,20 @@ def _short_change(
         old, before, new, unit = change.groups()
         if old == new or (before and before != unit):
             continue
-        topic = subjects.intersection(
-            index.informative_terms(
-                update.content[: change.start()].rsplit("\n", 1)[-1]
-            )
-        )
+        # A shared entity alone does not distinguish its different settings.
+        # Require the word next to the measurement to match as well.
+        prefix = update.content[: change.start()].rsplit("\n", 1)[-1]
+        words = _tokens(prefix)
+        if not words:
+            continue
+        topic = subjects.intersection(index.informative_terms(words[-1]))
         if not topic:
             continue
         value = old + unit
         for hit in shown:
             if _moment(hit) >= _moment(update) or value not in hit.content:
                 continue
-            for match in re.finditer(r"(?<![\w.])" + value + r"(?!\w)", hit.content):
+            for match in re.finditer(r"(?<![\w.+-])" + value + r"(?!\w)", hit.content):
                 nearby = hit.content[max(0, match.start() - 180) : match.end() + 100]
                 shared = topic.intersection(index.informative_terms(nearby))
                 if shared:
@@ -800,14 +802,16 @@ def find_later_related(
         )
     ]
 
-    if not per_query and active:
-        change = _short_change(index, set(weight), shown, pool, eligible)
-        if change:
-            return (change,)
-
     # One more than *limit* has room for the newest answer itself. Questions do not
     # share one small limit: each keeps its own hints.
-    return _merge_per_query(per_query, min(_MAX_TOTAL, (limit + 1) * len(per_query)))
+    hints = _merge_per_query(per_query, min(_MAX_TOTAL, (limit + 1) * len(per_query)))
+    # A pointer for one subject must not hide a change to another. Only use
+    # spare room, never displace a stronger hint or duplicate its memory.
+    if active and len(hints) < min(limit, _MAX_TOTAL):
+        change = _short_change(index, set(weight), shown, pool, eligible)
+        if change and all(h.memory.id != change.memory.id for h in hints):
+            return tuple(sorted((*hints, change), key=_newness, reverse=True))
+    return hints
 
 
 __all__ = [
