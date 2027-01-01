@@ -104,7 +104,7 @@ response = retriever.retrieve_with_abstention(
 
 | `MemoryKind` | Default Half-Life |
 | --- | --- |
-| `observation` | `14.0` days |
+| `observation` | `30.0` days |
 | `episode` | `21.0` days |
 | `summary` | `45.0` days |
 | `fact` | `90.0` days |

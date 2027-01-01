@@ -49,7 +49,7 @@ gemini extensions install https://github.com/RobinALG87/MnemoCore-Persistent-Cog
 **Cursor:** use the [MCP entry](#any-mcp-client) below. An entry that only reads is packed as a plugin in [`plugins/cursor`](plugins/cursor/mcp.json).
 
 - **The agent can only read until you turn on saving.** In Claude Code, add `--config allow_write=true` to the install command, or change the setting later with `/plugin configure mnemocore@mnemocore`. For the others, use the MCP entry below, which turns it on.
-- **Memories come with each prompt.** The plugins for Claude Code, Codex and Gemini CLI search for every prompt and give the model what matches, up to 2,500 characters that stay in the conversation (about 800 tokens of English, more for code). If you want the agent to decide when to search, use the MCP entry instead of the plugin.
+- **Memories come with each prompt.** The plugins for Claude Code, Codex and Gemini CLI search for every prompt and give the model what matches, up to 2,500 characters that stay in the conversation (about 600 to 700 tokens of English, up to about 900 of code). In Claude Code and Codex, a session also starts with your [pinned blocks](docs/CLI.md#pinned-core-memory-blocks-blocks) and standing rules, if you have any. If you want the agent to decide when to search, use the MCP entry instead of the plugin.
 
 ### Any MCP client
 
@@ -85,7 +85,7 @@ pip install mnemocore
 mnemocore doctor
 ```
 
-`doctor` shows which database is used and why. The plugins, the MCP entry and the command line use the same one: `~/.mnemocore/memory.db`, unless `--db` or the environment variable `MNEMOCORE_DB` names another. (Codex hands that variable to a server only if you [list it](docs/AGENT_MEMORY_INTEGRATIONS.md#2-plugins).) All your projects share it. To keep one project apart, add `--workspace NAME` to every command and server that should see it.
+`doctor` shows which database is used and why. The plugins, the MCP entry and the command line use the same one: `~/.mnemocore/memory.db`, unless `--db` or the environment variable `MNEMOCORE_DB` names another. (Codex hands that variable to a server only if you [list it](docs/AGENT_MEMORY_INTEGRATIONS.md#2-plugins).) All your projects share it. To keep one project apart, add `--workspace NAME` to every command and server that should see it, or [`--workspace auto`](docs/CLI.md#global--scope-options) to name it after the Git repository.
 
 ## First use
 
@@ -99,18 +99,18 @@ $ mnemocore remember "The staging API listens on port 9090." --kind fact
 Remembered 3f49f95f… [fact] (status=active): The staging API listens on port 9090.
 Possible earlier value a501d01e… (2027-01-01): The staging API listens on port 8080.
 
-$ mnemocore supersede a501d01e… --replacement-id 3f49f95f…
+$ mnemocore supersede a501d01e --replacement-id 3f49f95f
 Superseded a501d01e… -> 5bdfb020…: The staging API listens on port 9090.
 
 $ mnemocore recall "which port does staging use?"
 5bdfb020… [fact] score=0.310: The staging API listens on port 9090.
 
-$ mnemocore history 5bdfb020…
+$ mnemocore history 5bdfb020
   * 5bdfb020… [active]: The staging API listens on port 9090.
     a501d01e… [superseded]: The staging API listens on port 8080.
 ```
 
-The output is shortened here. An id can be given by its first 8 characters. The corrected memory has an id of its own. From Python:
+The output is shortened here: ids are longer, and `…` stands for the rest. A command takes the first 8 characters of an id. The corrected memory has an id of its own. From Python:
 
 ```python
 from mnemocore import MemoryScope, SyncHybridMemoryRuntime

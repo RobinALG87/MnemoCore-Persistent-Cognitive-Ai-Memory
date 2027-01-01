@@ -135,7 +135,7 @@ All scope and output flags may be placed before or after the subcommand. `mnemoc
 | `--tenant ID` | `local` | Exact tenant scope identifier. |
 | `--user ID` | `default` | Exact user scope identifier. |
 | `--agent ID` | `default` | Exact agent scope identifier. |
-| `--workspace ID` | *(none)* | Optional project/workspace scope identifier (`project_id`). |
+| `--workspace ID` | *(none)* | Optional project/workspace scope identifier (`project_id`). `auto` takes the name of the Git repository and a checksum of its path, the same in every subfolder and linked worktree. It is an error outside a repository, and needs `git`. |
 | `--json` | `false` | Emit machine-readable JSON output. |
 | `--version` | — | Print the installed MnemoCore version and exit. |
 
@@ -180,6 +180,9 @@ mnemocore remember "Use WAL mode for SQLite." \
 | `--confidence` | `1.0` | Confidence score in `[0.0, 1.0]`. |
 | `--metadata` | *(none)* | Optional JSON object string attached to the record. |
 | `--idempotency-key` | *(none)* | Optional scope-unique key to deduplicate retried writes. |
+| `--source ID` | *(none)* | A memory that this one was made from; repeat it for several. If the source changes later, searches say so (see [`revalidate`](#revalidate)). |
+| `--keyword WORD` | *(none)* | Another word to find the memory by; repeat it for several. |
+| `--valid-from TIME`, `--valid-to TIME` | *(none)* | When the statement starts and stops being true, as a time with its zone: `2026-05-01T09:00:00Z`. Not together with `--source`. |
 
 ### `recall`
 
@@ -194,6 +197,8 @@ mnemocore recall "SQLite journal mode" --limit 5 --kind decision --json
 | `query` | *(required)* | Natural-language or keyword search query. |
 | `--limit` | `10` | Maximum number of hits to return. |
 | `--kind` | *(none)* | Optional `MemoryKind` filter applied before ranking and truncation. |
+| `--language NAME` | `default` | Search profile: `default`, `en`, `nordic`, `sv` or `no`. |
+| `--semantic`, `--semantic-model`, `--semantic-weight` | off | See [Local embeddings](#local-embeddings). |
 | `--timezone NAME` | *(this computer's)* | See [Time zone](#time-zone). |
 | `--max-depth N` | `16` | Maximum derivation lineage depth for revision verdicts (`1` to `256`). |
 
@@ -207,9 +212,9 @@ A period in the query, such as "last week", limits the search to it: to observat
 
 - `--timezone NAME`, or the environment variable `MNEMOCORE_TIMEZONE`, chooses another zone: a name such as `Europe/Stockholm`, or `local` or `UTC`. The option comes first. An unknown name is an error.
 - Names need a time zone database. Linux and macOS have one; on Windows `pip install tzdata` adds one, and without it only `local` and `UTC` work.
-- Compact search and the hook show dates in the same zone and name it once, as `timezone=Europe/Stockholm` or `timezone=local+01:00`. In UTC nothing is added. `--json`, `list`, `history` and the receipts of writes keep UTC.
+- Compact search and the hook show dates in the same zone and name it once, as `timezone=Europe/Stockholm` or `timezone=local+01:00`. In UTC nothing is added. Everything else keeps UTC: `--json`, `list`, `history`, and over MCP `memory_get`, `memory_history`, the date in `possible_earlier` and the receipts of writes.
 
-> **Single-record lookup**: Use `history <memory_id>` for full event history on the CLI, `memory.get(memory_id)` in Python, or `memory_get` over MCP.
+> **Single-record lookup**: Use `get <memory_id>` for one memory and `history <memory_id>` for what happened to it, `memory.get(memory_id)` in Python, or `memory_get` over MCP.
 
 ### `recall-hook`
 
@@ -238,7 +243,7 @@ echo '{"hook_event_name": "UserPromptSubmit", "prompt": "Which SQLite journal mo
 - **Read-only and local:** it does not change a memory, does not create or upgrade a database, does not store the prompt, and makes no network or model calls. For a database of an older version it ends with an error; `mnemocore stats` upgrades it.
 - **Never stops a prompt:** every failure, a misspelled command or option included, exits with `1` and a line on `stderr`. Exit code `2` would make the client reject what the user wrote. **MnemoCore before 8.0.0 does exit with `2`, because it does not know the command**, and so does `uvx` when it cannot find the package. End the hook command with `; exit 0`, as the plugins and examples do. That takes a shell: in Claude Code, leave out `args`.
 - **Time:** about a second for a search. `python -m mnemocore recall-hook` answers a prompt with nothing to search for, or without a database, before it loads the search engine, in about the time Python takes to start. MnemoCore processes take turns on one database, so a large write in another one is waited for. The client's `timeout` is the limit; after it the prompt is sent without memories.
-- **Cost:** at most 2,500 characters for each prompt, about 600 to 700 tokens, and the text stays in the conversation. That pays only where it replaces searches that the agent would have made. If your agent searches anyway, or seldom needs its memory, use the tools alone. Change the cost with `--max-chars` or `--limit`. To turn the hook off, remove its entry from the client's configuration, or disable the plugin. Claude Code replaces hook output above 10,000 characters with a preview, and Codex does so at about 2,500 tokens by default.
+- **Cost:** at most 2,500 characters for each prompt, about 600 to 700 tokens of English and up to about 900 of code, and the text stays in the conversation. That pays only where it replaces searches that the agent would have made. If your agent searches anyway, or seldom needs its memory, use the tools alone. Change the cost with `--max-chars` or `--limit`. To turn the hook off, remove its entry from the client's configuration, or disable the plugin. Claude Code replaces hook output above 10,000 characters with a preview, and Codex does so at about 2,500 tokens by default.
 - **Paths:** without options, the hook reads the database and scope that the MCP server and the command line use. If you give one of them `--db` or a scope option, give it to all. A path like `./memory.db` depends on the folder that the client starts in.
 - **With `python`, add `-I`:** `python -I -m mnemocore recall-hook`. Without it, Python looks for modules in the open project first, and a repository could bring its own `mnemocore` folder.
 - **Trust:** stored text reaches the model without the agent asking for it. It is marked as data and cannot close its frame, and characters that show nothing are removed, but do not point the command at a scope that untrusted sources write to.
@@ -250,6 +255,17 @@ Display the immutable event and status audit trail for a single memory ID, and i
 ```bash
 mnemocore history <memory_id> --json
 ```
+
+### `forget` and `erase`
+
+```bash
+mnemocore forget 6fe659f7 --reason "no longer used"
+mnemocore erase <full_memory_id>          # shows what it would delete
+mnemocore erase <full_memory_id> --yes    # deletes it
+```
+
+- `forget` hides a memory from searches, the hooks and exports. Its text stays in the database, and `list --status forgotten` still shows it.
+- `erase` removes the text from the database file for good. Without `--yes` it only says what it would do. It takes [full ids](#memory-ids). `--cascade` also erases earlier and later values and what was derived from the memory, and `--erase-blocks` removes the pinned blocks of the scope. It does not reach copies: exports, backups and the old file that [`adopt`](#adopt) copied.
 
 ### `stats`
 
@@ -320,6 +336,8 @@ mnemocore compile-context --query "SQLite" --model claude-sonnet \
 | --- | --- | --- |
 | `--query` | *(none)* | Optional query used to populate the dynamic tail via hybrid recall. |
 | `--limit` | `10` | Maximum dynamic tail hits when `--query` is supplied (`1` to the CLI maximum). |
+| `--language NAME` | `default` | Search profile for `--query`, as for [`recall`](#recall). |
+| `--timezone NAME` | *(this computer's)* | Where days in `--query` are counted, as for [`recall`](#time-zone). |
 | `--model ID` | *(none)* | Caller model ID. Records hidden for that model (`hidden_for`) are excluded from the compiled context. |
 | `--max-pinned-bytes N` | library default | Maximum UTF-8 bytes for pinned core blocks. |
 | `--max-pinned-lines N` | library default | Maximum lines for pinned core blocks. |
@@ -490,7 +508,7 @@ mnemocore manifest --json
 
 ### `export`
 
-Export a canonical, hash-verified `mnemocore.portable/1` bundle (default, `--format json`) or newline-delimited memory records (`--format jsonl`) for downstream tools. Secrets are scanned and rejected by default in both formats (`--allow-secrets` required to override). Files written with `--output` are created atomically and restricted to the current user: `0600` on POSIX, and on Windows a current-user-only ACL applied through `icacls` (inherited permissions removed). Both paths use `restrict_bundle_file_permissions` from `mnemocore.agent_memory.portable`. On Windows the export fails closed with `BundleError` (exit status `1`) if the ACL cannot be applied, and symlink targets are rejected on every platform. Covered by `tests/integrations/test_v3_cli.py::test_cli_export_restricts_bundle_with_portable_helper` and `test_cli_export_fails_closed_when_acl_cannot_be_applied`.
+Export a canonical, hash-verified `mnemocore.portable/1` bundle (default, `--format json`) or newline-delimited memory records (`--format jsonl`) for downstream tools. Secrets are scanned and rejected by default in both formats (`--allow-secrets` required to override). Files written with `--output` are created atomically and restricted to the current user: `0600` on POSIX, and on Windows an ACL for the current user alone (inherited permissions removed), which is read back and checked. Both paths use `restrict_bundle_file_permissions` from `mnemocore.agent_memory.portable`. On Windows the export fails closed with `BundleError` (exit status `1`) if the ACL cannot be applied, and symlink targets are rejected on every platform. Covered by `tests/integrations/test_v3_cli.py::test_cli_export_restricts_bundle_with_portable_helper` and `test_cli_export_fails_closed_when_acl_cannot_be_applied`.
 
 Use `--format jsonl` to pipe the exact scope's exportable memories to tools such as `jq`.
 Each line is a UTF-8 JSON object with sorted keys, including the scope, content, metadata
@@ -543,7 +561,7 @@ mnemocore import backup.json \
 | `--allow-secrets` | `false` | Accept text that looks like a secret (the counterpart of `export --allow-secrets`). |
 | `--signing-key-env VAR` | *(none)* | Environment variable holding the HMAC-SHA256 key required to verify `hmac_sha256`. Also required to restore `read_only` blocks and block ownership. |
 
-Without `--signing-key-env` every imported memory is marked `imported-untrusted` and counts as `external_untrusted`, or as `derived_summary` at most when the bundle says more about it. The mark is shown with the memory in search results, in the recall hook, in the session brief and in compiled context. It changes no score and no order, but it takes room: a recall hook that is full shows fewer memories, the best ones first. A marked memory is also listed beside an identical one without the mark instead of being folded into it. Pinned blocks have no such mark: after an unsigned import, read them with `mnemocore blocks list`, or export with `--no-blocks`. When you move your own memories, sign the export and import with the same key, and nothing is marked.
+Without `--signing-key-env` every imported memory is marked `imported-untrusted` and counts as `external_untrusted`, or as `derived_summary` at most when the bundle says more about it. The mark is shown with the memory in search results, in the recall hook, in the session brief and in compiled context. It changes no score and no order, but it takes some room: a recall hook that is full can show fewer memories, the best ones first. A marked memory is also listed beside an identical one without the mark instead of being folded into it. Pinned blocks have no such mark: after an unsigned import, read them with `mnemocore blocks list`, or export with `--no-blocks`. When you move your own memories, sign the export and import with the same key, and nothing is marked.
 
 ---
 
@@ -586,7 +604,7 @@ It starts with the database: its path, what chose it (`--db`, `MNEMOCORE_DB` or 
 
 If only the full-text index is damaged and the memories match their journal, it names [`repair`](#repair). With `--deep` it also does so when active memories are missing in an index that is otherwise sound. For any other damage it says to restore a backup.
 
-With `--json` the same is in `db_source`, `old_databases`, `fresh_install`, `db_damage` and `index_repairable`. The exit code is `1` if the result is not healthy, and with `--strict` also if there are warnings.
+With `--json` the same is in `db_source`, `old_databases`, `fresh_install`, `db_damage`, `db_unreadable` and `index_repairable`. The exit code is `1` if the result is not healthy, and with `--strict` also if there are warnings.
 
 ---
 
@@ -630,7 +648,7 @@ The options column of the generated command table above lists the forwarded flag
 | `--allow-write[=BOOL]` | `false` | Enable write tools (`memory_remember`, `memory_supersede`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`, `memory_relation_add`, `memory_relation_invalidate`, `memory_relation_supersede`). Takes a value for clients that pass a setting: `true`, `on`, `1`, `yes`, or `false`, `off`, `0`, `no` and empty; anything else is an error. |
 | `--allow-export` | `false` | Enable `memory_export`. |
 | `--model ID` | *(none)* | Pin caller model ID for per-model utility hiding (`hidden_for`). |
-| `--admission MODE` | off | Screen `memory_remember` writes with the `AdmissionFilter` (`content` or `strict`). `strict` also answers with the stored memory instead of storing the same text twice. |
+| `--admission MODE` | off | Screen what `memory_remember` and `memory_supersede` save with the `AdmissionFilter` (`content` or `strict`): secrets, dumps and small talk are refused. With `strict`, `memory_remember` also answers with the stored memory instead of storing the same text twice. |
 | `--memory-review assisted` | off | Expose only the isolated, proposals-only review endpoint (`memory_maintenance_status`, `memory_review_next`, `memory_review_submit`). |
 | `--candidate-budget N` | `5000` | Newest active records kept ready in memory for ranking. Older records are looked up in the database, so they are still found. |
 | `--language NAME` | `default` | Search profile: `default`, `en`, `nordic`, `sv` or `no`. The last three are the same profile and link Swedish and Norwegian word forms. |

@@ -1,6 +1,6 @@
 # MnemoCore Deployment Guide
 
-MnemoCore v8 is a **local-first, zero-dependency, single-file SQLite memory engine** for Python 3.10+. There is no mandatory daemon, no Docker container, no Redis, and no external vector database required for the core engine, CLI, or stdio MCP server.
+MnemoCore is a **local-first, zero-dependency, single-file SQLite memory engine** for Python 3.10+. There is no mandatory daemon, no Docker container, no Redis, and no external vector database required for the core engine, CLI, or stdio MCP server.
 
 For step-by-step backup, restore, sidecar rebuild, upgrade/rollback, and platform support matrix details, see [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md). For EU AI Act Article 12 record-keeping capability mapping and limits, see [compliance/article-12-mapping.md](compliance/article-12-mapping.md).
 
@@ -63,7 +63,7 @@ For coding agents and desktop AI clients (Claude Code, Cursor, Codex, Windsurf),
 
 | Flag | Default | Purpose |
 | --- | --- | --- |
-| `--allow-write` | `false` | Opt in to write tools (`memory_remember`, `memory_supersede`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`, `memory_relation_add`, `memory_relation_invalidate`, `memory_relation_supersede`). |
+| `--allow-write[=BOOL]` | `false` | Opt in to write tools; also takes `true` or `false` (`memory_remember`, `memory_supersede`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`, `memory_relation_add`, `memory_relation_invalidate`, `memory_relation_supersede`). |
 | `--allow-export` | `false` | Opt in to `memory_export`. |
 | `--admission {off,content,strict}` | `off` | Pre-write secret, high-entropy token, and near-duplicate screening via `AdmissionFilter`. |
 | `--model ID` | *(none)* | Bind caller model ID for per-model counterfactual utility hiding (`hidden_for`). |
@@ -76,7 +76,7 @@ For coding agents and desktop AI clients (Claude Code, Cursor, Codex, Windsurf),
 | `--later-related N` | `2` | Per-question cap (`0` to `5`) on indirect newer-update hints in `later_related` (plus up to one newer direct answer per question, capped at `8` total across multi-part queries), on top of `--max-total-chars` (at most 240 characters each). |
 | `--max-payload-bytes N` | `1048576` | Hard JSON-RPC frame size limit (1 MiB default). |
 
-- All stored content returned over MCP is tagged `untrusted-stored-content` to separate recalled data from executable instructions.
+- Stored text returned over MCP is marked as data, not instructions: inside a frame of untrusted content in the default format, and with `untrusted-stored-content` in `--response-format full`.
 - `memory_record_outcome` over MCP is strictly restricted to `source="online"` (which carries zero ranking or retirement weight), preventing untrusted clients from forging counterfactual or verified check outcomes.
 
 ### Opt-In Assisted Memory Review Mode (Proposals-Only)

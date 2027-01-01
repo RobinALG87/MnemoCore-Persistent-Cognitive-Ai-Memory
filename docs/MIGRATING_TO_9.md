@@ -69,6 +69,7 @@ The plugins for Claude Code and Codex moved from the root of the repository to `
 | --- | --- | --- |
 | Database | a `memory.db` in each project | `~/.mnemocore/memory.db` for all |
 | Memories with each prompt | no | yes, in Claude Code, Codex and Gemini CLI |
+| Pinned blocks and standing rules at session start | no | yes, in Claude Code and Codex |
 | Saving | off | off. In Claude Code, the setting `allow_write` turns it on. Elsewhere, add your own [MCP entry](../README.md#any-mcp-client) with `--allow-write` |
 
 If you copied a hook from `integrations/`, replace it with the new example:
@@ -79,7 +80,9 @@ If you copied a hook from `integrations/`, replace it with the new example:
 
 It names no database. It ends with `; exit 0`, so that a missing or older MnemoCore cannot make the client reject your prompts. In Claude Code, leave out `args`, because with it there is no shell to run that ending.
 
-The hook still prints at most 2,500 characters for each prompt. With Claude Code, a memory that it has already shown in the session is only named by its id after that; `--no-session-filter` turns this off. If a program reads what the hook prints, note two new kinds of lines: one that begins with `[all]`, for what all shown memories are marked with, and `Shown earlier, still stored`, with the ids. Give the hook 30 seconds in your own settings, as the examples do.
+If you do not want text added to your conversation, use the [MCP entry](../README.md#any-mcp-client) instead of the plugin. The agent then decides when to search.
+
+The hook still prints at most 2,500 characters for each prompt. With Claude Code, a memory that it has already shown in the session is only named by its id after that; `--no-session-filter` turns this off. If a program reads what the hook prints, note what is new: a line that begins with `[all]`, for what all shown memories are marked with, a line `Shown earlier, still stored` with ids, and `timezone=...` at the end of the first line unless times are in UTC. Give the hook 30 seconds in your own settings, as the examples do.
 
 ---
 
@@ -96,18 +99,20 @@ The hook still prints at most 2,500 characters for each prompt. With Claude Code
 | `mnemocore-mcp` without `--allow-write` and without a database created one | it answers as from an empty memory, and uses the real one as soon as it exists |
 | `--allow-write` | the same, and also `--allow-write=true` or `--allow-write=false` for clients that pass a setting |
 | `suggest-update` and `doctor --deep` give the reason `singular_slot_conflict` or `transition_update` | `different_value`; `polarity_inversion` is unchanged |
+| `mnemocore-v3` without arguments was an error, exit code 2 | it shows where to start, exit code 0 |
+| `--version` printed `mnemocore-v3 8.4.0` | `mnemocore 9.0.0`, under the old names too |
 
 `mnemocore remember` can print a second line, `Possible earlier value ...`. It names an older memory that seems to give the same thing another value. Nothing is replaced unless you run `mnemocore supersede OLD_ID --replacement-id NEW_ID`.
 
 New in version 9: `mnemocore repair` builds a damaged search index again, `mnemocore setup` prints the lines that connect a client, and every command except `erase` takes the first 8 characters of an id.
 
-**Days follow your clock.** `yesterday` and a date such as `2026-12-31` used to begin at midnight UTC. Now they begin at midnight in the time zone of the computer, in `recall`, `recall-hook`, `compile-context` and the MCP server. To keep UTC, add `--timezone UTC` or set `MNEMOCORE_TIMEZONE=UTC`. The Python library and the HTTP API have not changed.
+**Days follow your clock.** `yesterday` and a date such as `2026-12-31` used to begin at midnight UTC. Now they begin at midnight in the time zone of the computer, in `recall`, `recall-hook`, `compile-context` and the MCP server. The times in search results and in the hook are shown in that zone. To keep UTC, add `--timezone UTC` or set `MNEMOCORE_TIMEZONE=UTC`. The output of the other commands, `--json`, the Python library and the HTTP API still use UTC.
 
 ---
 
 ## What the MCP server answers
 
-Agents need no change: they read the new answers as they read the old ones. If a program of yours reads the answers, or you want the old form, start the server with `--response-format full`. Then `memory_get` answers with JSON, and saving returns whole records.
+Agents need no change: they read the new answers as they read the old ones. If a program of yours reads the answers, or you want the old form, start the server with `--response-format full`. Then every tool answers with JSON and every field. The lengths, `already_stored`, `possible_earlier`, `serverInfo.name` and the error texts in this table are new in both formats.
 
 | Call | Version 8 | Version 9 |
 | --- | --- | --- |
@@ -121,15 +126,17 @@ Agents need no change: they read the new answers as they read the old ones. If a
 | `memory_supersede` | needs `content` | `content`, or `replacement_id` for an active memory of the same kind that is already saved |
 | `memory_search`, compact | every field of `provenance`, and `valid_from` | only what says something: no default values, and no `valid_from` that equals `observed_at`. Ids in `derived_from` are short |
 | `memory_search`, length | at most 6,000 characters of stored text | at most 3,600, with the newest answer first. `--max-total-chars 6000` gives the old length |
-| `memory_search`, times | UTC, as in `2026-12-31T23:30Z` | the time zone of the computer, named once in the answer. `--timezone UTC` gives the old form |
+| `memory_search`, times | UTC, as in `2026-12-31T23:30Z` | the time zone of the computer, named once in the answer. `--timezone UTC` gives the old form. `memory_get`, `memory_history` and the date in `possible_earlier` are still in UTC |
 | `memory_history`, memory blocks, `memory_compile_cache_context` | JSON, also as `structuredContent` | framed text. With `--response-format full`: JSON |
+| `memory_export` | JSON, also as `structuredContent` | the same JSON as text only. With `--response-format full`: both |
 | `memory_revalidate`, `memory_quarantine`, `memory_restore` | the whole record | a short receipt. With `--response-format full`: the whole record |
 | A number, list or `true` sent as text | an error | accepted, if it can be read as what the tool asks for |
+| Wrong arguments, a busy or damaged database | an error | an error with another text, which says what helps |
 | `serverInfo.name` | `mnemocore-v3` | `mnemocore` |
 
 **Long memories:** the first page shows less than before, so an answer further down is easier to miss. Agents are told to pass `query`. If your program reads whole memories, pass `max_chars: 0`.
 
-**Searches are shorter:** an agent sees about 1,100 tokens for each search instead of 1,600. It can read the rest with `memory_get`. If your tasks need more text at once, start the server with `--max-total-chars 6000`.
+**Searches are shorter:** in our test, an agent saw about 1,100 tokens for each search instead of 1,600, and the first search showed the answer a little less often. It can read the rest with `memory_get`. If your tasks need more text at once, start the server with `--max-total-chars 6000`.
 
 ---
 
@@ -154,7 +161,9 @@ On Windows, an exported file now loses the access that other users had to a file
 
 `import mnemocore` loads a module when you first use a name from it. Names, types, `from mnemocore import *` and pickled objects are as before.
 
-A program that calls `V3StdioMCPServer.call_tool` gets the [shorter answers](#what-the-mcp-server-answers) too. Open the server with `response_format="full"` for whole records, and pass `max_chars: 0` to `memory_get` for a whole text.
+A program that calls `V3StdioMCPServer.call_tool` gets the [shorter answers](#what-the-mcp-server-answers) too. Open the server with `response_format="full"` for whole records, and with `max_total_chars=6000` for the old length of a search. Pass `max_chars: 0` to `memory_get` for a whole text.
+
+`import_bundle()` without `signing_key` marks every memory `imported-untrusted`, as the [command](#export-and-import) does. `admit_or_skip()` now stores a value that has changed and then changed back; it used to refuse it as a repeat. `mnemocore.mcp.DEFAULT_DB_PATH` is `~/.mnemocore/memory.db`.
 
 ### Names with a new import
 
@@ -191,6 +200,7 @@ from mnemocore.experimental import (
 | `GraphProjection`, `rebuild_graph_projection` | `mnemocore.hybrid.ScopedGraphIndex` |
 | `MemoryTier`, `TierProjection`, `rebuild_tier_projection` | nothing; no part of MnemoCore used them |
 | `mnemocore.hybrid.StrategyBoostLevel` | nothing; no part of MnemoCore used it |
+| `ScopedGraphIndex.has_watermark()` | nothing; no part of MnemoCore used it |
 
 ---
 

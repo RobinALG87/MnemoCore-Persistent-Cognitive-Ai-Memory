@@ -145,6 +145,7 @@ There is **no `.env` loader**: nothing under `src/mnemocore` reads a `.env` file
 
 | Variable | Read by | Default / behavior |
 | --- | --- | --- |
+| `MNEMOCORE_DB` | every `mnemocore` command, `mnemocore-mcp` | The database file when `--db` is not given. Unset or empty means `~/.mnemocore/memory.db`. The Python library and the HTTP API do not read it. See [Which database](CLI.md#which-database). |
 | `MNEMOCORE_TIMEZONE` | `mnemocore recall`, `recall-hook`, `compile-context`, `mnemocore-mcp` | Time zone in which days are counted and shown when `--timezone` is not given: a name such as `Europe/Stockholm`, `local` or `UTC`. Unset or empty means the zone of this computer. The Python library and the HTTP API do not read it and use UTC. |
 | `MNEMOCORE_DREAM` | `DreamSettings.from_env()` (also `mnemocore dream`) | Master dream switch. Unset means disabled. `1`/`true`/`yes`/`on`/`enabled` enable it; `0`/`false`/`no`/`off`/`disabled`/empty disable it; any other value raises `DreamError`. |
 | `MNEMOCORE_DREAM_PROVIDER` | `DreamSettings.from_env()` | `none` (default), `ollama`, or `openai-compat`. |
@@ -161,7 +162,7 @@ There is **no `.env` loader**: nothing under `src/mnemocore` reads a `.env` file
 | `OPENAI_API_KEY` | `OpenAICompatibleDreamer` | API key for the `openai-compat` dream provider, read when a request is made and no `api_key` was passed to `build_dreamer()` / `OpenAICompatibleDreamer`. Never read unless that provider is actually used. |
 | *(name you choose)* | `mnemocore export` / `import --signing-key-env VAR` | Holds the HMAC-SHA256 bundle signing key. The docs use `MNEMOCORE_BUNDLE_KEY` by convention; the CLI fails if the named variable is unset or empty. |
 
-On Windows, `SystemRoot` is also read to locate system tools when restricting file permissions. It is an OS variable, not a MnemoCore setting. See [DREAM.md](DREAM.md) for the dream switch matrix and [CLI.md](CLI.md) for bundle signing.
+`PATH` is also read, to find Git for `--workspace auto`. See [DREAM.md](DREAM.md) for the dream switch matrix and [CLI.md](CLI.md) for bundle signing.
 
 ---
 
@@ -196,7 +197,7 @@ User-visible defaults and limits, read from code by `scripts/docs/gen_reference.
 - `--tenant TENANT` — Exact tenant scope ID (default: `local`)
 - `--user USER` — Exact user scope ID (default: `default`)
 - `--agent AGENT` — Exact agent scope ID (default: `default`)
-- `--workspace WORKSPACE` — Optional project/workspace scope ID
+- `--workspace WORKSPACE` — Optional project/workspace scope ID, or `auto` to name it after the Git repository
 - `--json` — Emit machine-readable JSON output
 - `--version` - Print the installed CLI version and exit
 
@@ -209,7 +210,7 @@ Key subcommand flags:
 - `quarantine <memory_id> --reason <text>` / `restore <memory_id> [--reason <text>]` / `trace-downstream <memory_id>`
 - `export [--format {json,jsonl}] [--output <path>] [--no-blocks] [--no-utility] [--allow-secrets] [--signing-key-env <VAR>]`
 - `adopt <OLD.db> [--merge] [--allow-secrets]` — Copy an older database file into the one in use
-- `import <bundle_path> [--trust-ledger] [--allow-rescope] [--signing-key-env <VAR>]`
+- `import <bundle_path> [--trust-ledger] [--allow-secrets] [--allow-rescope] [--signing-key-env <VAR>]`
 
 ### Stdio MCP Server Flags (`mnemocore-mcp`)
 

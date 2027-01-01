@@ -19,12 +19,12 @@ packages to install for the core and no server to run.
 **9.0.0 is not released yet.** The published version is 8.4.0. What 9.0 changes, in short:
 
 - **One database for every client,** `~/.mnemocore/memory.db`. Until now each way to start MnemoCore had a default of its own. `mnemocore adopt` copies older files there.
-- **Plugins** for Claude Code, Codex, Gemini CLI and Cursor. The first three show the model matching memories with each prompt.
+- **Plugins** for Claude Code, Codex, Gemini CLI and Cursor. The first three show the model matching memories with each prompt, and the first two also pinned blocks and standing rules when a session starts.
 - **Shorter answers for the agent.** `memory_get` returns the passages that answer a question, and saving returns a short receipt.
 - **A recall hook for real prompts.** It finds the value that holds now also when the question stands among code, rules and logs, and it says a memory once in a session.
 - **Shorter searches with the newest answer first.** A search shows at most 3,600 characters instead of 6,000, and passages end where a sentence ends.
 - **Calls that work the first time.** Arguments are accepted in the form that models send them, and an error says what was meant.
-- **Better matches** for file names and other exact names, for days in your own time zone, and in Japanese and Chinese. Stores with 50,000 memories are searched in about a seventh of the time.
+- **Better matches** for file names and other exact names, for days in your own time zone, and in Japanese and Chinese. Searches in large stores take less time.
 - **`mnemocore repair` and `mnemocore setup`,** and short ids on the command line.
 - **A hint when a saved value changes.** Saving a fact names an older memory that seems to give the same thing another value.
 - **A warm HTTP API,** and one command, `mnemocore`.
@@ -65,7 +65,7 @@ Nothing here has a date. Each item needs its own test before it is switched on.
 - **Memories tied to a file.** `remember --anchor PATH` would save the path and a checksum with the memory, and a search would say when the file has changed since. Only files inside the workspace are read. A later step could show such memories when the agent opens the file.
 - **What changed since last time.** A command for agents, such as `mnemocore diff --since`, that lists new, replaced and ended memories from a position in the journal. Text that has been quarantined or forgotten stays hidden.
 - **Import of old sessions.** Transcripts of Claude Code and Codex, only when you ask for it and with a trial run first. Text is saved as it stands, and anything that looks like a secret is skipped. It will never run by itself.
-- **Smaller files.** `mcp/v3_stdio.py` has over 3,600 lines and `cli/v3_cli.py` over 2,700. They will be split after the parallel work on 9.0 is merged, without a change in behavior.
+- **Smaller files.** `mcp/v3_stdio.py` has about 4,000 lines and `cli/v3_cli.py` about 2,900. They will be split after 9.0, without a change in behavior.
 - **A decision on code without a caller.** The proposal queue, source ingestion and generation publication are used by no shipped command. Each gets one or goes.
 
 Left out on purpose: a sync between machines, because in the version we tried an unsigned change from the other side could erase memories, and saving every session by itself.
@@ -170,7 +170,7 @@ v7.0.0 (2026-12-15) was the consolidation and evidence release; v7.0.1–v7.0.2 
 | --- | --- | --- |
 | 1. Baseline & truth alignment | Reproducible v7.1.0 baseline (tests, latency, scale, offline retrieval-only LongMemEval-S & zero-overlap with pinned dataset/haystack SHAs) and consistent docs | Done for Windows (CPython 3.12.10, `v7.1.0` `2b63d0e`): [PERFORMANCE.md](PERFORMANCE.md). Open: a Linux and CI-runner latency/operations baseline |
 | 2. Public end-to-end QA benchmarks | LLM-judged LongMemEval QA accuracy from a real run, with verified official prompts and exact cost/model reporting | Offline retrieval-only replays exist for LongMemEval-S and zero-overlap (**retrieval-only, not QA accuracy**). End-to-end QA harnesses (`benchmarks/longmemeval_eval.py`, `benchmarks/locomo_eval.py`) remain offline-verified only. Open: compare judge/answer prompts against official repos, run a budget-guarded pilot, then full run (paid runs require explicit budget approval). LoCoMo is handled under its dataset license and not published as open data. |
-| 3. Consolidation | One implementation per concern, smaller files, wire-or-remove decision per experimental group | Done: `tx.py`, `_surface.py`, thin `SyncHybridMemoryRuntime`, `mnemocore.experimental`, ruff-only tooling. **Open: wire-or-remove review of the experimental groups (30 names) and file-size consolidation (28 of 101 source files under `src/mnemocore/` exceed 800 lines; the largest is `mcp/v3_stdio.py`)** |
+| 3. Consolidation | One implementation per concern, smaller files, wire-or-remove decision per experimental group | Done: `tx.py`, `_surface.py`, thin `SyncHybridMemoryRuntime`, `mnemocore.experimental`, ruff-only tooling. **Open: wire-or-remove review of the experimental groups (30 names) and smaller source files (the largest is `mcp/v3_stdio.py`)** |
 | 4. Docs generated from code | Facts that live in code are not copied by hand | Done: `scripts/docs/gen_reference.py` generates MCP tools, CLI commands, constants, and schema tables; `tests/deployment/test_doc_truth_contract.py` enforces version, surface, stability, test-lane, and synthetic benchmark alignment |
 | 5. Swedish and Norwegian tokenization and stopwords | Retrieval that treats Swedish and Norwegian text correctly | Done as an opt-in profile (`language="nordic"`): word forms, Nordic stopwords and distinct `å/ä/ö/æ/ø`, selectable in Python, CLI, MCP and REST. Test corpora: `benchmarks/nordic_tokenization_eval.py` and `benchmarks/nordic_word_forms.py`. Open: a corpus written by someone else, compounds, and vowel changes (`hand` / `händer`) |
 | 6. Independent security & robustness tests | Tests that do not share the author's assumptions | Open: mutation testing of core packages; fuzzing MCP stdio JSON-RPC framing/arguments and `verify_bundle`/`import_bundle`; running OWASP ASI06 55-case benchmark on exact release; expanding Hypothesis property tests beyond `BinaryHDV` (`tests/test_binary_hdv_properties.py`) |
