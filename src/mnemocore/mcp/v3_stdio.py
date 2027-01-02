@@ -708,6 +708,9 @@ _STORAGE_ERRORS = {
 _SQLITE_SAYS = (
     ("is locked", _SQLITE_BUSY),
     ("is malformed", 11),
+    ("corruption found", 11),
+    ("invalid fts5 file format", 11),
+    ("vtable constructor failed", 11),
     ("is full", 13),
     ("is not a database", 26),
 )
@@ -787,7 +790,7 @@ def _adaptive_time_map(
         if unit in too_coarse:
             continue
         if unit == "date":
-            short = {raw: dt.strftime("%Y-%m-%d") for raw, dt in there.items()}
+            short = {raw: dt.date().isoformat() for raw, dt in there.items()}
         else:
             short = {raw: zoned_text(dt, time_zone, unit) for raw, dt in parsed.items()}
         moments: dict[str, set[datetime]] = {}

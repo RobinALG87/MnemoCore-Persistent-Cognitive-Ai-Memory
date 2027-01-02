@@ -142,10 +142,36 @@ _CHECKS_INDEX = sqlite3.sqlite_version_info >= (3, 44)
 def is_index_damage(damage: str) -> bool:
     """Whether *damage* is in the full-text index, which the memories can rebuild.
 
-    SQLite 3.49 says 'malformed inverted index for FTS5 table main.memory_fts', and
-    3.53 also 'fts5: corruption found reading blob 1 from table "memory_fts"'.
+    SQLite 3.46 says 'vtable constructor failed: memory_fts', 3.49 says
+    'malformed inverted index for FTS5 table main.memory_fts', and 3.53 also
+    'fts5: corruption found reading blob 1 from table "memory_fts"'.
     """
-    return "fts5" in damage.lower() and "memory_fts" in damage
+    lower = damage.lower()
+    return "memory_fts" in damage and (
+        "fts5" in lower or "vtable constructor failed" in lower
+    )
+
+
+def _check_non_fts_tables(conn: sqlite3.Connection) -> str | None:
+    """Check every real B-tree table when FTS5 xConnect aborts full integrity_check."""
+    names = [
+        str(row[0])
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'memory_fts'"
+        )
+    ]
+    for name in names:
+        quoted = '"' + name.replace('"', '""') + '"'
+        try:
+            answers = [
+                str(row[0]) for row in conn.execute(f"PRAGMA integrity_check({quoted})")
+            ]
+        except sqlite3.DatabaseError as error:
+            return "\n".join(str(error).splitlines()[:2])
+        if answers != ["ok"]:
+            worst = (answers or ["no answer"])[0]
+            return "\n".join(worst.splitlines()[:2])
+    return None
 
 
 def _find_damage(conn: sqlite3.Connection) -> str | None:
@@ -159,8 +185,13 @@ def _find_damage(conn: sqlite3.Connection) -> str | None:
     try:
         for row in conn.execute("PRAGMA integrity_check(100)"):
             answers.append(str(row[0]))
-    except sqlite3.DatabaseError:
-        if not answers:
+    except sqlite3.DatabaseError as error:
+        if is_index_damage(str(error)):
+            other_damage = _check_non_fts_tables(conn)
+            if other_damage is not None:
+                return other_damage
+            answers.append(str(error))
+        elif not answers:
             raise
     if answers == ["ok"]:
         return (None if _CHECKS_INDEX else _read_index(conn)) or _find_no_words(conn)

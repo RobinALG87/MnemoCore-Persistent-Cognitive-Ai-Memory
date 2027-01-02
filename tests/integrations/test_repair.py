@@ -309,13 +309,29 @@ def test_a_failed_rebuild_changes_nothing(
     [
         ("malformed inverted index for FTS5 table main.memory_fts", True),
         ('fts5: corruption found reading blob 1 from table "memory_fts"', True),
+        ("vtable constructor failed: memory_fts", True),
         ("*** in database main ***\nTree 4 page 4: btreeInitPage() returns 11", False),
         ("row 7 missing from index idx_memories_scope", False),
         ("malformed inverted index for FTS5 table main.another", False),
+        ("vtable constructor failed: another", False),
     ],
 )
 def test_the_words_of_each_sqlite_are_known(damage: str, repairable: bool) -> None:
     assert doctor.is_index_damage(damage) is repairable
+
+
+def test_shadow_table_reset_rebuilds_when_xconnect_fails(db: Path) -> None:
+    before, hits = _kept(db), _found(db)
+    _sql(db, "DELETE FROM memory_fts_data")
+    with closing(sqlite3.connect(db, isolation_level=None)) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        repair._reset_corrupt_fts_shadow_tables(conn)
+        rebuilt = repair._rebuild(conn, db)
+        conn.execute("COMMIT")
+    assert rebuilt == 33
+    assert _kept(db) == before
+    assert _run(db, "doctor")[0] == 0
+    assert _found(db) == hits
 
 
 def test_an_older_sqlite_finds_the_damage_too(

@@ -143,7 +143,7 @@ def test_the_edges_of_time_are_no_error_in_another_zone(hours: int) -> None:
 
 @pytest.mark.parametrize(
     ("name", "day", "hours"),
-    [("America/Santiago", "2026-09-06", 23), ("America/Havana", "2026-11-01", 25)],
+    [("America/Santiago", "2025-09-07", 23), ("America/Havana", "2025-11-02", 25)],
 )
 def test_a_day_whose_midnight_is_missing_or_comes_twice(
     name: str, day: str, hours: int

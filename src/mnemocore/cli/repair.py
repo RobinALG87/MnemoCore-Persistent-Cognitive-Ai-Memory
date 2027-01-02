@@ -99,10 +99,39 @@ def _examine(conn: sqlite3.Connection, path: Path) -> str | None:
         ) from error
 
 
+def _reset_corrupt_fts_shadow_tables(conn: sqlite3.Connection) -> None:
+    """Re-initialize empty FTS5 shadow tables in place when xConnect fails.
+
+    Keeps ``sqlite_master`` and all table rootpages unchanged while writing a valid
+    empty FTS5 structure record matching the active SQLite runtime so ``rebuild``
+    and row reinsertion can proceed.
+    """
+    with closing(sqlite3.connect(":memory:")) as fresh:
+        fresh.execute(
+            "CREATE VIRTUAL TABLE memory_fts USING fts5("
+            "memory_id UNINDEXED, content, tokenize='unicode61')"
+        )
+        config_rows = fresh.execute("SELECT k, v FROM memory_fts_config").fetchall()
+        data_rows = fresh.execute("SELECT id, block FROM memory_fts_data").fetchall()
+    conn.execute("DELETE FROM memory_fts_content")
+    conn.execute("DELETE FROM memory_fts_docsize")
+    conn.execute("DELETE FROM memory_fts_idx")
+    conn.execute("DELETE FROM memory_fts_data")
+    conn.execute("DELETE FROM memory_fts_config")
+    conn.executemany("INSERT INTO memory_fts_config(k, v) VALUES(?, ?)", config_rows)
+    conn.executemany("INSERT INTO memory_fts_data(id, block) VALUES(?, ?)", data_rows)
+
+
 def _rebuild(conn: sqlite3.Connection, path: Path) -> int:
     """Build the index again, check all of it, and return how many rows it has."""
     try:
-        conn.execute(_REBUILD)
+        try:
+            conn.execute(_REBUILD)
+        except sqlite3.DatabaseError as error:
+            if not is_index_damage(str(error)):
+                raise
+            _reset_corrupt_fts_shadow_tables(conn)
+            conn.execute(_REBUILD)
         extra, missing = _rows_to_change(conn)
         conn.executemany("DELETE FROM memory_fts WHERE rowid = ?", extra)
         for key, content in missing:

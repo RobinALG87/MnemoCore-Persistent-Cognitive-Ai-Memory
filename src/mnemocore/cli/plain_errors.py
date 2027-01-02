@@ -19,6 +19,7 @@ _CODE_IN_WORDS = (
     ("corruption found", _DAMAGED),
     ("Could not decode", _DAMAGED),
     ("invalid fts5 file format", _DAMAGED),
+    ("vtable constructor failed", _DAMAGED),
     ("not a database", _NO_DATABASE),
     ("readonly database", _READ_ONLY),
     ("unable to open database", _NOT_OPENED),
@@ -59,6 +60,10 @@ def _sqlite_code(error: BaseException) -> int | None:
             words = cause.object.decode("utf-8", "replace")
         elif isinstance(cause, sqlite3.Error):
             words = str(cause)
+            if type(cause) is sqlite3.DatabaseError and not words:
+                # Python 3.10 raises an empty DatabaseError when a corrupt schema
+                # error message contains non-UTF-8 bytes.
+                return _DAMAGED
         else:
             continue
         for known, code in _CODE_IN_WORDS:

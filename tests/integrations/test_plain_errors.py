@@ -227,7 +227,7 @@ def test_a_broken_name_in_the_schema_is_damage(db: Path) -> None:
     broken[start], broken[end] = 0xD4, ord("X")
     db.write_bytes(broken)
     with closing(sqlite3.connect(db)) as connection:
-        with pytest.raises(UnicodeDecodeError):
+        with pytest.raises((UnicodeDecodeError, sqlite3.DatabaseError)):
             connection.execute("SELECT count(*) FROM memories")
     for words in (["list"], ["remember", "x"], ["get", "abcdef12"], ["repair"]):
         assert f"{db} is damaged. 'mnemocore doctor'" in _fails(db, *words)
