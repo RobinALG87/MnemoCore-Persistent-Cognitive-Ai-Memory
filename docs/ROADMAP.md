@@ -43,16 +43,16 @@ Everything is in the [changelog](../CHANGELOG.md), and what you have to change i
 
 ### Release channel status
 
-Every channel still has 8.4.0. This table changes when 9.0.0 is out.
+All public release channels are live on `9.0.0` (published 2027-01-02).
 
 | Channel | Published version | Notes |
 | --- | --- | --- |
-| GitHub Release | `v8.4.0` | Starts `release-publish.yml` |
-| PyPI (`mnemocore`) | `8.4.0` | `Development Status :: 5 - Production/Stable` |
-| Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`) | `8.4.0` | Published by `release-publish.yml` via GitHub OIDC (`mcp-registry-publish.yml` is the manual fallback) |
-| Hugging Face Model (`Granis87/MnemoCore`) | `8.4.0` | Synced via `hf-sync.yml`, started by hand |
-| Hugging Face Space (`Granis87/MnemoCore-Demo`) | `8.4.0` | `sdk: static`, synced via `hf-sync.yml` |
-| Plugins (Claude Code, Codex, Gemini CLI, Cursor) | new in 9.0 | Installed straight from the default branch on GitHub |
+| GitHub Release | `v9.0.0` | Published from green commit before `main` merge (`release-publish.yml`) |
+| PyPI (`mnemocore`) | `9.0.0` | `Development Status :: 5 - Production/Stable` |
+| Official MCP Registry (`io.github.RobinALG87/mnemocore-mcp`) | `9.0.0` | Published by `release-publish.yml` via GitHub OIDC (`isLatest: true`) |
+| Hugging Face Model (`Granis87/MnemoCore`) | `9.0.0` | Synced via `hf-sync.yml` |
+| Hugging Face Space (`Granis87/MnemoCore-Demo`) | `9.0.0` | `sdk: static`, `RUNNING`, synced via `hf-sync.yml` |
+| Plugins (Claude Code, Codex, Gemini CLI, Cursor) | `9.0.0` | Installed straight from `main` on GitHub (`uvx --from mnemocore==9.0.0`) |
 
 **Order of the 9.0.0 release:** the plugins name the exact version on PyPI, `mnemocore==9.0.0`, and clients read them from the default branch. So **9.0.0 must be on PyPI before the plugin files reach the default branch.** Otherwise a new installation cannot start, and the hooks stay silent. The same holds for the install lines in the [README](../README.md) and for the Space.
 
