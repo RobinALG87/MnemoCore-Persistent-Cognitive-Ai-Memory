@@ -466,7 +466,10 @@ def test_restrict_bundle_file_permissions_applies_user_only_acl_on_windows(tmp_p
     descriptor = saved.read_text(encoding="utf-16-le").splitlines()[1]
     dacl = descriptor.split("S:", 1)[0]
     assert dacl.startswith("D:P")
-    assert dacl[dacl.index("(") :] == f"(A;;FA;;;{_current_windows_user_sid()})"
+    sid = _current_windows_user_sid()
+    # icacls /save emits SDDL alias "LA" for the built-in local Administrator (RID -500).
+    expected_trustees = {sid} | ({"LA"} if sid.endswith("-500") else set())
+    assert dacl[dacl.index("(") :] in {f"(A;;FA;;;{t})" for t in expected_trustees}
 
 
 def test_restrict_bundle_file_permissions_posix_0600_and_chmod_failure_is_best_effort(
