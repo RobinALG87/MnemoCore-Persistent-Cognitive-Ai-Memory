@@ -16,7 +16,7 @@ packages to install for the core and no server to run.
 
 ## Current Status (`v9.0.0`)
 
-**9.0.0 is not released yet.** The published version is 8.4.0. What 9.0 changes, in short:
+What 9.0.0 changes, in short:
 
 - **One database for every client,** `~/.mnemocore/memory.db`. Until now each way to start MnemoCore had a default of its own. `mnemocore adopt` copies older files there.
 - **Plugins** for Claude Code, Codex, Gemini CLI and Cursor. The first three show the model matching memories with each prompt, and the first two also pinned blocks and standing rules when a session starts.
@@ -102,8 +102,8 @@ Test counts and how to run the tests are in [TEST_LANES.md](TEST_LANES.md). The 
 | Swedish Temporal Queries & Primary-Period Inheritance (`inherit_primary_period`) (v8.2.0) | ✅ Stable |
 | Session Brief (`session-brief`), `doctor`, Value History (`history` / `memory_history`) & `--workspace auto` (v8.3.0) | ✅ Stable |
 | `doctor --deep`, `suggest-update`, CLI/MCP `--semantic`, `weak_match` & REST source revisions (v8.4.0) | ✅ Stable |
-| One database for every client, `mnemocore adopt`, `memory_get` with `query`, `possible_earlier`, `replacement_id` (v9.0.0) | ✅ Stable, unreleased |
-| Plugins for Claude Code and Codex (v9.0.0) | ✅ Installed and run with the real programs, unreleased |
+| One database for every client, `mnemocore adopt`, `memory_get` with `query`, `possible_earlier`, `replacement_id` (v9.0.0) | ✅ Stable |
+| Plugins for Claude Code and Codex (v9.0.0) | ✅ Installed and run with the real programs |
 | Plugins for Gemini CLI and Cursor (v9.0.0) | 🧪 Written from the documentation, not run |
 | Optional FastAPI v3 REST API (`create_v3_app`, lifespan-initialised, warm scopes since v9.0.0) | ✅ Stable |
 | Packaging Smoke CI (wheel+sdist, clean venv, entry points, py.typed) | ✅ Active |
