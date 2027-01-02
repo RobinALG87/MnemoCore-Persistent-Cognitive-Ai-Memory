@@ -92,7 +92,7 @@ def _examine(conn: sqlite3.Connection, path: Path) -> str | None:
             )
         return _index_fault(conn) or damage
     except sqlite3.DatabaseError as error:
-        if not is_damage(error):
+        if not is_damage(error) or not str(error):
             raise
         raise ValueError(
             f"{path} cannot be read to the end: {error}. {RESTORE}"
