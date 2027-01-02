@@ -590,7 +590,28 @@ def render(
     frame = functools.partial(
         _frame_entries, id_map=resolved_id_map, time_zone=time_zone
     )
-    if _size(frame(results, later)) > max_chars:
+    full = frame(results, later)
+    if _size(full) > max_chars:
+        if seen:
+            # A repeated note can displace an entire correction before the
+            # final session pass. Try the complete evidence first, keeping
+            # the same checks for newer observations, marks and warnings.
+            full_notice = _unmatched_clause_notice(
+                prompt, all_raw, df_map, language=language
+            )
+            compact = _once_per_session(
+                frame(results, later, extra_notice=full_notice)
+                if full_notice
+                else full,
+                results,
+                later,
+                id_map=resolved_id_map,
+                notice=full_notice,
+                seen=seen,
+                time_zone=time_zone,
+            )
+            if _size(compact) <= max_chars:
+                return compact
         overhead = _size(
             frame(
                 [{**hit, "content": ""} for hit in results],

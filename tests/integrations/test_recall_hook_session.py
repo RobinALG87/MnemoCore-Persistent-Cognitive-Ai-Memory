@@ -26,7 +26,7 @@ from mnemocore.cli.hook_transcript import (
     entries_of,
     printed_earlier,
 )
-from mnemocore.cli.recall_hook import recall_for_prompt
+from mnemocore.cli.recall_hook import recall_for_prompt, render
 from mnemocore.cli.v3_cli import main
 
 SCOPE = MemoryScope(tenant_id="local", user_id="default", agent_id="default")
@@ -38,6 +38,64 @@ QUESTION = "What is the firing temperature of the kiln?"
 AGAIN = "And which firing temperature does the kiln have?"
 SHOWN_EARLIER = "Shown earlier, still stored (memory_get if gone):"
 Record = dict[str, Any]
+
+
+@pytest.mark.parametrize("budget", [500, 600, 800])
+def test_full_repeat_does_not_crowd_out_a_new_exception(budget: int) -> None:
+    old = {
+        "id": "1" * 32,
+        "content": "Staging spooler retries are enabled. "
+        + "Spooler workers use a queue and retry. " * 12,
+        "observed_at": "2026-03-01T10:00:00+00:00",
+    }
+    new = {
+        "id": "2" * 32,
+        "content": "Spooler workers no longer retry in production. "
+        + "Production queue uses dedicated workers. " * 3
+        + "Only staging retries on timeout.",
+        "observed_at": "2026-03-02T10:00:00+00:00",
+    }
+    queries = ["Which spooler workers retry in production?"]
+    prior = render({"results": [old]}, queries, max_chars=2500)
+    output = render(
+        {"results": [old, new]},
+        queries,
+        max_chars=budget,
+        seen=tuple(entries_of([prior])),
+    )
+    assert SHOWN_EARLIER in output and "11111111" in output
+    assert "no longer retry in production" in output
+    assert "Only staging retries on timeout." in output
+    assert len(output) <= budget
+
+
+def test_early_repeat_compaction_keeps_notices_and_newer_corrections() -> None:
+    seen_note = {
+        "id": "a" * 32,
+        "content": "Kiln pressure is now 4 bar. " + "Monitor the kiln pressure. " * 25,
+        "observed_at": "2026-03-02T10:00:00+00:00",
+    }
+    note = {
+        "id": "b" * 32,
+        "content": "Kiln pressure must stay below 5 bar.",
+        "observed_at": "2026-03-03T10:00:00+00:00",
+    }
+    questions = ["What is the kiln pressure?", "Where is the turbine manual?"]
+    prior = render({"results": [seen_note]}, questions, max_chars=2500)
+    seen = tuple(entries_of([prior]))
+    response = {"results": [note, seen_note]}
+    output = render(
+        response, questions, prompt=" ".join(questions), max_chars=600, seen=seen
+    )
+    assert SHOWN_EARLIER in output and "below 5 bar" in output
+    assert "No hook hit" in output and len(output) <= 600
+
+    # A previously shown correction must stay with an older, unseen value.
+    note["observed_at"] = "2026-03-01T10:00:00+00:00"
+    output = render(response, questions, max_chars=600, seen=seen)
+    assert SHOWN_EARLIER not in output
+    assert output == render(response, questions, max_chars=600)
+    assert "below 5 bar" in output and "Kiln pressure" in output and len(output) <= 600
 
 
 @pytest.fixture
