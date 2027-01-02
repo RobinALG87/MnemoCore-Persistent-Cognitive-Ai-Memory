@@ -154,7 +154,7 @@ The command line, the MCP server and the hooks use one database: the file that `
 - **A file in the working folder is never used on its own.** MnemoCore 8 kept memories in `./mnemocore_v3.db`. If one lies here, a line on `stderr` names it and the [`adopt`](#adopt) command that copies it. It is not read, because a cloned repository can bring such a file, and its text would reach your agent.
 - **Reading creates nothing.** Without a database, `recall`, `list`, `stats`, `compile-context` and `dream` answer as from an empty one and say so on `stderr`; `list` does that only for the default database, and calls a missing file that you named an error. The folder `~/.mnemocore` is made, for your user only, when the first memory is saved.
 - **Saving creates the database that you name**, and says so on `stderr`. If that line comes as a surprise, check `--db` for a typing mistake.
-- **`MNEMOCORE_DB` must reach the server.** Some clients start a server without your environment variables. Codex does, unless `env_vars` lists them; the plugin lists this one.
+- **`MNEMOCORE_DB` and `MNEMOCORE_TIMEZONE` must reach the server.** Some clients start a server without your environment variables. Codex does, unless `env_vars` lists them; the plugin lists both.
 - `mnemocore doctor` shows which database is used and why. [Migrating to 9](MIGRATING_TO_9.md#one-database) lists what version 8 used.
 
 ---
@@ -472,13 +472,14 @@ covered by semantic versioning. See
 
 ### `verify`
 
-Verify the per-scope SHA-256 hash-chained `audit_journal` for tamper detection and sequence continuity, and recompute every memory's salted content commitment (`verify_commitments`).
+Verify the per-scope SHA-256 hash-chained `audit_journal` for tamper detection and sequence continuity, compare stored records and lifecycle intervals against journal replay, and recompute every memory's salted content commitment (`verify_commitments`).
 
 ```bash
 mnemocore verify --json
+mnemocore verify --strict
 ```
 
-`--json` prints `{"chain": <ChainVerificationResult>, "commitments": <CommitmentVerificationResult>}`. The text output adds a `Commitments valid=... checked=... mismatched=... missing=... unanchored=...` line. `commitments.mismatched_ids` lists memories whose content or metadata no longer match their commitment or journal anchor, `missing_ids` lists memories with no commitment row, and `unanchored_ids` lists memories with no per-memory journal entry (migrated from schema v2, or imported from a bundle); unanchored memories are reported but do not make the result invalid. `revalidation_checked_count` and `revalidation_mismatched_ids` (JSON only) cover `revalidate` entries; a mismatch makes the result invalid. The exit code is `0` only when both the chain and the commitments are valid, otherwise `1`.
+`--json` prints `{"chain": <ChainVerificationResult>, "commitments": <CommitmentVerificationResult>}` (plus `"strict_valid"` when `--strict` is passed). The text output adds a `Commitments valid=... checked=... mismatched=... missing=... projection_mismatches=... replay_failed=... unanchored=... blocks_checked=... blocks_mismatched=...` line. `commitments.mismatched_ids` lists memories whose content or metadata no longer match their commitment or journal anchor, `missing_ids` lists memories with no commitment row, `projection_mismatched_ids` (`projection_mismatches`) lists records or lifecycle intervals that diverge from event replay, `projection_check_failed` (`replay_failed`) flags replay failures, and `unanchored_ids` lists memories with no per-memory journal entry (migrated from schema v2, or imported from a bundle); unanchored memories or blocks are reported and make the result invalid only with `--strict`. `revalidation_checked_count` and `revalidation_mismatched_ids` (JSON only) cover `revalidate` entries; a mismatch makes the result invalid. The exit code is `0` only when the chain, commitments, and (with `--strict`) anchor checks are valid, otherwise `1`.
 
 ### `repair`
 

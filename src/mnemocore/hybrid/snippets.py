@@ -352,6 +352,28 @@ def _locate(
             if term in wanted:
                 met.setdefault(term, []).append((m_start, m_end))
         lowered = text.lower()
+        if len(lowered) != len(text):
+            # Length-changing lowercase (e.g. Turkish ``İ``) skips the fast path;
+            # match compound paths and long substrings directly against *text*.
+            for term in wanted:
+                if term in met:
+                    continue
+                if " " in term:
+                    words = r"[_./\\:@-]+".join(map(re.escape, term.split()))
+                    places = [
+                        match.span()
+                        for match in re.finditer(words, text, re.IGNORECASE)
+                        if _stands_alone(text, *match.span())
+                    ]
+                    if places:
+                        met[term] = places
+                elif len(term) >= 4:
+                    places = [
+                        match.span()
+                        for match in re.finditer(re.escape(term), text, re.IGNORECASE)
+                    ]
+                    if places:
+                        met[term] = places
         for term in wanted if nordic and len(lowered) == len(text) else ():
             # ``timeout`` in ``uploadTimeoutMs``, as above.
             if term not in met and len(term) >= 4:

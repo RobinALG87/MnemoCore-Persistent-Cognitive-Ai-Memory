@@ -36,12 +36,10 @@ Everything is in the [changelog](../CHANGELOG.md), and what you have to change i
 - **Short answers** have been the default of the MCP server since `v8.0.0`. To get whole texts, all fields and the full tool list, start it with `--tools all --response-format full --max-total-chars 0 --later-related 0`.
 - **Since `v9.0.0`**, `memory_get` shows about 4,000 characters at a time and answers in framed text. A program that reads the answer as JSON needs `--response-format full`, and `max_chars: 0` gives a whole text.
 
-### Measured on 8.4.0
+### Benchmark status
 
-9.0 has not been measured on either of these.
-
-- **MemROI `v9-season1`** ([`39e2fe1`](https://github.com/sl4m3/memroi/commit/39e2fe1), 2026-12-31, [leaderboard](https://huggingface.co/spaces/memroi/memroi-leaderboard)): 108.6 of 110 fields correct, the highest of the 15 memory systems. The index is 52.65 at every k, because MnemoCore uses no model to build its memory. That is first at k = 1 (LedgerMind 5.10.0: 44.18) and second at k = 10 (LedgerMind 5.10.0: 56.83). k is the price of the agent model divided by the price of the memory model. These ranks use the page's default penalty for wrong answers, and the benchmark's maintainer also makes LedgerMind. 24 tasks, five runs for each system. Earlier versions of MnemoCore had 45.31 (8.1.0), 40.27 (8.0.0) and 23.56 (7.5.0).
-- **LongMemEval-S, retrieval only, not QA accuracy** (500 questions, one memory for each message, default settings): the right conversation first for 86.8% and among the first five for 96.0%. The message with the answer is among the first five for 76.8%. See [PERFORMANCE.md](PERFORMANCE.md) and [SEARCH_EVALUATION.md](SEARCH_EVALUATION.md).
+- **MemROI `v9-season1` (measured on 8.4.0; 9.0 has not been measured)** ([`39e2fe1`](https://github.com/sl4m3/memroi/commit/39e2fe1), 2026-12-31, [leaderboard](https://huggingface.co/spaces/memroi/memroi-leaderboard)): 108.6 of 110 fields correct, the highest of the 15 memory systems. The index is 52.65 at every k, because MnemoCore uses no model to build its memory. That is first at k = 1 (LedgerMind 5.10.0: 44.18) and second at k = 10 (LedgerMind 5.10.0: 56.83). k is the price of the agent model divided by the price of the memory model. These ranks use the page's default penalty for wrong answers, and the benchmark's maintainer also makes LedgerMind. 24 tasks, five runs for each system. Earlier versions of MnemoCore had 45.31 (8.1.0), 40.27 (8.0.0) and 23.56 (7.5.0).
+- **LongMemEval-S, measured on 9.0.0 (retrieval only, not QA accuracy)** (500 questions, one memory for each message, default settings): the right conversation first for 86.8% and among the first five for 96.0%. The message with the answer is among the first five for 76.8% — identical to 8.4.0 (0 better, 0 worse). See [PERFORMANCE.md](PERFORMANCE.md) and [SEARCH_EVALUATION.md](SEARCH_EVALUATION.md).
 
 ### Release channel status
 

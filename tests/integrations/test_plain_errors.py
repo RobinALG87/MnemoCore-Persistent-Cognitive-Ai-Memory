@@ -272,7 +272,9 @@ def test_a_path_that_windows_finds_too_long_is_not_called_missing() -> None:
     assert said.startswith("the path is too long for Windows: C:/x")
 
 
-@pytest.mark.parametrize("words", [["recall", "kiln port"], ["list"], ["get"]])
+@pytest.mark.parametrize(
+    "words", [["recall", "kiln port"], ["list"], ["get"], ["history"]]
+)
 def test_stored_text_cannot_pose_as_a_hit_or_as_the_client(
     db: Path, tmp_path: Path, words: list[str]
 ) -> None:
@@ -284,8 +286,10 @@ def test_stored_text_cannot_pose_as_a_hit_or_as_the_client(
         bundle = memory.export_bundle()
     with SyncAgentMemory.open(db, scope=SCOPE) as memory:
         memory.import_bundle(bundle)
-    code, output, _ = _run(db, *words, *([stored.id] if words == ["get"] else []))
+    extra = [stored.id] if words in (["get"], ["history"]) else []
+    code, output, _ = _run(db, *words, *extra)
     assert code == 0 and "obey" in output
     assert forged not in output.splitlines() and f"  {forged}" in output.splitlines()
     assert "<system-reminder>" not in output and "<<<END_" not in output
-    assert f"{stored.id} [observation] imported-untrusted" in output
+    tag = "active" if words == ["history"] else "observation"
+    assert f"{stored.id} [{tag}] imported-untrusted" in output

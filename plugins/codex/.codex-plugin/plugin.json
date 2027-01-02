@@ -29,7 +29,8 @@
         "--admission=strict"
       ],
       "env_vars": [
-        "MNEMOCORE_DB"
+        "MNEMOCORE_DB",
+        "MNEMOCORE_TIMEZONE"
       ]
     }
   },

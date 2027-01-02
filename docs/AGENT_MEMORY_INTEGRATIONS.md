@@ -64,7 +64,7 @@ The Claude Code and Codex plugins were installed and run with the real programs,
   codex mcp add mnemocore "--" uvx --from mnemocore==9.0.0 python -I -m mnemocore mcp --allow-write --admission=strict
   ```
 
-  If you use `MNEMOCORE_DB`, also write `env_vars = ["MNEMOCORE_DB"]` under `[mcp_servers.mnemocore]` in `~/.codex/config.toml`, as the plugin does. Codex gives its hooks every environment variable, but a server only those that are listed.
+  If you use `MNEMOCORE_DB` or `MNEMOCORE_TIMEZONE`, also write `env_vars = ["MNEMOCORE_DB", "MNEMOCORE_TIMEZONE"]` under `[mcp_servers.mnemocore]` in `~/.codex/config.toml`, as the plugin does. Codex gives its hooks every environment variable, but a server only those that are listed.
 
 - **A hook cannot stop a prompt.** Its command ends with `; exit 0`, and it never downloads anything (`--offline`): until `uvx` has fetched the package for the server, or if that fails, the prompt is sent without memories. That ending works in `sh`, `bash` and PowerShell, not in Windows' `cmd.exe`.
 - **Only the installed package runs.** `python -I` keeps a folder named `mnemocore` in the open project from being loaded in its place.
@@ -103,7 +103,7 @@ With the MCP server alone, the agent decides when to search. [`mnemocore recall-
 
 - **Cost:** at most 2,500 characters for each prompt (`--max-chars`), about 600 to 700 tokens of English and up to about 900 of code, which stay in the conversation, and about a second before the model starts. In Claude Code a memory is printed once in a session and then only named.
 - **It pays only when it replaces searches.** An agent that gets its answer from the hook saves a tool call. One that searches anyway, or seldom needs its memory, only pays for it.
-- **It does not replace `memory_search`.** On notes from five open-source projects it showed 65 of 148 answers; a search with the same prompt showed 89. Leave the search tool on, and tell the agent to use it.
+- **It does not replace `memory_search`.** On notes from five open-source projects it showed 66 of 148 answers (and stayed silent on all but 6.8%, 17 of 250, prompts with no stored answer); a search with the same prompt showed 89, and explicit `memory_search` calls answered 99 of 120 questions in full. Leave the search tool on, and tell the agent to use it.
 - **It is silent** when no memory has enough in common with a sentence of the prompt. Silence does not mean that nothing is stored. It is not always silent when it should be: words are compared, not meaning, so in a large database of conversations a short order like "try again" can bring up memories that do not help.
 - **Trust:** stored text reaches the model without the agent asking for it. It is marked as untrusted data, but do not use the hook with a scope that untrusted sources write to.
 - **To turn it off,** remove the `UserPromptSubmit` entry (Gemini CLI: `BeforeAgent`) from the client's hooks, or disable the plugin.

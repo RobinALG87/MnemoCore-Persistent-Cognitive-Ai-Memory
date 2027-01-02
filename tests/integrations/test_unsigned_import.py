@@ -176,3 +176,24 @@ def test_an_imported_copy_does_not_hide_behind_a_local_one(
         memory.import_bundle(bundle)
     found = _search(target, QUESTIONS[0])
     assert {local.id, original.id} <= set(found)
+
+
+async def test_history_marks_unsigned_imported_nodes_and_hides_redacted_caveats(
+    databases: tuple[Path, Path],
+) -> None:
+    _, there = databases
+    async with await AgentMemory.open(there, scope=SCOPE) as memory:
+        target = (await memory.list())[0]
+    server = await V3StdioMCPServer.open(there, scope=SCOPE, allow_write=True)
+    try:
+        reply = await server.call_tool("memory_history", {"memory_id": target.id})
+        assert reply["revision_chain"][0].get("caveats") == ["imported-untrusted"]
+        compact = await server.render_compact("memory_history", reply)
+        assert "imported-untrusted" in compact
+
+        await server.call_tool("memory_forget", {"memory_id": target.id})
+        after = await server.call_tool("memory_history", {"memory_id": target.id})
+        assert after["revision_chain"][0]["redacted"] is True
+        assert "caveats" not in after["revision_chain"][0]
+    finally:
+        await server.close()

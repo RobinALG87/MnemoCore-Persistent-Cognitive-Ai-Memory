@@ -244,9 +244,16 @@ _SILENT_PROVENANCE: Mapping[str, Any] = {
 }
 
 
+def _read_time(text: str) -> datetime:
+    # Python 3.10 datetime.fromisoformat() does not accept a trailing 'Z'.
+    return datetime.fromisoformat(
+        f"{text[:-1]}+00:00" if text.endswith(("Z", "z")) else text
+    )
+
+
 def _short_times(payloads: Sequence[dict[str, Any]], key: str) -> None:
     """Write UTC times in whole seconds, or as finely as keeps them apart."""
-    times = {p[key]: datetime.fromisoformat(p[key]) for p in payloads if p.get(key)}
+    times = {p[key]: _read_time(p[key]) for p in payloads if p.get(key)}
     for unit in ("seconds", "milliseconds"):
         short = {
             text: moment.astimezone(timezone.utc)
@@ -1035,6 +1042,8 @@ def _serialize_chain_node(
             payload["content_length"] = len(safe)
         else:
             payload["content"] = safe
+        if import_mark(record):
+            payload["caveats"] = [IMPORTED_UNTRUSTED_CAVEAT]
     return payload
 
 

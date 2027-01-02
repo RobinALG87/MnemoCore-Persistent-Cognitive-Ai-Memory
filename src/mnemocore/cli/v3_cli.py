@@ -78,7 +78,10 @@ from mnemocore.agent_memory.context import (
 )
 from mnemocore.agent_memory.erasure import _component as _erasure_component
 from mnemocore.agent_memory.models import SourceRevision
-from mnemocore.agent_memory.portable import restrict_bundle_file_permissions
+from mnemocore.agent_memory.portable import (
+    IMPORTED_UNTRUSTED_CAVEAT,
+    restrict_bundle_file_permissions,
+)
 from mnemocore.agent_memory.recall_keywords import (
     RECALL_KEYWORDS_KEY,
     normalize_recall_keywords,
@@ -1872,7 +1875,14 @@ def main(
                         else _marked_content(str(node["content"]))
                     )
                     marker = "*" if node["requested"] else " "
-                    lines.append(f"  {marker} {node['id']} [{node['status']}]: {body}")
+                    mark = (
+                        f" {IMPORTED_UNTRUSTED_CAVEAT}"
+                        if IMPORTED_UNTRUSTED_CAVEAT in (node.get("caveats") or ())
+                        else ""
+                    )
+                    lines.append(
+                        f"  {marker} {node['id']} [{node['status']}]{mark}: {body}"
+                    )
                     if "older_omitted" in node:
                         lines.append(
                             f"    ... {node['older_omitted']} "

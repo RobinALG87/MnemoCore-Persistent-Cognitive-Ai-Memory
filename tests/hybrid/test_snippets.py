@@ -1114,3 +1114,15 @@ def test_share_passages_rejected_limit_passage_does_not_demote_identical_peer() 
     )
     assert "value=4200" in out[1]
     assert out[2] == ""
+
+
+def test_compound_path_survives_length_changing_lowercase_characters() -> None:
+    from mnemocore.hybrid.snippets import _locate
+
+    text = "İstanbul note. Check src/billing.py for retry. " + "filler words " * 25
+    marks, _ = _locate(
+        text, [["src billing py", "src", "billing", "py", "retry"]], nordic=False
+    )
+    assert any(term == "src billing py" for _, _, term in marks)
+    shown = excerpt(text, "src/billing.py retry", 120)
+    assert "src/billing.py" in shown

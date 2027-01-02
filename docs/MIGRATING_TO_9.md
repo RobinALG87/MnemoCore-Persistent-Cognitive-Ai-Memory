@@ -134,7 +134,7 @@ Agents need no change: they read the new answers as they read the old ones. If a
 | `memory_supersede` | needs `content` | `content`, or `replacement_id` for an active memory of the same kind that is already saved. That memory gets a new id, and the answer names the old one as `forgotten_id` |
 | `memory_search`, compact | every field of `provenance`, and `valid_from` | only what says something: no default values, and no `valid_from` that equals `observed_at`. Ids in `derived_from` are short |
 | `memory_search`, length | at most 6,000 characters of stored text | at most 4,000, with the newest answer first. `--max-total-chars 6000` gives the old length |
-| `memory_search`, times | UTC, as in `2026-12-31T23:30Z` | the time zone of the computer, named once in the answer. `--timezone UTC` gives the old form. `memory_get`, `memory_history` and the date in `possible_earlier` are still in UTC |
+| Compact MCP times | UTC, as in `2026-12-31T23:30Z` | the time zone of the computer, named once in the answer, across compact `memory_search`, `memory_get`, `memory_history`, memory blocks and `possible_earlier`. `--timezone UTC` gives the old form; `--response-format full`, `memory_compile_cache_context`, `memory_export`, CLI `remember`/`list`/`history`/`session-brief`, Python and HTTP still use UTC |
 | `memory_history`, memory blocks, `memory_compile_cache_context` | JSON, also as `structuredContent` | framed text. With `--response-format full`: JSON |
 | `memory_export` | JSON, also as `structuredContent` | the same JSON as text only. With `--response-format full`: both |
 | `memory_revalidate`, `memory_quarantine`, `memory_restore` | the whole record | a short receipt. With `--response-format full`: the whole record |

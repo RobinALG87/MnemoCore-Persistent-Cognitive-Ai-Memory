@@ -95,9 +95,10 @@ def test_no_manifest_names_a_database_or_a_scope(path: str) -> None:
 
 def test_codex_hands_the_named_database_to_the_server() -> None:
     # Codex gives its hooks the whole environment, but a server only what is listed.
-    # Without this, MNEMOCORE_DB would move the hooks to a file the server never reads.
+    # Without this, MNEMOCORE_DB would move the hooks to a file the server never reads,
+    # and MNEMOCORE_TIMEZONE would split the hook clock from the server clock.
     (server,) = _read(CODEX)["mcpServers"].values()
-    assert server["env_vars"] == [DB_PATH_ENV]
+    assert server["env_vars"] == [DB_PATH_ENV, "MNEMOCORE_TIMEZONE"]
     assert "env" not in server
 
 

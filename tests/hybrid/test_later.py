@@ -948,3 +948,141 @@ def test_find_later_related_caps_pathological_multi_sentence_queries(
         assert calls == later_mod._MAX_ACTIVE_QUERIES
     finally:
         index.close()
+
+
+def test_multi_property_partial_update_and_rollback_are_detected(log: Log) -> None:
+    def run(shown: list[MemoryRecord], pool: list[MemoryRecord]) -> list[str]:
+        index = ScopedFTSIndex(SCOPE)
+        try:
+            index.rebuild(pool)
+            return _ids(
+                find_later_related(
+                    index,
+                    ["What is the primary timeout?"],
+                    shown,
+                    pool,
+                    limit=2,
+                    eligible=lambda _r: True,
+                )
+            )
+        finally:
+            index.close()
+
+    (initial,) = log.write(
+        "Primary timeout is 30s and fallback timeout is 60s.", start=1
+    )
+    (updated,) = log.write(
+        "Primary timeout is 45s and fallback timeout is 60s.", start=2
+    )
+    assert run([initial], [initial, updated]) == [updated.id]
+
+    (reverted,) = log.write(
+        "Primary timeout is 30s and fallback timeout is 60s.", start=3
+    )
+    assert run([initial], [initial, updated, reverted]) == [reverted.id]
+
+
+def test_unchanged_multi_property_and_post_transition_still_logs_stay_silent(
+    log: Log,
+) -> None:
+    def run(
+        question: str, shown: list[MemoryRecord], pool: list[MemoryRecord]
+    ) -> list[str]:
+        index = ScopedFTSIndex(SCOPE)
+        try:
+            index.rebuild(pool)
+            return _ids(
+                find_later_related(
+                    index,
+                    [question],
+                    shown,
+                    pool,
+                    limit=2,
+                    eligible=lambda _r: True,
+                )
+            )
+        finally:
+            index.close()
+
+    (initial,) = log.write(
+        "Primary timeout is 30s and fallback timeout is 60s.", start=1
+    )
+    (still,) = log.write(
+        "Primary timeout is still 30s and fallback timeout is still 60s.", start=2
+    )
+    assert run("What is the primary timeout?", [initial], [initial, still]) == []
+
+    (moved,) = log.write("Kiln soak changed: 28 min -> 40 min.", start=10)
+    (same,) = log.write("Checked today: kiln soak is still 40 min.", start=11)
+    assert run("What is the kiln soak?", [moved], [moved, same]) == []
+
+
+def test_signed_number_flip_and_swedish_grouped_degree_value_slots(log: Log) -> None:
+    from mnemocore.agent_memory.value_slots import _extract_value_slots
+
+    (initial,) = log.write("The freezer limit is -40C.", start=1)
+    (flipped,) = log.write("The freezer limit is 40C.", start=2)
+    index = ScopedFTSIndex(SCOPE)
+    try:
+        index.rebuild([initial, flipped])
+        found = find_later_related(
+            index,
+            ["What is the freezer limit?"],
+            [initial],
+            [initial, flipped],
+            limit=2,
+            eligible=lambda _r: True,
+        )
+    finally:
+        index.close()
+    assert _ids(found) == [flipped.id]
+
+    slots_minus = _extract_value_slots("Limit: -40C and −12°F", frozenset())
+    assert [(s.shape, s.value) for s in slots_minus] == [
+        ("u:c", "-40"),
+        ("u:°f", "-12"),
+    ]
+    slots_sv = _extract_value_slots("Pris: 1 200 kr, Temp: 215°C", frozenset())
+    assert [(s.shape, s.value) for s in slots_sv] == [
+        ("u:kr", "1200"),
+        ("u:°c", "215"),
+    ]
+    slots_hyphens = _extract_value_slots("Ticket CORE-003 range 10-20", frozenset())
+    assert [(s.shape, s.value) for s in slots_hyphens] == [
+        ("id:core", "003"),
+        ("num", "10"),
+        ("num", "20"),
+    ]
+
+
+def test_cli_count_flags_are_not_signed_while_bounded_and_unit_negatives_stay_signed() -> (
+    None
+):
+    from mnemocore.agent_memory.value_slots import _extract_value_slots
+
+    for cli_cmd in (
+        "curl -sS https://example.invalid | head -10",
+        "tail -20 app.log",
+        "git log -5 --oneline",
+    ):
+        slots = _extract_value_slots(cli_cmd, frozenset())
+        assert slots and all(not s.value.startswith("-") for s in slots), (
+            cli_cmd,
+            slots,
+        )
+
+    assert [
+        (s.shape, s.value)
+        for s in _extract_value_slots(
+            "range [-5, 5], offset: -5, limit=-40, temp is -10 °C, margin-bottom: -20px, delta −40",
+            frozenset(),
+        )
+    ] == [
+        ("num", "-5"),
+        ("num", "5"),
+        ("num", "-5"),
+        ("num", "-40"),
+        ("u:°c", "-10"),
+        ("u:px", "-20"),
+        ("num", "-40"),
+    ]

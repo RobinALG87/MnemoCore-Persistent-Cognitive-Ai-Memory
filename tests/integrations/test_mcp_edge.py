@@ -1096,6 +1096,28 @@ def test_a_history_is_read_as_text(db: Path) -> None:
     _session(db, steps)
 
 
+def test_trailing_z_timestamps_parse_safely_for_python_310_helpers() -> None:
+    from mnemocore._surface import _short_times
+    from mnemocore.mcp.v3_stdio import _observed_times
+
+    hits = [
+        {"observed_at": "2026-03-01T10:00:00Z"},
+        {"observed_at": "2026-03-02T10:00:00z"},
+    ]
+    ts = _observed_times(hits)
+    assert ts is not None and len(ts) == 2 and ts[0] < ts[1]
+
+    payloads = [
+        {"observed_at": "2026-03-01T10:00:00.000000Z"},
+        {"observed_at": "2026-03-01T10:00:01.000000z"},
+    ]
+    _short_times(payloads, "observed_at")
+    assert payloads == [
+        {"observed_at": "2026-03-01T10:00:00Z"},
+        {"observed_at": "2026-03-01T10:00:01Z"},
+    ]
+
+
 def test_a_history_shows_the_text_as_it_was_stored(db: Path) -> None:
     texts = ["The lot is 10\u00b2 m, \u00bd of 2\u2075.", "10\u00b2 " + "x" * 2_500]
 

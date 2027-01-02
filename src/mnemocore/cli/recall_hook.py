@@ -20,7 +20,7 @@ import textwrap
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field, replace
-from datetime import timezone, tzinfo
+from datetime import datetime, timezone, tzinfo
 from itertools import groupby
 from pathlib import Path
 from typing import Any
@@ -33,8 +33,10 @@ from mnemocore._surface import (
 )
 from mnemocore._timezone import zone_label
 from mnemocore.agent_memory import MemoryScope
+from mnemocore.agent_memory.errors import ValidationError
 from mnemocore.agent_memory.recall_keywords import recall_keywords_of
 from mnemocore.agent_memory.schema import SCHEMA_VERSION, _is_up_to_date
+from mnemocore.agent_memory.sqlite_codecs import _timestamp_from_input
 from mnemocore.agent_memory.stopwords import DEFAULT_STOPWORDS, NORDIC_STOPWORDS
 from mnemocore.agent_memory.untrusted import escape_tags
 from mnemocore.cli.hook_entry import _MAX_EVENT_BYTES as _MAX_EVENT_BYTES
@@ -423,6 +425,73 @@ def _said_before(
     )
 
 
+def _parse_utc(value: Any, name: str) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        if value.endswith("z"):
+            value = f"{value[:-1]}Z"
+        return _timestamp_from_input(value, name)
+    except ValidationError:
+        return None
+
+
+def _entry_moment(
+    entry: Mapping[str, Any],
+) -> tuple[datetime, datetime | None] | None:
+    observed = _parse_utc(entry.get("observed_at"), "observed_at")
+    if observed is None:
+        return None
+    created = _parse_utc(entry.get("created_at"), "created_at")
+    return observed, created
+
+
+def _is_strictly_older(
+    candidate: tuple[datetime, datetime | None] | None,
+    other: tuple[datetime, datetime | None] | None,
+) -> bool:
+    if candidate is None or other is None:
+        return False
+    cand_obs, cand_created = candidate
+    other_obs, other_created = other
+    if cand_obs != other_obs:
+        return cand_obs < other_obs
+    return (
+        cand_created is not None
+        and other_created is not None
+        and cand_created < other_created
+    )
+
+
+def _eligible_repeated(
+    hits: Sequence[Mapping[str, Any]],
+    later: Sequence[Mapping[str, Any]],
+    *,
+    id_map: Mapping[str, str],
+    seen: Sequence[Shown],
+) -> list[str]:
+    """Return ids already shown in full that are strictly older than what stays."""
+    if not seen:
+        return []
+    entries = {entry["id"]: entry for entry in (*hits, *later)}
+    moments = {i: _entry_moment(entry) for i, entry in entries.items()}
+    old = [
+        i
+        for i, entry in entries.items()
+        if moments[i] is not None and _said_before(entry, seen, id_map)
+    ]
+    while old and (printed := entries.keys() - set(old)):
+        kept_old = [
+            i
+            for i in old
+            if all(_is_strictly_older(moments[i], moments[j]) for j in printed)
+        ]
+        if len(kept_old) == len(old):
+            break
+        old = kept_old
+    return old
+
+
 def _once_per_session(
     output: str,
     hits: Sequence[Mapping[str, Any]],
@@ -432,26 +501,22 @@ def _once_per_session(
     notice: str | None,
     seen: Sequence[Shown],
     time_zone: tzinfo,
+    repeated: Sequence[str] = (),
 ) -> str:
     """Return *output* with the ids only of what the session already has in full.
 
     What is newer than a memory that is printed now may correct it, so that stays.
     """
-    entries = {entry["id"]: entry for entry in ((*hits, *later) if seen else ())}
-    old = [i for i, entry in entries.items() if _said_before(entry, seen, id_map)]
-    # UTC from datetime.isoformat(), so the order of the texts is that of time.
-    times = {i: entry.get("observed_at", "") for i, entry in entries.items()}
-    if printed := entries.keys() - set(old):
-        first = min(times[i] for i in printed)
-        old = [i for i in old if times[i] <= first]
+    old = _eligible_repeated(hits, later, id_map=id_map, seen=seen)
     if not old:
         return output
+    old_set = set(old)
     shorter = _frame_entries(
-        [hit for hit in hits if hit["id"] not in old],
-        [item for item in later if item["id"] not in old],
+        [hit for hit in hits if hit["id"] not in old_set],
+        [item for item in later if item["id"] not in old_set],
         id_map=id_map,
         extra_notice=notice,
-        repeated=old,
+        repeated=[*repeated, *old],
         time_zone=time_zone,
     )
     return min(output, shorter, key=_size)
@@ -591,36 +656,56 @@ def render(
         _frame_entries, id_map=resolved_id_map, time_zone=time_zone
     )
     full = frame(results, later)
-    if _size(full) > max_chars:
-        if seen:
-            # A repeated note can displace an entire correction before the
-            # final session pass. Try the complete evidence first, keeping
-            # the same checks for newer observations, marks and warnings.
-            full_notice = _unmatched_clause_notice(
-                prompt, all_raw, df_map, language=language
+    early_old: list[str] = []
+    early_entries: list[Mapping[str, Any]] = []
+    if seen:
+        cand_old = _eligible_repeated(results, later, id_map=resolved_id_map, seen=seen)
+        if cand_old:
+            cand_set = set(cand_old)
+            rem_results: list[Mapping[str, Any]] = [
+                hit for hit in results if hit["id"] not in cand_set
+            ]
+            rem_later = [item for item in later if item["id"] not in cand_set]
+            if _size(frame(rem_results, rem_later, repeated=cand_old)) < _size(full):
+                early_old = cand_old
+                early_entries = [entry for entry in all_raw if entry["id"] in cand_set]
+                found = rem_results
+                later = rem_later
+    early_old_set = set(early_old)
+    if early_old and not found:
+        kept_later = list(later)
+        drop_notice = False
+        while True:
+            notice = (
+                None
+                if drop_notice
+                else _unmatched_clause_notice(
+                    prompt,
+                    [*early_entries, *kept_later],
+                    df_map,
+                    language=language,
+                )
             )
-            compact = _once_per_session(
-                frame(results, later, extra_notice=full_notice)
-                if full_notice
-                else full,
-                results,
-                later,
-                id_map=resolved_id_map,
-                notice=full_notice,
-                seen=seen,
-                time_zone=time_zone,
-            )
-            if _size(compact) <= max_chars:
-                return compact
+            output = frame((), kept_later, extra_notice=notice, repeated=early_old)
+            if _size(output) <= max_chars:
+                return output
+            if kept_later:
+                kept_later.pop()
+            elif notice is not None:
+                drop_notice = True
+            else:
+                return ""
+    if _size(frame(found, later, repeated=early_old)) > max_chars:
         overhead = _size(
             frame(
-                [{**hit, "content": ""} for hit in results],
+                [{**hit, "content": ""} for hit in found],
                 [{**item, "content": ""} for item in later],
+                repeated=early_old,
             )
         )
-        if overhead + _MIN_HIT_CHARS * len(results) > max_chars:
+        if overhead + _MIN_HIT_CHARS * len(found) > max_chars:
             most = max_chars * _MAX_DETAILS_SHARE
-            found = [_without_long_lists(hit, most) for hit in results]
+            found = [_without_long_lists(hit, most) for hit in found]
             later = [_without_long_lists(item, most) for item in later]
 
     hits: list[Mapping[str, Any]] = []
@@ -628,7 +713,7 @@ def render(
     least = 0
     for idx, hit in enumerate(found, start=1):
         # A text begins on a line of its own, behind two spaces.
-        needed = _size(frame(bare_hits[:idx], ()))
+        needed = _size(frame(bare_hits[:idx], (), repeated=early_old))
         least += min(len(_content_text(hit)), _MIN_HIT_CHARS) + 3
         if hits and needed + least > max_chars:
             break
@@ -657,16 +742,19 @@ def render(
             for hit, text, part in zip(hits, texts, shown)
             if part or not text
         ]
-        kept = {hit.get("id") for hit in shortened}
+        kept = {hit.get("id") for hit in shortened} | early_old_set
         kept_later = [item for item in later if item.get("later_than") in kept]
         notice = (
             None
             if drop_notice
             else _unmatched_clause_notice(
-                prompt, [*shortened, *kept_later], df_map, language=language
+                prompt,
+                [*early_entries, *shortened, *kept_later],
+                df_map,
+                language=language,
             )
         )
-        output = frame(shortened, kept_later, extra_notice=notice)
+        output = frame(shortened, kept_later, extra_notice=notice, repeated=early_old)
         size = _size(output)
         if size <= max_chars:
             return _once_per_session(
@@ -677,6 +765,7 @@ def render(
                 notice=notice,
                 seen=seen,
                 time_zone=time_zone,
+                repeated=early_old,
             )
         # Quotes, line breaks and emoji take more room than the characters counted
         # in the texts, so take away the same share of both.
@@ -685,6 +774,7 @@ def render(
                 [{**hit, "content": ""} for hit in shortened],
                 kept_later,
                 extra_notice=notice,
+                repeated=early_old,
             )
         )
         share = max(0, max_chars - bare) / max(1, size - bare)
@@ -698,6 +788,10 @@ def render(
             else:
                 hits.pop()
             room = max_chars
+    if early_old:
+        fallback = frame((), (), repeated=early_old)
+        if _size(fallback) <= max_chars:
+            return fallback
     return ""
 
 

@@ -98,6 +98,203 @@ def test_early_repeat_compaction_keeps_notices_and_newer_corrections() -> None:
     assert "below 5 bar" in output and "Kiln pressure" in output and len(output) <= 600
 
 
+def test_early_repeat_exclusion_keeps_fresh_exception_when_multi_hit_needs_budgeting() -> (
+    None
+):
+    seen_full = {
+        "id": "8" * 32,
+        "content": "Spooler retries default to disabled. "
+        + "Spooler queue configuration details. " * 10,
+        "observed_at": "2026-03-01T10:00:00+00:00",
+    }
+    seen_partial_src = {
+        "id": "9" * 32,
+        "content": "Spooler retry audit section one. "
+        + "Background queue telemetry notes. " * 6
+        + "Spooler retry audit section two.",
+        "observed_at": "2026-03-02T10:00:00+00:00",
+    }
+    new_exc = {
+        "id": "7" * 32,
+        "content": "Spooler retry policy update. Exception: idempotent reads retry once.",
+        "observed_at": "2026-03-03T10:00:00+00:00",
+    }
+    queries = ["What is the spooler retry policy?"]
+    prior_full = render({"results": [seen_full]}, queries, max_chars=2500)
+    prior_partial = render(
+        {"results": [seen_partial_src]}, ["section one"], max_chars=300
+    )
+    seen = tuple(entries_of([prior_full, prior_partial]))
+
+    output = render(
+        {"results": [seen_full, seen_partial_src, new_exc]},
+        queries,
+        max_chars=640,
+        seen=seen,
+    )
+    assert SHOWN_EARLIER in output and "88888888" in output
+    assert "Exception: idempotent reads retry once." in output
+    assert len(output) <= 640
+
+    # When clipping reduces a partially-seen hit to its already-shown passage,
+    # the final _once_per_session pass collapses it too while keeping new_exc.
+    prior_tail = render(
+        {"results": [seen_partial_src]},
+        ["Background queue telemetry notes. Spooler retry audit section two."],
+        max_chars=420,
+    )
+    seen_tail = tuple(entries_of([prior_full, prior_tail]))
+    collapsed_both = render(
+        {"results": [seen_full, seen_partial_src, new_exc]},
+        queries,
+        max_chars=640,
+        seen=seen_tail,
+    )
+    assert SHOWN_EARLIER in collapsed_both and "88888888" in collapsed_both
+    assert "99999999" in collapsed_both.split(SHOWN_EARLIER)[1]
+    assert "Exception: idempotent reads retry once." in collapsed_both
+    assert len(collapsed_both) <= 640
+
+
+def test_early_repeat_exclusion_keeps_unseen_hit_when_notice_pushes_over_budget() -> (
+    None
+):
+    seen_old = {
+        "id": "b" * 32,
+        "content": "Kiln pressure baseline is 4.0 bar. "
+        + "Standard kiln pressure procedure. " * 10,
+        "observed_at": "2026-03-01T10:00:00+00:00",
+    }
+    unseen_new = {
+        "id": "c" * 32,
+        "content": "Kiln pressure updated to 4.5 bar for normal runs. "
+        + "Routine valve log entry. " * 5
+        + "Kiln pressure exception: annealing allows 5.2 bar.",
+        "observed_at": "2026-03-02T10:00:00+00:00",
+    }
+    questions = ["What is the kiln pressure?", "Where is the turbine manual?"]
+    prior = render({"results": [seen_old]}, questions, max_chars=2500)
+    seen = tuple(entries_of([prior]))
+
+    output = render(
+        {"results": [seen_old, unseen_new]},
+        questions,
+        prompt=" ".join(questions),
+        max_chars=520,
+        seen=seen,
+    )
+    assert SHOWN_EARLIER in output and "bbbbbbbb" in output
+    assert "annealing allows 5.2 bar." in output
+    assert len(output) <= 520
+
+
+def test_once_per_session_respects_created_at_and_never_collapses_undated_or_mixed_utc(
+    tmp_path: Path,
+) -> None:
+    same_obs = "2026-03-02T10:00:00+00:00"
+    seen_newer = {
+        "id": "d" * 32,
+        "content": "Kiln pressure correction: now 4.8 bar after valve check. " * 3,
+        "observed_at": same_obs,
+        "created_at": "2026-03-02T10:05:00+00:00",
+    }
+    unseen_older = {
+        "id": "e" * 32,
+        "content": "Kiln pressure reading: 4.1 bar before valve check.",
+        "observed_at": same_obs,
+        "created_at": "2026-03-02T10:01:00+00:00",
+    }
+    queries = ["What is the kiln pressure?"]
+    prior = render({"results": [seen_newer]}, queries, max_chars=2500)
+    seen = tuple(entries_of([prior]))
+
+    # Same observed_at with newer created_at must NOT collapse.
+    kept = render(
+        {"results": [seen_newer, unseen_older]}, queries, max_chars=2500, seen=seen
+    )
+    assert SHOWN_EARLIER not in kept and "4.8 bar" in kept
+
+    # Reversing created_at makes seen strictly older, so it DOES collapse.
+    seen_older = {**seen_newer, "created_at": "2026-03-02T10:00:30+00:00"}
+    collapsed = render(
+        {"results": [seen_older, unseen_older]}, queries, max_chars=2500, seen=seen
+    )
+    assert (
+        SHOWN_EARLIER in collapsed
+        and "dddddddd" in collapsed
+        and "4.1 bar" in collapsed
+    )
+
+    # Missing, empty, None, or invalid observed_at must never collapse or crash.
+    for bad_obs in ("", None, "not-a-timestamp"):
+        bad_entry: dict[str, Any] = {
+            "id": "f" * 32,
+            "content": "Kiln pressure note without a valid timestamp. " * 3,
+            "observed_at": bad_obs,
+        }
+        prior_bad = render({"results": [bad_entry]}, queries, max_chars=2500)
+        res = render(
+            {"results": [bad_entry, unseen_older]},
+            queries,
+            max_chars=2500,
+            seen=tuple(entries_of([prior_bad])),
+        )
+        assert SHOWN_EARLIER not in res and "without a valid timestamp" in res
+
+    # Mixed Z/fractional/offset timestamps compare in UTC, not lexicographically.
+    for seen_ts, unseen_ts in (
+        ("2026-03-02T10:00:00.500000+00:00", "2026-03-02T10:00:00Z"),
+        ("2026-03-02T11:00:00+00:00", "2026-03-02T12:00:00+02:00"),
+    ):
+        a = {
+            "id": "1" * 32,
+            "content": "Kiln pressure mixed-tz correction is 5.1 bar. " * 3,
+            "observed_at": seen_ts,
+        }
+        b = {
+            "id": "2" * 32,
+            "content": "Kiln pressure older baseline is 3.9 bar.",
+            "observed_at": unseen_ts,
+        }
+        prior_a = render({"results": [a]}, queries, max_chars=2500)
+        res = render(
+            {"results": [a, b]},
+            queries,
+            max_chars=2500,
+            seen=tuple(entries_of([prior_a])),
+        )
+        assert SHOWN_EARLIER not in res and "5.1 bar" in res
+
+    # SQLite-backed end-to-end check: same observed_at, later created_at stays visible.
+    db_path = tmp_path / "same_obs.db"
+    with SyncAgentMemory.open(db_path, scope=SCOPE) as memory:
+        memory.remember(
+            "Kiln pressure baseline was 4.1 bar before inspection.",
+            observed_at=same_obs,
+        )
+        time.sleep(0.02)
+        memory.remember(
+            "Kiln pressure corrected to 4.9 bar after calibration.",
+            observed_at=same_obs,
+        )
+    first_out = asyncio.run(
+        recall_for_prompt(
+            db_path, SCOPE, "What is the kiln pressure after calibration?", limit=1
+        )
+    )
+    assert "4.9 bar" in first_out and "4.1 bar" not in first_out
+    second_out = asyncio.run(
+        recall_for_prompt(
+            db_path,
+            SCOPE,
+            "What is the kiln pressure?",
+            already_shown=(first_out,),
+        )
+    )
+    assert "4.1 bar" in second_out and "4.9 bar" in second_out
+    assert SHOWN_EARLIER not in second_out
+
+
 @pytest.fixture
 def db(tmp_path: Path) -> Path:
     path = tmp_path / "memory.db"

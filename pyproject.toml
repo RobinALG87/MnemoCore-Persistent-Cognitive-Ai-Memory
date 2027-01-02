@@ -156,6 +156,9 @@ python_classes = ["Test*"]
 python_functions = ["test_*"]
 addopts = "-v --tb=short"
 asyncio_mode = "auto"
+filterwarnings = [
+    "ignore:Using `httpx` with `starlette\\.testclient` is deprecated:UserWarning:fastapi\\.testclient",
+]
 
 # ── Coverage ───────────────────────────────────────────────────────────────────
 # Single source of truth (the former .coveragerc was removed). fail_under is

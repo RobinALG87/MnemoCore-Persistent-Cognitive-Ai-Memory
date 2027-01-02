@@ -518,7 +518,7 @@ def _observed_times(hits: Sequence[Mapping[str, Any]]) -> list[float] | None:
     times = [hit.get("observed_at") for hit in hits]
     if not all(isinstance(text, str) for text in times):
         return None
-    return [datetime.fromisoformat(str(text)).timestamp() for text in times]
+    return [_read_time(str(text)).timestamp() for text in times]
 
 
 def _shorten_hits(

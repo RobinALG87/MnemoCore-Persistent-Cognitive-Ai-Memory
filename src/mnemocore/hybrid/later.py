@@ -184,10 +184,23 @@ class _Answer:
     places: list[int]
     #: The value of each shape. Of ``28 min -> 40 min`` it is the last one.
     current: dict[str, str]
+    #: All values per shape in order, so multi-property edits are not overwritten.
+    shape_values: dict[str, tuple[str, ...]]
     #: All of them, to recognize an old value that a later entry repeats.
     values: set[str]
     #: Which words of the entry they are.
     value_places: set[int]
+
+
+def _sentence_spans(text: str) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    for sentence in split_sentences(text):
+        at = text.find(sentence, pos)
+        if at >= 0:
+            pos = at + len(sentence)
+            spans.append((at, pos))
+    return spans
 
 
 def _answer(entry: _Entry, asked: frozenset[str], stop: AbstractSet[str]) -> _Answer:
@@ -197,10 +210,29 @@ def _answer(entry: _Entry, asked: frozenset[str], stop: AbstractSet[str]) -> _An
         for slot in (entry.values(asked, asked, stop) if places else ())
         if any(entry.is_near(slot, place, _REACH) for place in places)
     ]
+    spans = _sentence_spans(entry.text) if len(slots) > 1 else []
+    if len(spans) > 1:
+        same_sent = [
+            slot
+            for slot in slots
+            if any(
+                begin <= entry.starts[place] < end
+                and begin <= slot.start < end
+                and entry.is_near(slot, place, _REACH)
+                for begin, end in spans
+                for place in places
+            )
+        ]
+    else:
+        same_sent = slots
+    by_shape: dict[str, list[str]] = {}
+    for slot in same_sent or slots:
+        by_shape.setdefault(slot.shape, []).append(slot.value)
     return _Answer(
         entry,
         places,
         {slot.shape: slot.value for slot in slots},
+        {shape: tuple(vals) for shape, vals in by_shape.items()},
         {slot.value for slot in slots},
         {i for slot in slots for i in entry.words_of(slot)},
     )
@@ -222,13 +254,7 @@ def _value_sentence_asked(
     everywhere = set(words) & asked
     if len(everywhere) <= 2:
         return everywhere
-    spans: list[tuple[int, int]] = []
-    pos = 0
-    for sentence in split_sentences(text):
-        at = text.find(sentence, pos)
-        if at >= 0:
-            pos = at + len(sentence)
-            spans.append((at, pos))
+    spans = _sentence_spans(text)
     if len(spans) <= 1:
         return everywhere
     with_value = {
@@ -386,7 +412,17 @@ def _find_for_query(
 
             def differs(other: _Answer) -> bool:
                 was = shown_answer.current
-                return any(was.get(shape) != v for shape, v in other.current.items())
+                if any(was.get(shape) != v for shape, v in other.current.items()):
+                    return True
+                for shape, now_seq in other.shape_values.items():
+                    was_seq = shown_answer.shape_values.get(shape, ())
+                    if (
+                        len(now_seq) >= 2
+                        and len(was_seq) >= 2
+                        and Counter(now_seq) != Counter(was_seq)
+                    ):
+                        return True
+                return False
 
             # Only emit *direct* when shown didn't strongly answer, or when *newer*
             # actually changes the value / introduces new categorical context (avoids
