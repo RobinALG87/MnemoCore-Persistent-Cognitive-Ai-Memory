@@ -3,14 +3,6 @@
     "mnemocore_review": {
       "command": "mnemocore-mcp",
       "args": [
-        "--db",
-        ".mnemocore/memory.db",
-        "--tenant",
-        "local",
-        "--user",
-        "developer",
-        "--agent",
-        "default",
         "--workspace",
         "sample-project",
         "--memory-review",

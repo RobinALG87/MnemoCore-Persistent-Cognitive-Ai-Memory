@@ -340,9 +340,7 @@ async def test_supersede_atomically_creates_full_event_and_all_projections(
 
 
 @pytest.mark.asyncio
-async def test_supersede_retry_lookup_precedes_new_payload_validation_and_returns_replacement(
-    tmp_path, scope
-):
+async def test_supersede_retry_rejects_different_source(tmp_path, scope):
     path = tmp_path / "timeline.db"
     store = await SQLiteMemoryStore.open(path)
     source = await _remember_fact(store, scope)
@@ -355,17 +353,14 @@ async def test_supersede_retry_lookup_precedes_new_payload_validation_and_return
     )
     before = _database_snapshot(path)
 
-    retried = await store.supersede(
-        scope,
-        "not-the-original-source",
-        " ",
-        effective_at="not-a-timestamp",
-        metadata={"bad": object()},
-        confidence=float("nan"),
-        idempotency_key="same-transition",
-    )
-
-    assert retried == first
+    with pytest.raises(MemoryConflictError):
+        await store.supersede(
+            scope,
+            "not-the-original-source",
+            first.content,
+            effective_at=EFFECTIVE_AT,
+            idempotency_key="same-transition",
+        )
     assert _database_snapshot(path) == before
     await store.close()
 
@@ -395,9 +390,9 @@ async def test_supersede_retry_returns_replacement_after_it_is_later_superseded(
 
     retried = await store.supersede(
         scope,
-        "invalid-source-is-ignored",
-        " ",
-        effective_at="invalid-time-is-ignored",
+        source.id,
+        "first replacement",
+        effective_at="2026-07-10T00:00:00Z",
         idempotency_key="first-transition",
     )
 
@@ -646,7 +641,7 @@ async def test_supersede_same_idempotency_key_race_yields_one_replacement(
         second_store.supersede(
             scope,
             source.id,
-            "different ignored payload",
+            "replacement",
             effective_at=EFFECTIVE_AT,
             idempotency_key="race",
         ),

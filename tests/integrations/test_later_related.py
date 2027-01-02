@@ -84,6 +84,68 @@ def test_a_search_points_to_the_change_it_did_not_rank(db: Path) -> None:
     assert item["trust"] == response["trust"]
 
 
+@pytest.mark.parametrize(
+    "update, expected",
+    [
+        ("Done. Rotor 1200 → 1350rpm.", True),
+        ("Rotor 1200rpm -> 1350rpm.", True),
+        ("Pump 1200 → 1350rpm.", False),
+        ("Rotor backup spindle 1200 → 1350rpm.", False),
+        ("Rotor 1200 → 1350ms.", False),
+        ("Rotor 1200ms → 1350rpm.", False),
+        ("Rotor 200 → 220rpm.", False),
+        ("Rotor 1200 → 1200rpm.", False),
+        ("Rotor -1200 → 1350rpm.", False),
+        ("Rotor inspected.\nPump 1200 → 1350rpm.", False),
+    ],
+)
+def test_short_measurement_change_links_to_the_result_with_the_old_value(
+    db: Path, update: str, expected: bool
+) -> None:
+    ids = _write(
+        db,
+        [
+            "The rotor speed for standard cooling is 1200rpm. Current inlet pressure 30bar.",
+            "Rotor speed for standard cooling. Review inlet pressure and bearing temperature.",
+            update,
+        ],
+    )
+    arguments = {
+        "query": "rotor speed standard cooling inlet pressure bearing temperature"
+    }
+    response = _search(db, arguments=arguments)
+    if expected:
+        (hint,) = response["later_related"]
+        assert hint["later_than"] == ids[0]
+        assert hint["id"] == ids[2]
+        assert "later_related" not in _search(db, arguments=arguments, later_related=0)
+    else:
+        assert "later_related" not in response
+
+
+def test_spare_hint_slot_can_cover_a_different_subject(db: Path) -> None:
+    ids = _write(
+        db,
+        [
+            "The rotor speed for standard cooling is 1200rpm. Current inlet pressure 30bar.",
+            "Rotor speed for standard cooling. Review inlet pressure and bearing temperature.",
+            *OLD,
+            "Done. Rotor 1200 → 1350rpm.",
+            CHANGE,
+        ],
+    )
+    arguments = {
+        "query": "rotor speed standard cooling inlet pressure bearing temperature",
+        "queries": [QUESTION["query"]],
+        "limit": 4,
+    }
+    one = _search(db, arguments=arguments, later_related=1)
+    two = _search(db, arguments=arguments, later_related=2)
+    assert [h["id"] for h in one["later_related"]] == [ids[5]]
+    assert [h["id"] for h in two["later_related"]] == [ids[5], ids[4]]
+    assert two["later_related"][1]["later_than"] == ids[0]
+
+
 def test_the_compact_format_says_untrusted_once(db: Path) -> None:
     ids = _write(db, (*OLD, CHANGE))
 
@@ -250,7 +312,7 @@ def test_the_tool_says_that_absence_proves_nothing(db: Path) -> None:
 
     text = asyncio.run(describe())
 
-    assert "later_related" in text
+    assert "[L1->2] (later_related)" in text  # The mark that an answer has.
     assert "proves nothing" in text
 
 

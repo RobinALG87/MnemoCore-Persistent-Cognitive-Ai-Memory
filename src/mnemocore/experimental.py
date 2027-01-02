@@ -3,7 +3,7 @@
 Stability contract
 ------------------
 Everything re-exported here is **experimental**. These features are implemented
-and tested, but no shipped surface calls them at runtime (the ``mnemocore-v3``
+and tested, but no shipped surface calls them at runtime (the ``mnemocore``
 CLI, the stdio MCP server ``mnemocore-mcp``, the FastAPI app from
 ``create_v3_app``, :mod:`mnemocore.integrations` and :mod:`mnemocore.onboarding`).
 They may change or be removed in any minor release and are **not covered by
@@ -22,7 +22,7 @@ Groups
   ``OllamaDreamer``, ``OpenAICompatibleDreamer``, ``DreamProposal``,
   ``DreamReport``. (Dream *planning*, ``plan_dream``, ``DreamSettings``,
   ``DreamBudget``, ``resolve_model`` and ``ModelProfile``, stays stable because
-  the ``mnemocore-v3 dream`` command uses it.)
+  the ``mnemocore dream`` command uses it.)
 - Ground-truth sleep: ``run_sleep_cycle``, ``SleepTask``, ``RunResult``,
   ``CounterfactualObservation``, ``SleepPrunePolicy``, ``SleepReport``.
 - Counterfactual utility readers and verifier receipts: ``ContextualUtilityScore``,
@@ -32,13 +32,9 @@ Groups
   ``DEFAULT_THRESHOLD_GRID``.
 - Contradiction detection: ``detect_contradictions``, ``find_contradictions``,
   ``ContradictionConfig``, ``ContradictionCandidate``.
-- Alternative retriever and tier/graph projections: ``DeterministicHybridRetriever``,
-  ``MemoryTier``, ``TierProjection``, ``GraphProjection``,
-  ``rebuild_tier_projection``, ``rebuild_graph_projection``.
 
-The 17 names that were previously exported from the top-level ``mnemocore``
-package still import from there for one release but emit a
-:class:`DeprecationWarning`. The others were never top-level.
+Import them from here only: the top-level ``mnemocore`` package stopped resolving
+them in 9.0.
 """
 
 from __future__ import annotations
@@ -75,14 +71,6 @@ from .hybrid.dream_providers import (
     OpenAICompatibleDreamer,
     build_dreamer,
 )
-from .hybrid.projections import (
-    GraphProjection,
-    MemoryTier,
-    TierProjection,
-    rebuild_graph_projection,
-    rebuild_tier_projection,
-)
-from .hybrid.retrieval import DeterministicHybridRetriever
 from .hybrid.sleep import (
     CounterfactualObservation,
     RunResult,
@@ -100,13 +88,10 @@ __all__ = [
     "ContradictionConfig",
     "CounterfactualObservation",
     "DEFAULT_THRESHOLD_GRID",
-    "DeterministicHybridRetriever",
     "DreamLedger",
     "DreamProposal",
     "DreamReport",
     "Dreamer",
-    "GraphProjection",
-    "MemoryTier",
     "NullDreamer",
     "OllamaDreamer",
     "OpenAICompatibleDreamer",
@@ -115,14 +100,11 @@ __all__ = [
     "SleepPrunePolicy",
     "SleepReport",
     "SleepTask",
-    "TierProjection",
     "apply_conformal_gate",
     "build_dreamer",
     "calibrate_conformal_threshold",
     "detect_contradictions",
     "find_contradictions",
-    "rebuild_graph_projection",
-    "rebuild_tier_projection",
     "render_cluster_prompt",
     "run_dream",
     "run_sleep_cycle",
@@ -145,7 +127,7 @@ class ExperimentalGroupDecision:
     exit_criteria: str
 
 
-# Governance metadata (intentionally excluded from __all__ so the 36-name
+# Governance metadata (intentionally excluded from __all__ so the 30-name
 # experimental export surface stays pinned). Every name in __all__ must appear
 # in exactly one group below; enforced by test_experimental_governance.py.
 EXPERIMENTAL_GROUP_DECISIONS: tuple[ExperimentalGroupDecision, ...] = (
@@ -251,28 +233,6 @@ EXPERIMENTAL_GROUP_DECISIONS: tuple[ExperimentalGroupDecision, ...] = (
         exit_criteria=(
             "Benchmark false-positive and false-negative supersession rates on real corpora "
             "before enabling on any shipped surface."
-        ),
-    ),
-    ExperimentalGroupDecision(
-        group="Alternative retriever and projections",
-        names=(
-            "DeterministicHybridRetriever",
-            "GraphProjection",
-            "MemoryTier",
-            "TierProjection",
-            "rebuild_graph_projection",
-            "rebuild_tier_projection",
-        ),
-        owner="hybrid/retrieval",
-        decision="remove",
-        status="Superseded by HybridRetriever, ScopedGraphIndex, and ScopedProjectionStore; retained only for v7 experimental compatibility.",
-        test_evidence=(
-            "tests/hybrid/test_projections.py",
-            "tests/hybrid/test_latest_revision_everywhere.py",
-        ),
-        exit_criteria=(
-            "Scheduled for removal in a future release unless an explicit benchmark demonstrates a unique "
-            "capability not covered by HybridRetriever and ScopedProjectionStore."
         ),
     ),
 )

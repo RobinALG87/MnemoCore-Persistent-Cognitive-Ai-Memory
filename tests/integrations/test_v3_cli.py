@@ -47,7 +47,30 @@ def test_cli_remember_recall_history_stats_json_and_text(tmp_path: Path) -> None
     assert created["confidence"] == 0.95
     assert created["metadata"] == {"env": "prod"}
 
-    # Idempotent repeat returns the same ID
+    # Dropping the original confidence or metadata changes the request.
+    err_dup = io.StringIO()
+    assert (
+        main(
+            [
+                "--db",
+                str(db_path),
+                "--workspace",
+                "dev",
+                "remember",
+                "Redis cache eviction uses allkeys-lru.",
+                "--kind",
+                "fact",
+                "--idempotency-key",
+                "redis-lru-1",
+            ],
+            stdout=io.StringIO(),
+            stderr=err_dup,
+        )
+        == 1
+    )
+    assert "idempotency" in err_dup.getvalue()
+
+    # An identical request returns the same ID.
     out_dup = io.StringIO()
     assert (
         main(
@@ -61,6 +84,10 @@ def test_cli_remember_recall_history_stats_json_and_text(tmp_path: Path) -> None
                 "--json",
                 "--kind",
                 "fact",
+                "--confidence",
+                "0.95",
+                "--metadata",
+                '{"env":"prod"}',
                 "--idempotency-key",
                 "redis-lru-1",
             ],
@@ -949,7 +976,7 @@ def test_cli_compile_context_shares_mcp_options_and_output(tmp_path: Path) -> No
     assert tuned == _mcp(None, {"tail_token_budget": 50, "max_pinned_lines": 5})
     rc, _, err = _run_cli_json(db_path, "compile-context", "--max-pinned-bytes", "0")
     assert rc == 1
-    assert "'max_pinned_bytes' must be an integer between 1 and" in err
+    assert "--max-pinned-bytes must be an integer between 1 and" in err
 
 
 def test_cli_mcp_subcommand_forwards_every_stdio_flag(
@@ -1398,7 +1425,7 @@ def test_terminal_safe_normalizes_unicode_line_and_paragraph_separators(
     written = text_out.getvalue()
     assert "\u2028" not in written
     assert "\u2029" not in written
-    assert "zlzp\nsecond\nthird" in written
+    assert "zlzp\n  second\n  third" in written
 
 
 def test_cli_forget_is_honest_and_erase_supports_dry_run_cascade_and_sidecar(
@@ -1422,7 +1449,7 @@ def test_cli_forget_is_honest_and_erase_supports_dry_run_cascade_and_sidecar(
     ) as rt:
         rt.recall(scope, "SensitiveEraseToken")
 
-    # 1. forget output states text remains in SQLite and points to mnemocore-v3 erase.
+    # 1. forget output states text remains in SQLite and points to mnemocore erase.
     forget_out = io.StringIO()
     assert (
         main(
@@ -1433,7 +1460,7 @@ def test_cli_forget_is_honest_and_erase_supports_dry_run_cascade_and_sidecar(
         == 0
     )
     assert "remains in SQLite" in forget_out.getvalue()
-    assert f"mnemocore-v3 erase {soft.id}" in forget_out.getvalue()
+    assert f"mnemocore erase {soft.id}" in forget_out.getvalue()
 
     # 2. erase rejects --dry-run combined with --yes.
     err_both = io.StringIO()

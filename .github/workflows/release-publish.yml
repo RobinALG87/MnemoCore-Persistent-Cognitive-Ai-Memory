@@ -12,7 +12,7 @@ jobs:
     name: Build and verify release artifacts
     if: startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     outputs:
       version: ${{ steps.version.outputs.value }}
     steps:
@@ -38,24 +38,34 @@ jobs:
           test "${GITHUB_REF_NAME}" = "v${version}"
           echo "value=${version}" >> "$GITHUB_OUTPUT"
 
+      - name: Require SQLite FTS5 for retrieval tests
+        run: python -c "import sqlite3; sqlite3.connect(':memory:').execute('CREATE VIRTUAL TABLE probe USING fts5(content)')"
+
       - name: Prepare tokenizer vocabulary before offline tests
         run: python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
 
       # tests/deployment includes the AgentMemory release smoke
       # (scripts/ops/agent_memory_release_smoke.py) and the pipeline contracts.
       - name: Run AgentMemory and Hybrid v3 release test suite
-        run: |
-          python -m pytest tests/agent_memory tests/integrations \
-            tests/hybrid tests/api \
-            tests/deployment \
-            tests/test_version_contract.py \
-            tests/test_binary_hdv_properties.py \
-            benchmarks/test_agent_memory_baseline.py -q
+        run: python -m pytest tests benchmarks -q
 
       - name: Build and validate distributions
         run: |
           python -m build
           twine check dist/*
+
+      - name: Check out the 8.4.0 compatibility baseline
+        uses: actions/checkout@v7
+        with:
+          ref: c6189d872a0a6da39d497a547aacb10e94cbe41c
+          path: build/lts-baseline
+          persist-credentials: false
+          sparse-checkout: src
+
+      - name: Verify SQLite upgrade and rollback with the built wheel
+        run: |
+          python -m zipfile -e dist/*.whl build/lts-wheel
+          python scripts/ops/lts_compatibility.py build/lts-baseline/src build/lts-wheel "${{ steps.version.outputs.value }}"
 
       - uses: actions/upload-artifact@v7
         with:

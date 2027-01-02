@@ -21,6 +21,7 @@ import hashlib
 import os
 import re
 import sqlite3
+import stat
 import subprocess
 import sys
 from contextlib import closing
@@ -28,14 +29,19 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from mnemocore._paths import OLD_DEFAULT_DB_PATH
 from mnemocore._surface import serialize_scope
 from mnemocore.agent_memory.errors import AgentMemoryError
 from mnemocore.agent_memory.hashchain import verify_chain, verify_commitments
 from mnemocore.agent_memory.models import MemoryScope, MemoryStatus
 from mnemocore.agent_memory.schema import SCHEMA_VERSION, _is_up_to_date
+from mnemocore.cli.plain_errors import is_damage
 
 _SLUG_UNSAFE_RE = re.compile(r"[^a-z0-9._-]+")
 _GIT_TIMEOUT_SECONDS = 3
+#: Where versions before 9.0 kept memories in the working folder: the command line,
+#: and the plugins of that time.
+_OLD_DB_NAMES = (OLD_DEFAULT_DB_PATH, "memory.db")
 
 
 def _readonly_sqlite_uri(db_path: str | Path) -> str:
@@ -129,37 +135,149 @@ def _probe_fts5() -> bool:
         return False
 
 
+#: ``integrity_check`` reads the full-text index from SQLite 3.44 on.
+_CHECKS_INDEX = sqlite3.sqlite_version_info >= (3, 44)
+
+
+def is_index_damage(damage: str) -> bool:
+    """Whether *damage* is in the full-text index, which the memories can rebuild.
+
+    SQLite 3.46 says 'vtable constructor failed: memory_fts', 3.49 says
+    'malformed inverted index for FTS5 table main.memory_fts', and 3.53 also
+    'fts5: corruption found reading blob 1 from table "memory_fts"'.
+    """
+    lower = damage.lower()
+    return "memory_fts" in damage and (
+        "fts5" in lower or "vtable constructor failed" in lower
+    )
+
+
+def _check_non_fts_tables(conn: sqlite3.Connection) -> str | None:
+    """Check every real B-tree table when FTS5 xConnect aborts full integrity_check."""
+    names = [
+        str(row[0])
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'memory_fts'"
+        )
+    ]
+    for name in names:
+        quoted = '"' + name.replace('"', '""') + '"'
+        try:
+            answers = [
+                str(row[0]) for row in conn.execute(f"PRAGMA integrity_check({quoted})")
+            ]
+        except sqlite3.DatabaseError as error:
+            return "\n".join(str(error).splitlines()[:2])
+        if answers != ["ok"]:
+            worst = (answers or ["no answer"])[0]
+            return "\n".join(worst.splitlines()[:2])
+    return None
+
+
 def _find_damage(conn: sqlite3.Connection) -> str | None:
     """Return what SQLite says is wrong with the file, or ``None``.
 
-    ``quick_check`` takes a fifth of the time but skips the indexes, and missed
-    two thirds of the single wrong bytes that this finds.
+    Damage elsewhere comes before damage in the full-text index. ``quick_check``
+    takes a fifth of the time but skips the indexes, and missed two thirds of the
+    single wrong bytes that this finds.
     """
-    row = conn.execute("PRAGMA integrity_check(1)").fetchone()
-    answer = str(row[0]) if row is not None else "no answer"
-    return None if answer == "ok" else answer
+    answers: list[str] = []
+    try:
+        for row in conn.execute("PRAGMA integrity_check(100)"):
+            answers.append(str(row[0]))
+    except sqlite3.DatabaseError as error:
+        if is_index_damage(str(error)):
+            other_damage = _check_non_fts_tables(conn)
+            if other_damage is not None:
+                return other_damage
+            answers.append(str(error))
+        elif not answers:
+            raise
+    if answers == ["ok"]:
+        return (None if _CHECKS_INDEX else _read_index(conn)) or _find_no_words(conn)
+    elsewhere = [answer for answer in answers if not is_index_damage(answer)]
+    worst = (elsewhere or answers or ["no answer"])[0]
+    return "\n".join(worst.splitlines()[:2])
+
+
+def _read_index(conn: sqlite3.Connection) -> str | None:
+    """Read the full-text index from end to end, and return what is wrong with it."""
+    words = "temp.memory_fts_words"
+    try:
+        conn.execute(f"DROP TABLE IF EXISTS {words}")
+        conn.execute(
+            f"CREATE VIRTUAL TABLE {words} USING fts5vocab(main, memory_fts, row)"
+        )
+        conn.execute(f"SELECT count(*) FROM {words}").fetchone()
+    except sqlite3.OperationalError:
+        return None  # There is no such index, or no FTS5 to read it with.
+    except sqlite3.DatabaseError:
+        return "malformed inverted index for FTS5 table main.memory_fts"
+    return None
+
+
+def _find_no_words(conn: sqlite3.Connection) -> str | None:
+    """Say whether the full-text index lost all its entry points.
+
+    Every search is then empty, and ``integrity_check`` still says "ok": it only
+    follows the entry points that are there.
+    """
+    try:
+        lost = conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM memory_fts_data WHERE id > 10) "
+            "AND NOT EXISTS(SELECT 1 FROM memory_fts_idx)"
+        ).fetchone()[0]
+    except sqlite3.OperationalError:
+        return None  # There is no such index.
+    return "memory_fts_idx of FTS5 table memory_fts is empty" if lost else None
+
+
+def _file_info(path: Path) -> tuple[bool, int]:
+    # SQLite can unlink the WAL between is_file() and a second stat().
+    try:
+        info = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False, 0
+    return (True, info.st_size) if stat.S_ISREG(info.st_mode) else (False, 0)
+
+
+def _old_databases_here(db_path: Path) -> list[str]:
+    """Return the older default files in this folder, by name only and unopened."""
+    return [
+        f"./{name}"
+        for name in _OLD_DB_NAMES
+        if os.path.isfile(name)
+        and not (db_path.exists() and os.path.samefile(name, db_path))
+    ]
 
 
 def run_doctor(
-    db_path: str | Path, scope: MemoryScope, *, deep: bool = False
+    db_path: str | Path,
+    scope: MemoryScope,
+    *,
+    deep: bool = False,
+    db_source: str | None = None,
 ) -> dict[str, Any]:
-    """Run strictly read-only health and integrity checks (0 DB bytes written)."""
+    """Run strictly read-only health and integrity checks (0 DB bytes written).
+
+    *db_source* says what named the database (see ``_paths.db_path_source``). A
+    missing one is a fresh installation at the default place, and elsewhere more
+    likely a wrong path.
+    """
     path = Path(db_path)
     wal_path = Path(f"{db_path}-wal")
     py_ver = (
         f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     )
     python_ok = sys.version_info >= (3, 10)
-    fts5_available = _probe_fts5()
-    db_exists = path.is_file()
-    db_size_bytes = path.stat().st_size if db_exists else 0
-    wal_exists = wal_path.is_file()
-    wal_size_bytes = wal_path.stat().st_size if wal_exists else 0
+    has_fts5 = _probe_fts5()
+    db_exists, db_size_bytes = _file_info(path)
+    wal_exists, wal_size_bytes = _file_info(wal_path)
 
     warnings: list[str] = []
     if not python_ok:
         warnings.append("python_too_old")
-    if not fts5_available:
+    if not has_fts5:
         warnings.append("fts5_unavailable")
 
     schema_version: int | None = None
@@ -178,6 +296,7 @@ def run_doctor(
     commitments_checked = 0
     commitments_mismatched = 0
     db_error: str | None = None
+    unreadable = False
     damage: str | None = None
     care: dict[str, Any] | None = None
 
@@ -191,8 +310,7 @@ def run_doctor(
                 conn.row_factory = sqlite3.Row
                 # All checks see one snapshot, even during concurrent writes.
                 conn.execute("BEGIN")
-                uv_row = conn.execute("PRAGMA user_version").fetchone()
-                schema_version = int(uv_row[0]) if uv_row is not None else None
+                (schema_version,) = conn.execute("PRAGMA user_version").fetchone()
                 schema_ok = _is_up_to_date(conn, require_optional_indexes=False)
                 if not schema_ok:
                     warnings.append("schema_outdated")
@@ -201,62 +319,44 @@ def run_doctor(
                     warnings.append("database_damaged")
 
                 tables = {
-                    str(row[0])
-                    for row in conn.execute(
+                    name
+                    for (name,) in conn.execute(
                         "SELECT name FROM sqlite_master WHERE type = 'table'"
-                    ).fetchall()
+                    )
                 }
                 if "memories" in tables:
-                    for row in conn.execute(
+                    for status, kind, count in conn.execute(
                         """
-                        SELECT status, kind, COUNT(*) AS cnt
-                        FROM memories
-                        WHERE scope_key = ?
-                        GROUP BY status, kind
+                        SELECT status, kind, COUNT(*) FROM memories
+                        WHERE scope_key = ? GROUP BY status, kind
                         """,
                         (scope.scope_key,),
-                    ).fetchall():
-                        status_val = str(row["status"])
-                        kind_val = str(row["kind"])
-                        cnt = int(row["cnt"])
-                        by_status[status_val] = by_status.get(status_val, 0) + cnt
-                        bound_scope_total += cnt
-                        if status_val == MemoryStatus.ACTIVE.value:
-                            active_by_kind[kind_val] = (
-                                active_by_kind.get(kind_val, 0) + cnt
-                            )
-
-                    newest_row = conn.execute(
-                        """
-                        SELECT MAX(observed_at) AS newest
-                        FROM memories
-                        WHERE scope_key = ?
-                        """,
+                    ):
+                        # A damaged file can return bytes here, which JSON cannot hold.
+                        status, kind = str(status), str(kind)
+                        by_status[status] = by_status.get(status, 0) + count
+                        if status == MemoryStatus.ACTIVE.value:
+                            active_by_kind[kind] = count
+                    bound_scope_total = sum(by_status.values())
+                    (newest,) = conn.execute(
+                        "SELECT MAX(observed_at) FROM memories WHERE scope_key = ?",
                         (scope.scope_key,),
                     ).fetchone()
-                    if newest_row is not None and newest_row["newest"] is not None:
-                        newest_observed_at = str(newest_row["newest"])
-
-                    # Strictly CLI-only aggregate count: never exposes foreign
-                    # scope keys or stored text.
-                    other_row = conn.execute(
+                    newest_observed_at = None if newest is None else str(newest)
+                    # Counts only: the keys and the text of other scopes stay unseen.
+                    other_scopes_total, other_scopes_count = conn.execute(
                         """
-                        SELECT COUNT(*) AS cnt, COUNT(DISTINCT scope_key) AS scopes
-                        FROM memories
+                        SELECT COUNT(*), COUNT(DISTINCT scope_key) FROM memories
                         WHERE scope_key != ?
                         """,
                         (scope.scope_key,),
                     ).fetchone()
-                    if other_row is not None:
-                        other_scopes_total = int(other_row["cnt"])
-                        other_scopes_count = int(other_row["scopes"])
 
                 if "memory_blocks" in tables:
-                    blk_row = conn.execute(
+                    (blocks_count,) = conn.execute(
                         "SELECT COUNT(*) FROM memory_blocks WHERE scope_key = ?",
                         (scope.scope_key,),
                     ).fetchone()
-                    blocks_count = int(blk_row[0]) if blk_row is not None else 0
 
                 if "audit_journal" in tables:
                     chain_res = verify_chain(conn, scope.scope_key)
@@ -280,10 +380,11 @@ def run_doctor(
                         warnings.append("commitments_invalid")
 
                 if bound_scope_total == 0 and blocks_count == 0:
-                    if other_scopes_total > 0:
-                        warnings.append("scope_empty_other_scopes_present")
-                    else:
-                        warnings.append("scope_empty")
+                    warnings.append(
+                        "scope_empty_other_scopes_present"
+                        if other_scopes_total
+                        else "scope_empty"
+                    )
 
                 if (
                     deep
@@ -307,26 +408,31 @@ def run_doctor(
         except (sqlite3.Error, UnicodeDecodeError) as exc:
             # SQLite quotes broken bytes in its messages, which Python cannot decode.
             db_error = str(exc)
+            unreadable = not isinstance(exc, sqlite3.Error) or is_damage(exc)
             warnings.append("database_error")
 
+    fresh_install = not db_exists and db_source == "default"
     healthy = bool(
         python_ok
-        and fts5_available
-        and db_exists
+        and has_fts5
+        and (db_exists or fresh_install)
         and db_error is None
         and damage is None
-        and schema_ok
+        and (schema_ok or fresh_install)
         and (chain_valid is not False)
         and (commitments_valid is not False)
-        and (not deep or care is not None)
+        and (not deep or care is not None or fresh_install)
     )
     return {
         "healthy": healthy,
         "python_version": py_ver,
         "python_ok": python_ok,
         "sqlite_version": sqlite3.sqlite_version,
-        "fts5_available": fts5_available,
+        "fts5_available": has_fts5,
         "db_path": str(path),
+        "db_source": db_source,
+        "fresh_install": fresh_install,
+        "old_databases": _old_databases_here(path),
         "db_exists": db_exists,
         "db_size_bytes": db_size_bytes,
         "wal_exists": wal_exists,
@@ -336,6 +442,16 @@ def run_doctor(
         "schema_ok": schema_ok,
         "db_error": db_error,
         "db_damage": damage,
+        "db_unreadable": unreadable,
+        "index_repairable": bool(
+            chain_valid
+            and commitments_valid
+            and (
+                is_index_damage(damage)
+                if damage
+                else care and care["active_missing_from_index"]
+            )
+        ),
         "scope": serialize_scope(scope),
         "bound_scope_total": bound_scope_total,
         "by_status": by_status,
@@ -355,9 +471,32 @@ def run_doctor(
     }
 
 
+def format_database_choice(report: dict[str, Any]) -> list[str]:
+    """Say why this database is used, and which older files it leaves out."""
+    source = report["db_source"]
+    reason = (
+        "the default, because neither --db nor MNEMOCORE_DB names one"
+        if source == "default"
+        else f"named by {source}"
+    )
+    lines = [f"Database chosen: {reason}"]
+    if report["fresh_install"]:
+        lines.append("No database yet: the first memory that is saved creates it.")
+    same = " with the same --db" if source == "--db" else ""
+    lines += [
+        f"{name} lies in this folder and is not read. If it is an older memory "
+        f"database of yours, 'mnemocore adopt {name}'{same} copies it to "
+        f"{report['db_path']}."
+        for name in report["old_databases"]
+    ]
+    return lines
+
+
 def format_deep_report(report: dict[str, Any]) -> list[str]:
     """Render bounded review suggestions without content or free-form metadata."""
     care = report["deep"]
+    if care is None and report["fresh_install"]:
+        return []
     if care is None:
         return ["Deep scan unavailable. Check the database diagnostics."]
     lines = [

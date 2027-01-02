@@ -91,6 +91,36 @@ def _seen(response: dict[str, Any]) -> set[str]:
     return {entry["content"] for entry in found}
 
 
+@pytest.mark.parametrize(
+    ("query", "old", "change"),
+    [
+        (
+            "Does the spooler retry failed uploads and when?",
+            "Spooler retries failed uploads twice, except for invalid signatures.",
+            "Removed retries for failed uploads. Spooler still calls the error callback.",
+        ),
+        (
+            "Which billing webhooks and manual invoices are supported?",
+            "Billing uses v1 webhooks and manual invoices for EU enterprise customers only.",
+            "Billing webhooks switched to v2. Manual invoices are unchanged.",
+        ),
+        (
+            "Är exportens kö aktiv i produktion?",
+            "Exportens kö är aktiv i produktion och test.",
+            "Exportens kö togs bort i test. I produktion är kön fortfarande aktiv.",
+        ),
+    ],
+)
+def test_partial_replacements_preserve_evidence(
+    tmp_path: Path, query: str, old: str, change: str
+) -> None:
+    db = tmp_path / "changes.db"
+    _write(db, [old, change])
+    response = _search(db, query=query)
+    evidence = {hit["content"]: hit["observed_at"] for hit in response["results"]}
+    assert evidence[old] < evidence[change]
+
+
 def _hook(db: Path, prompt: str, *options: str) -> str:
     out, err = io.StringIO(), io.StringIO()
     event = {"hook_event_name": "UserPromptSubmit", "prompt": prompt}

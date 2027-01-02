@@ -736,14 +736,14 @@ def test_mcp_observe_inputs_read_only_framing_scope_and_validation(
 
     # Validation failures and MAX_OBSERVATION_IDS cap.
     bad_calls = [
-        ({"memory_ids": "not-a-list"}, "sequence"),
+        ({"memory_ids": {"id": "not-a-list"}}, "sequence"),
         ({"memory_ids": ["  "]}, "non-blank"),
-        ({"memory_ids": [123]}, "non-blank"),
+        ({"memory_ids": [1.5]}, "non-blank"),
         ({"memory_ids": [chain.checklist], "max_depth": 0}, "max_depth"),
         ({"memory_ids": [chain.checklist], "max_depth": 257}, "max_depth"),
         ({"memory_ids": [chain.checklist], "max_depth": True}, "max_depth"),
         ({"memory_ids": [chain.checklist], "max_depth": 1.5}, "max_depth"),
-        ({"memory_ids": [chain.checklist], "max_depth": None}, "max_depth"),
+        ({"memory_ids": [chain.checklist], "max_depth": "deep"}, "max_depth"),
         ({"memory_ids": [chain.checklist], "extra": 1}, "Unknown argument(s)"),
         (
             {"memory_ids": [f"id-{i}" for i in range(MAX_OBSERVATION_IDS + 1)]},

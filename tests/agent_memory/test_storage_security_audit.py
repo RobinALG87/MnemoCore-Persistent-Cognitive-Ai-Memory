@@ -6,7 +6,6 @@ import copy
 import json
 import os
 import sqlite3
-import subprocess
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1176,26 +1175,20 @@ def test_restrict_bundle_file_permissions_uses_sid_on_nt(
     target = tmp_path / "export.json"
     target.write_text("{}", encoding="utf-8")
 
-    # Verify Windows path resolves System32\icacls.exe, passes /L, *S-...:F, timeout=15
-    captured: dict[str, Any] = {}
+    from mnemocore.agent_memory import _portable_acl
 
-    def fake_run(cmd: list[str], **kwargs: Any) -> Any:
-        captured["cmd"] = cmd
-        captured["kwargs"] = kwargs
-        return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
-
-    monkeypatch.setattr(portable_mod.os, "name", "nt")
+    captured = []
+    sid = "S-1-5-21-12345-67890-1001"
     monkeypatch.setattr(
-        portable_mod, "_current_windows_user_sid", lambda: "S-1-5-21-12345-67890-1001"
+        _portable_acl, "_current_windows_user_sid", lambda error_cls: sid
     )
-    monkeypatch.setattr(portable_mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        _portable_acl,
+        "_set_windows_bundle_acl",
+        lambda path, user: captured.append((path, user)),
+    )
     restrict_bundle_file_permissions(target)
-
-    cmd = captured["cmd"]
-    assert cmd[0].lower().endswith(os.path.join("system32", "icacls.exe"))
-    assert "/L" in cmd
-    assert "*S-1-5-21-12345-67890-1001:F" in cmd
-    assert captured["kwargs"].get("timeout") == 15
+    assert captured == [(target, sid)]
 
 
 # ---------------------------------------------------------------------------

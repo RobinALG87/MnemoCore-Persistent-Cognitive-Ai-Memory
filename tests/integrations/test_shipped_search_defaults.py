@@ -396,7 +396,8 @@ def test_a_period_with_memories_stays_a_limit(
     response = _mcp(db, {"query": "what is the database port today"})
 
     assert [hit["id"] for hit in response["results"]] == [recent]
-    assert "time_window" not in response
+    today = datetime.now(timezone.utc).date()
+    assert response["time_window"] == f"{today}..{today}"
 
 
 def test_an_undated_question_says_nothing_about_periods(
@@ -415,7 +416,7 @@ def test_a_search_that_finds_nothing_at_all_does_not_claim_other_dates(
     response = _mcp(db, {"query": "what is the database port today"})
 
     assert response["results"] == []
-    assert "time_window" not in response
+    assert "all dates" not in response["time_window"]
 
 
 def test_with_reformulations_the_period_is_dropped_only_when_all_are_empty(
@@ -463,7 +464,8 @@ def test_undated_reformulations_respect_scheduled_change(
     }
     response = _mcp(db, args)
     assert [hit["id"] for hit in response["results"]] == [old]
-    assert "time_window" not in response and "later_related" not in response
+    assert "all dates" not in response["time_window"]
+    assert "later_related" not in response
 
 
 @pytest.mark.parametrize("response_format", ["full", "compact"])
@@ -513,7 +515,7 @@ def test_a_question_about_a_period_alone_does_not_search_for_the_word_today(
     response = _mcp(db, {"query": question})
 
     assert response["results"] == []
-    assert "time_window" not in response
+    assert "all dates" not in response["time_window"]
 
 
 def test_the_words_of_the_period_do_not_count_when_all_dates_are_searched(

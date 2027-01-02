@@ -1,4 +1,4 @@
-# MnemoCore v8.4.0 Quickstart
+# MnemoCore v9.0.0 Quickstart
 
 MnemoCore is a **local-first, zero-dependency, bitemporal SQLite memory engine** for AI agents (Python 3.10+, SQLite schema v3). No Docker, no external vector database, and no background daemon are required.
 
@@ -7,7 +7,7 @@ MnemoCore is a **local-first, zero-dependency, bitemporal SQLite memory engine**
 ## 1. Install
 
 ```bash
-pip install "mnemocore>=8.4.0"
+pip install "mnemocore>=9.0.0"
 # Or install from source:
 pip install -e .
 ```
@@ -285,10 +285,13 @@ with SyncAgentMemory.open("replica.db", scope=scope) as dst:
 
 ```bash
 # CLI
-mnemocore-v3 --db memory.db --workspace api remember "Use pytest -q locally." --kind procedure
-mnemocore-v3 --db memory.db --workspace api recall "pytest"
-mnemocore-v3 --db memory.db --workspace api verify
-mnemocore-v3 --db memory.db --workspace api manifest --json
+mnemocore --db memory.db --workspace api remember "Use pytest -q locally." --kind procedure
+mnemocore --db memory.db --workspace api recall "pytest"
+mnemocore --db memory.db --workspace api verify
+mnemocore --db memory.db --workspace api manifest --json
+
+# Print what to add to Claude Code, Codex, Cursor or Gemini CLI, with full paths
+mnemocore --db memory.db --workspace api setup
 
 # Zero-daemon stdio MCP server (read-only by default)
 mnemocore-mcp --db memory.db --workspace api

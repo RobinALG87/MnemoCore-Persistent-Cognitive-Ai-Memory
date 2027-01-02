@@ -5,18 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "mnemocore-v3",
-            "args": [
-              "session-brief",
-              "--db",
-              "~/.mnemocore/memory.db",
-              "--tenant",
-              "local",
-              "--user",
-              "default",
-              "--agent",
-              "default"
-            ],
+            "command": "mnemocore session-brief; exit 0",
             "timeout": 10
           }
         ]

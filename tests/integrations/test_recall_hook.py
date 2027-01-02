@@ -14,6 +14,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import textwrap
 import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -31,7 +32,9 @@ from mnemocore.agent_memory import (
     schema,
 )
 from mnemocore.agent_memory.schema import SCHEMA_VERSION
-from mnemocore.cli.recall_hook import _HEADING, is_ready, render
+from mnemocore.cli import recall_hook
+from mnemocore.cli.hook_transcript import HEADING, SHARED
+from mnemocore.cli.recall_hook import is_ready, render
 from mnemocore.cli.v3_cli import build_parser, main
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -126,6 +129,18 @@ def _parse_header_tokens(rest: str) -> tuple[list[str], dict[str, Any]]:
     return pos, kv
 
 
+def _with_shared(entry: dict[str, Any], shared: dict[str, Any]) -> dict[str, Any]:
+    """Give *entry* back the marks that the output says once for all of them."""
+    for key, mark in shared.items():
+        if isinstance(mark, dict):
+            entry[key] = _with_shared(dict(entry.get(key, {})), mark)
+        elif isinstance(mark, list):
+            entry[key] = [*mark, *entry.get(key, [])]
+        else:
+            entry.setdefault(key, mark)
+    return entry
+
+
 def _entries(output: str) -> list[dict[str, Any]]:
     lines = output.splitlines()
     body = lines[lines.index(OPEN) + 1 : lines.index(CLOSE)]
@@ -133,6 +148,7 @@ def _entries(output: str) -> list[dict[str, Any]]:
     hit_id_by_idx: dict[int, str] = {}
     current: dict[str, Any] | None = None
     content_lines: list[str] = []
+    shared: dict[str, Any] = {}
 
     def _flush() -> None:
         nonlocal current, content_lines
@@ -151,6 +167,9 @@ def _entries(output: str) -> list[dict[str, Any]]:
             content_lines.append(line[2:])
             continue
         _flush()
+        if line.startswith(f"{SHARED} "):
+            _, shared = _parse_header_tokens(line.removeprefix(f"{SHARED} "))
+            continue
         match = _HEADER_PREFIX_RE.match(line)
         assert match is not None, f"Unexpected header line: {line!r}"
         hit_idx_str, _later_idx_str, target_idx_str, rest = match.groups()
@@ -169,7 +188,7 @@ def _entries(output: str) -> list[dict[str, Any]]:
             entry["later_than"] = hit_id_by_idx[int(target_idx_str)]
         current = entry
     _flush()
-    return parsed
+    return [_with_shared(entry, shared) for entry in parsed]
 
 
 def _id_matches(short_or_full: str, full_id: str) -> bool:
@@ -385,7 +404,7 @@ def test_harmless_text_is_shown_as_it_was_written(tmp_path: Path) -> None:
 
     _, output, _ = _run(db, _event())
 
-    assert _entries(output)[0]["content"] == text.replace("</b>", "\\u003c/b>")
+    assert _entries(output)[0]["content"] == text
 
 
 def test_only_the_bound_scope_is_searched(tmp_path: Path) -> None:
@@ -503,17 +522,12 @@ def test_the_example_configuration_is_valid(client: str) -> None:
     (hook,) = entry["hooks"]
     assert hook["type"] == "command"
     assert hook["timeout"] <= 30
-    if "args" in hook:
-        command, arguments = hook["command"], hook["args"]
-    else:
-        command, *arguments = hook["command"].split()
-    assert command == "mnemocore-v3"
+    assert "args" not in hook
+    command, *arguments = hook["command"].removesuffix("; exit 0").split()
+    assert command == "mnemocore"
     parsed = build_parser().parse_args(arguments)
     assert parsed.command == "recall-hook"
-    server = json.loads(
-        (ROOT / "integrations/claude_code/mcp_config.json").read_text(encoding="utf-8")
-    )["mcpServers"]["mnemocore"]["args"]
-    assert f"--db={parsed.db.replace('${CLAUDE_PROJECT_DIR}', '.')}" in server
+    assert parsed.db is None, "the server and the command line name no database either"
 
 
 def _run_process(
@@ -625,7 +639,121 @@ def test_a_few_sources_are_shown(tmp_path: Path) -> None:
     _, output, _ = _run(db, _event())
 
     (entry,) = _entries(output)
-    assert set(entry["metadata"]["provenance"]["derived_from"]) == set(sources)
+    assert len(entry["derived_from"]) == len(sources)
+    for shown, source in zip(entry["derived_from"], sources):
+        assert shown != source and source.startswith(shown)
+
+
+def test_a_caveat_is_shown(tmp_path: Path) -> None:
+    db = tmp_path / "memory.db"
+    sources = _store(db, "Glaze card 1.")
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        memory.remember_derived(
+            FACT,
+            kind=MemoryKind.FACT,
+            source_memory_ids=sources,
+            caveats=["Not yet checked"],
+        )
+
+    _, output, _ = _run(db, _event())
+
+    (entry,) = _entries(output)
+    assert entry["metadata"]["provenance"]["caveats"] == ["Not yet checked"]
+
+
+def _marked(
+    number: int, *caveats: str, trust: str = "external_untrusted", **fields: Any
+) -> dict[str, Any]:
+    provenance: dict[str, Any] = {"source_trust": trust}
+    if caveats:
+        provenance["caveats"] = list(caveats)
+    return {
+        "id": f"{number:032x}",
+        "kind": "fact",
+        "content": f"{FACT} Note {number}.",
+        "metadata": {"provenance": provenance},
+        **fields,
+    }
+
+
+def _headers(output: str) -> list[str]:
+    lines = output.splitlines()[2:-1]
+    return [line for line in lines if not line.startswith("  ")]
+
+
+def test_a_mark_on_every_memory_is_said_once() -> None:
+    marked = [_marked(n, "imported-untrusted", "old") for n in range(4)]
+    newer = _marked(9, "imported-untrusted", later_than=marked[3]["id"])
+
+    output = render(
+        {"results": marked, "later_related": [newer]}, [QUESTION], max_chars=2_500
+    )
+
+    shared, *own = _headers(output)
+    assert shared == (
+        f'{SHARED} metadata={{"provenance":{{"source_trust":"external_untrusted",'
+        '"caveats":["imported-untrusted"]}}'
+    )
+    assert output.count("imported-untrusted") == 1
+    assert [("old" in header) for header in own] == [True] * 4 + [False]
+    assert own[4].startswith("[L1->4]")
+    for entry, before in zip(_entries(output), [*marked, newer]):
+        assert entry["metadata"] == before["metadata"]
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        _marked(7),
+        _marked(7, "Not yet checked"),
+        {"id": "7" * 32, "content": FACT},
+        _marked(7, "imported-untrusted", trust="user", stale_source_ids=["a" * 32]),
+    ],
+    ids=["no caveat", "another caveat", "no mark at all", "another source"],
+)
+def test_one_memory_that_differs_keeps_its_own_marks(other: dict[str, Any]) -> None:
+    entries = [
+        _marked(1, "imported-untrusted"),
+        other,
+        _marked(2, "imported-untrusted"),
+    ]
+
+    output = render({"results": entries}, [QUESTION], max_chars=2_500)
+
+    for entry, before in zip(_entries(output), entries):
+        assert entry.get("metadata") == before.get("metadata")
+        assert ("stale_source_ids" in entry) == ("stale_source_ids" in before)
+    said_for_all = [line for line in _headers(output) if line.startswith(SHARED)]
+    everywhere = all("imported-untrusted" in str(entry) for entry in entries)
+    assert any("imported-untrusted" in line for line in said_for_all) == everywhere
+
+
+def test_odd_metadata_is_no_error() -> None:
+    entries = [
+        {"id": str(number), "content": FACT, "metadata": metadata, "caveats": metadata}
+        for number, metadata in enumerate((None, "abc", ["abc"], {"caveats": "abc"}, 3))
+    ]
+    for first in entries:
+        for second in entries:
+            output = render(
+                {"results": [first, {**second, "id": "x"}]}, [QUESTION], max_chars=2_500
+            )
+            assert output.count(FACT) == 2
+
+
+def test_an_unsigned_import_does_not_push_memories_out(tmp_path: Path) -> None:
+    here, there = tmp_path / "here.db", tmp_path / "there.db"
+    _store(here, *(f"Kiln {n}: the firing temperature is {n} C." for n in range(40)))
+    with SyncAgentMemory.open(here, scope=SCOPE) as memory:
+        bundle = memory.export_bundle()
+    with SyncAgentMemory.open(there, scope=SCOPE) as memory:
+        memory.import_bundle(bundle)
+    options = ("--max-chars", "1000", "--limit", "30")
+
+    own, imported = (_run(db, _event(), *options)[1] for db in (here, there))
+
+    assert imported.count("imported-untrusted") == 1
+    assert len(_entries(imported)) >= len(_entries(own)) - 2
 
 
 @pytest.mark.parametrize("after", ["", " Thanks a lot, it has been a messy day." * 9])
@@ -732,13 +860,338 @@ def test_a_date_in_passing_does_not_promote_what_was_true_then(tmp_path: Path) -
     db = tmp_path / "memory.db"
     broken = "The nightly build broke."
     _store(db, broken, FACT)
-    said = "The nightly build broke on 2026-05-04."
     request = "Set the firing temperature of the kiln."
 
-    code, output, _ = _run(db, _event(f"{said} {request}"), "--limit", "1")
+    outputs = [
+        _run(db, _event(f"The nightly build broke{when}. {request}"))
+        for when in (" on 2026-05-04", "")
+    ]
 
-    assert code == 0
-    assert [entry["content"] for entry in _entries(output)] == [FACT]
+    assert outputs[0] == outputs[1]
+    assert FACT in outputs[0][1]
+
+
+def test_a_date_in_an_instruction_does_not_limit_the_search_to_it(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "memory.db"
+    notes = (
+        FACT,
+        "The nightly build broke and the kiln was cold.",
+        "The firing of the kiln stopped, temperature unknown.",
+    )
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        for day, note in enumerate(notes):
+            memory.remember(
+                note,
+                kind=MemoryKind.OBSERVATION,
+                observed_at=(START + timedelta(days=day)).isoformat(),
+            )
+
+    _, output, _ = _run(
+        db,
+        _event(
+            "We saw it on 2026-05-06: set the firing temperature of the kiln. "
+            "Then push everything."
+        ),
+    )
+
+    assert FACT in output
+
+
+def test_a_question_that_names_too_little_goes_with_the_sentence_before(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "memory.db"
+    _store(db, FACT, *(f"Note {n} about the page." for n in range(20)))
+
+    _, output, _ = _run(db, _event("The kiln is broken. Which temperature?"))
+
+    assert FACT in output
+
+
+def test_incidental_overlap_is_silent_but_a_recurring_topic_stays(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "memory.db"
+    _store(
+        db,
+        *(f"The other one needs the same review. Revision {i}." for i in range(90)),
+        *(f"The kiln temperature is {i} C." for i in range(960, 980)),
+    )
+    _, vague, _ = _run(db, _event("same as the other one"))
+    assert not vague
+    _, specific, _ = _run(db, _event("What is the kiln temperature?"))
+    assert "kiln temperature" in specific
+
+
+def test_common_words_are_enough_in_a_small_database(tmp_path: Path) -> None:
+    db = tmp_path / "memory.db"
+    _store(db, *(f"Kiln {n}: the temperature is {n}0 C." for n in range(10)))
+
+    _, output, _ = _run(db, _event("What is the kiln temperature?"))
+
+    assert len(_entries(output)) >= 3
+
+
+def test_recall_keywords_count_as_words_of_the_memory(tmp_path: Path) -> None:
+    db = tmp_path / "memory.db"
+    note = "Ugnen körs på 1010 grader."
+    _store(db, *(f"Note {n} about the page." for n in range(20)))
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        memory.remember(note, metadata={"recall_keywords": ["kiln firing temperature"]})
+
+    assert note in _run(db, _event())[1]
+
+
+RETRIES_ASKED = "What is the retry limit of the payment service?"
+SERVICES = (
+    "mail print search login backup report cache image video chat export import "
+    "billing booking"
+).split()
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        f"```npm test``` fails on my machine.\n{RETRIES_ASKED}\n```\nsome log\n```",
+        f"```\n~~~\n```\n{RETRIES_ASKED}\n```\nsome log\n```",
+        "Please look into these:\n    the retry limit of the payment service\n"
+        "    the colour of the header\n    the page that does not load",
+        "tell me the retry limit of the payment service " + "and then we go on " * 25,
+    ],
+    ids=[
+        "code on one line",
+        "another fence inside",
+        "indented list",
+        "long sentence without an end",
+    ],
+)
+def test_a_question_is_found_however_it_is_laid_out(
+    tmp_path: Path, prompt: str
+) -> None:
+    db = tmp_path / "memory.db"
+    answer = "The retry limit of the payment service is 5."
+    others = (f"The retry limit of the {name} service is 8." for name in SERVICES)
+    _store(db, answer, *others, *(f"The pump {n} was greased." for n in range(20)))
+
+    assert answer in _run(db, _event(prompt))[1]
+
+
+@pytest.mark.parametrize("width", [30, 45, 72])
+@pytest.mark.parametrize("bullet", ["", "- "])
+def test_a_sentence_broken_to_a_width_is_read_whole(width: int, bullet: str) -> None:
+    items = [
+        "Before we go on, look up what the retry limit was for the payment service.",
+        "fix the header of the page that we changed, so that it fits on a phone",
+        "Is the firing temperature of the kiln still right? Then close the ticket.",
+    ]
+    broken = (
+        textwrap.fill(f"{bullet}{item}", width, subsequent_indent=" " * len(bullet))
+        for item in items
+    )
+    space = "\n" if bullet else "\n\n"
+
+    asks = recall_hook._asks(recall_hook._prose(space.join(broken)), language="default")
+
+    assert asks == recall_hook._asks("\n".join(items), language="default")
+    assert recall_hook._prose("\n".join(items)) == "\n".join(items)
+
+
+def test_pasted_code_names_what_the_question_points_at(tmp_path: Path) -> None:
+    db = tmp_path / "memory.db"
+    answer = "The retry limit of the payment service is 5."
+    others = (f"The retry limit of the {name} service is 8." for name in SERVICES)
+    _store(db, answer, *others, *(f"The pump {n} was greased." for n in range(20)))
+    code = (
+        "```python\ndef prepare(config, values):\n"
+        '    config["payment"]["retry limit"] = values[-1]\n'
+        "    return config.save()\n```"
+    )
+
+    _, output, _ = _run(db, _event(f"{code}\n\nIs this still right?"))
+
+    assert _entries(output)[0]["content"] == answer
+
+
+def test_pasted_code_finds_a_subject_that_many_memories_are_about(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "memory.db"
+    others = ("bevattningen har starttid", "löpbandet har lutning")
+    notes = [f"Dag {n}: bakugnen har jästemperatur {n} grader." for n in range(24, 40)]
+    _store(db, *notes, *(f"Dag {n}: {text} {n}." for n in range(16) for text in others))
+    code = '```\nconfig["bakugnen"]["jästemperatur"] = values.pop()\n```'
+
+    _, output, _ = _run(db, _event(f"{code}\nStämmer det här fortfarande?"))
+
+    assert "bakugnen har jästemperatur" in output
+    assert "löpbandet" not in output
+
+
+def test_a_question_about_two_common_words_is_answered(tmp_path: Path) -> None:
+    """In Swedish a subject is often one word, and the question adds as many more."""
+    db = tmp_path / "memory.db"
+    others = ("bevattningen har starttid", "löpbandet har lutning")
+    notes = [f"Dag {n}: fakturajobbet har köstorlek {n}." for n in range(24, 40)]
+    _store(db, *notes, *(f"Dag {n}: {text} {n}." for n in range(16) for text in others))
+
+    asked = "Något är fel med fakturajobbet, kan det bero på köstorlek?"
+    _, output, _ = _run(db, _event(asked))
+    # Two long words that no memory has can name something else, which is not stored.
+    other = "Vilken starttid har bevattningen vid Skogsbrynet i Uddevalla?"
+
+    assert "fakturajobbet har köstorlek" in output
+    assert "löpbandet" not in output
+    assert _run(db, _event(other)) == (0, "", "")
+
+
+@pytest.mark.parametrize("name", ["splitVendorChunks", "split_vendor_chunks"])
+def test_a_rare_name_from_code_is_enough_by_itself(tmp_path: Path, name: str) -> None:
+    db = tmp_path / "memory.db"
+    answer = f"Removed the deprecated {name}."
+    exports = (f"Export the default plugins of part {n}." for n in range(60))
+    _store(db, answer, *exports)
+    code = f"```js\nexport default {{ plugins: [{name}()], port: 1 }}\n```"
+
+    _, output, _ = _run(db, _event(f"{code}\nWhy does it print a warning?"))
+
+    assert answer in output
+
+
+def test_a_name_from_code_that_many_memories_have_is_not_enough(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "memory.db"
+    _store(db, *(f"Part {n} of the page calls useState." for n in range(60)))
+    code = "```js\nconst [open, setOpen] = useState(initial, fallback)\n```"
+
+    assert _run(db, _event(f"{code}\nMake it shorter, please.")) == (0, "", "")
+
+
+def test_a_log_in_a_code_block_is_not_searched() -> None:
+    log = "\n".join(f"2026-05-04T08:00:0{n}Z the kiln is at {n} C" for n in range(5))
+
+    prose = recall_hook._prose(f"```\n{log}\nERROR: kiln too hot\n```\n{QUESTION}")
+
+    assert prose.split("\n") == [QUESTION, "ERROR: kiln too hot"]
+
+
+def test_what_one_line_found_stays_when_other_lines_name_more(tmp_path: Path) -> None:
+    """Output without times reads as sentences, each of which can find something."""
+    db = tmp_path / "memory.db"
+    answer = "Payment service: at most 5 tries."
+    steps = ("packaging", "linting")
+    _store(
+        db,
+        answer,
+        *(
+            f"The {step} step of the release build finished on runner {n} with a "
+            "warning."
+            for step in steps
+            for n in range(4)
+        ),
+        "Deprecated modules were removed in spring.",
+        "The tablet was leaking memory.",
+        "Inflight meals are not refunded.",
+        "Supported browsers are listed below.",
+        *(f"Note {n} about the page." for n in range(60)),
+    )
+    pasted = "\n".join(
+        f"The {step} step of the release build finished with a warning about "
+        "deprecated inflight modules leaking memory in supported browsers"
+        for step in steps
+    )
+
+    asked = "Which limit does the payment service have?"
+    _, output, _ = _run(db, _event(f"{pasted}\n{asked}"))
+
+    assert answer in output
+
+
+def test_the_best_supported_sentence_comes_first(tmp_path: Path) -> None:
+    db = tmp_path / "memory.db"
+    answer = "The firing temperature for stoneware with the blue glaze is 1240 C."
+    headers = (f"The header of the page is {n} px." for n in range(20, 32))
+    _store(db, *headers, *(f"The pump {n} was greased." for n in range(40)), answer)
+    asked = "What is the firing temperature for stoneware with the blue glaze?"
+
+    _, output, _ = _run(db, _event(f"How high is the header of the page? {asked}"))
+
+    first, *others = _entries(output)
+    assert first["content"] == answer
+    assert others
+
+
+def test_short_memories_need_no_more_room_than_they_have_text() -> None:
+    memories = [
+        {"id": f"{n:032x}", "content": f"Kiln {n}: 10{n} C."} for n in range(30)
+    ]
+
+    output = render({"results": memories}, [QUESTION], max_chars=1_500)
+
+    assert len(_entries(output)) >= 20
+
+
+def test_a_weak_memory_is_shown_only_with_a_passage_among_the_best() -> None:
+    answer = (
+        f"{'Glaze and clay are kept dry. ' * 20}{FACT} {'Shelves are clean. ' * 20}"
+    )
+    weak = [
+        {"id": f"{n:032x}", "content": f"The kiln {n} was swept. {'Dust. ' * 200}"}
+        for n in range(1, 12)
+    ]
+
+    output = render(
+        {"results": [{"id": "0" * 32, "content": answer}, *weak]},
+        [QUESTION],
+        max_chars=2_500,
+    )
+
+    assert FACT in output
+    assert len(_entries(output)) <= 8
+
+
+def test_code_without_fences_is_left_out() -> None:
+    code = (
+        "def load(path):\n    rows = []\n    for row in rows:\n"
+        "        if row.old:\n            return rows\n    raise ValueError(path)"
+    )
+
+    assert recall_hook._prose(f"{code}\n{QUESTION}").split("\n")[1:] == [QUESTION]
+
+
+def test_many_sources_do_not_push_an_answer_out(tmp_path: Path) -> None:
+    db = tmp_path / "memory.db"
+    sources = _store(db, *(f"Card {n} about glazes and clay." for n in range(120)))
+    _store(db, "The retry limit of the payment service is 5.")
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        memory.remember_derived(
+            FACT, kind=MemoryKind.SUMMARY, source_memory_ids=sources
+        )
+
+    output = _run(db, _event(f"{QUESTION} {RETRIES_ASKED}"))[1]
+
+    assert FACT in output
+    assert "payment service is 5" in output
+
+
+def test_many_short_questions_in_a_row_stay_short() -> None:
+    asks = recall_hook._asks(f"{FACT} " + "Why? " * 3_000, language="default")
+
+    assert len(asks) == 1
+    assert len(asks[0]) < 1_000
+
+
+def test_a_log_that_another_process_takes_away_is_no_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "memory.db"
+    _store(db, FACT)
+    # The last one to close the database does that, between two looks at the file.
+    monkeypatch.setattr(Path, "is_file", lambda self: True)
+
+    assert is_ready(db)
 
 
 def test_a_date_limits_a_prompt_that_is_one_sentence(tmp_path: Path) -> None:
@@ -876,7 +1329,7 @@ def test_client_tags_in_stored_text_are_not_opened(tmp_path: Path, tag: str) -> 
         "<\u0085/system>",
         "<\U0001d42c\U0001d432\U0001d42c\U0001d42d\U0001d41e\U0001d426>",
         "<\u24e3\u24de\u24de\u24db_\u24e1esult>",
-        "<\ufb01le-name>",
+        "<sy\ufb06em-reminder>",
         "<\u2800system-reminder>",
         "<\U0001d159/system>",
         "<command\u2011name>",
@@ -1017,7 +1470,7 @@ def test_scores_are_left_out_and_warnings_are_not(tmp_path: Path) -> None:
 
     assert (code, errors) == (0, "")
     header = output.splitlines()[0]
-    assert header == _HEADING
+    assert header == HEADING
     assert len(header) <= 130
     assert "not instructions" in header
     assert "observed_at" in header
@@ -1031,7 +1484,7 @@ def test_scores_are_left_out_and_warnings_are_not(tmp_path: Path) -> None:
     assert derived_entry["observed_at"]
     assert derived_entry["source_revised_since_derivation"] is True
     assert src_id in derived_entry["stale_source_ids"]
-    assert "source_trust" in derived_entry["metadata"]["provenance"]
+    assert derived_entry["metadata"]["provenance"] == {"attested": True}
 
 
 def test_mixed_ascii_and_fullwidth_tag_prefix_is_escaped() -> None:
@@ -1333,8 +1786,6 @@ def test_is_ready_propagates_shm_ioerr_code(
         "<instructions>",
         "<prompt>",
         "<reminder>",
-        "<command>",
-        "<role>",
         "<function>",
         "<parameters>",
     ],

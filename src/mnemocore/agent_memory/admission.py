@@ -22,6 +22,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 from .client import AgentMemory
 from .conflicts import ContradictionConfig, detect_contradictions, find_contradictions
+from .earlier import says_otherwise
 from .errors import MemoryConflictError, ScopeError, ValidationError
 from .models import MemoryKind, MemoryRecord, MemoryScope, MemoryStatus, utc_now
 from .sqlite_codecs import _timestamp_from_input
@@ -1233,6 +1234,8 @@ class AdmissionFilter:
             return AdmissionDecision(admitted=False, reason="exceeds_max_length")
 
         sanitized = _sanitize_for_secret_scan(stripped).strip()
+        if len(sanitized) > self._config.max_length:
+            return AdmissionDecision(admitted=False, reason="exceeds_max_length")
         if not sanitized:
             return AdmissionDecision(admitted=False, reason="empty_or_too_short")
 
@@ -1337,6 +1340,24 @@ def records_overlapping(
     ]
 
 
+def came_back(content: str, records: Iterable[MemoryRecord]) -> bool:
+    """Whether *content* returns to a value that something else replaced since.
+
+    "The port is 1", then 2, then 1 again: the last one repeats the first word for
+    word and is still news. The newest of *records* about the same thing decides.
+    """
+    stated = _statement_words(_normalize_text(content))
+    for record in sorted(
+        records, key=lambda r: (r.observed_at, r.created_at, r.id), reverse=True
+    ):
+        if _statement_words(_normalize_text(record.content)) == stated:
+            return False
+        otherwise = says_otherwise(content, record.content)
+        if otherwise is not None:
+            return otherwise
+    return False
+
+
 async def earlier_write(
     memory: AgentMemory,
     scope: MemoryScope,
@@ -1414,6 +1435,30 @@ async def admit_or_skip(
         superseding=active_filter.config.auto_supersede,
     )
     if written is not None:
+        # Repeat ordinary writes through the store so the original time inputs
+        # and request payload are checked before accepting a duplicate.
+        if not active_filter.config.auto_supersede:
+            written = await memory.remember(
+                content,
+                kind=kind,
+                metadata=metadata,
+                confidence=confidence,
+                idempotency_key=idempotency_key,
+                observed_at=observed_at,
+                valid_from=valid_from,
+                valid_to=valid_to,
+            )
+        else:
+            from .sqlite_writes import _check_retry
+
+            _check_retry(
+                written,
+                content,
+                kind,
+                confidence,
+                metadata,
+                minted="provenance" in written.metadata,
+            )
         return AdmissionResult(
             decision=AdmissionDecision(admitted=True, reason="admitted"),
             record=written,
@@ -1442,6 +1487,8 @@ async def admit_or_skip(
             comparable = records_valid_at(existing_records, starts)
 
     decision = active_filter.evaluate_dedup(content, comparable)
+    if not decision.admitted and came_back(content, comparable or ()):
+        decision = AdmissionDecision(admitted=True, reason="admitted")
     check_conflicts = (
         active_filter.config.detect_contradictions
         or active_filter.config.auto_supersede

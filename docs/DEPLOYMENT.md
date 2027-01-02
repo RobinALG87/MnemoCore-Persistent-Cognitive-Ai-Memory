@@ -1,6 +1,6 @@
 # MnemoCore Deployment Guide
 
-MnemoCore v8 is a **local-first, zero-dependency, single-file SQLite memory engine** for Python 3.10+. There is no mandatory daemon, no Docker container, no Redis, and no external vector database required for the core engine, CLI, or stdio MCP server.
+MnemoCore is a **local-first, zero-dependency, single-file SQLite memory engine** for Python 3.10+. There is no mandatory daemon, no Docker container, no Redis, and no external vector database required for the core engine, CLI, or stdio MCP server.
 
 For step-by-step backup, restore, sidecar rebuild, upgrade/rollback, and platform support matrix details, see [OPERATIONS_RUNBOOK.md](OPERATIONS_RUNBOOK.md). For EU AI Act Article 12 record-keeping capability mapping and limits, see [compliance/article-12-mapping.md](compliance/article-12-mapping.md).
 
@@ -63,19 +63,20 @@ For coding agents and desktop AI clients (Claude Code, Cursor, Codex, Windsurf),
 
 | Flag | Default | Purpose |
 | --- | --- | --- |
-| `--allow-write` | `false` | Opt in to write tools (`memory_remember`, `memory_supersede`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`, `memory_relation_add`, `memory_relation_invalidate`, `memory_relation_supersede`). |
+| `--allow-write[=BOOL]` | `false` | Opt in to write tools; also takes `true` or `false` (`memory_remember`, `memory_supersede`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`, `memory_relation_add`, `memory_relation_invalidate`, `memory_relation_supersede`). |
 | `--allow-export` | `false` | Opt in to `memory_export`. |
 | `--admission {off,content,strict}` | `off` | Pre-write secret, high-entropy token, and near-duplicate screening via `AdmissionFilter`. |
 | `--model ID` | *(none)* | Bind caller model ID for per-model counterfactual utility hiding (`hidden_for`). |
 | `--candidate-budget N` | `5000` | Newest active records kept ready in memory for ranking. Older records are looked up in the database, so they are still found. |
 | `--language NAME` | `default` | Search profile: `default`, `en`, `nordic`, `sv` or `no`. The last three are the same profile and link Swedish and Norwegian word forms. |
+| `--timezone NAME` | *(this computer's)* | Where `today` and dates without a time zone are counted and shown: a name such as `Europe/Stockholm`, `local` or `UTC`. Without the option `MNEMOCORE_TIMEZONE` counts, and then the zone of this computer. |
 | `--tools {core,all}` | `core` | Tools listed to the client. `core`: `memory_search`, `memory_get`, `memory_history`, and with `--allow-write` also `memory_remember`, `memory_supersede`, `memory_forget`, `memory_revalidate`, with `--allow-export` also `memory_export`. `all` adds the tools for operators and integrations, and the options that `core` leaves out of the list. The flag shortens the list and is no access control: an unlisted tool can still be called if the other flags permit it, and an unlisted option is still accepted. |
-| `--response-format {full,compact}` | `compact` | Default `memory_search` payload. `compact` leaves out values at their default, component scores and metadata other than provenance. |
-| `--max-total-chars N` | `6000` | Characters of stored text in one `memory_search` response, shared by its results. Longer texts are cut to the passages that match best. `0`: no limit. |
+| `--response-format {full,compact}` | `compact` | What the model gets; `memory_search` can choose for itself. `compact`: text with stored text escaped and marked as data, for searches, `memory_get`, `memory_history`, blocks, the compiled context and exports, and a short receipt for writes. Values at their default are left out. `full`: exact JSON with every field, for programs. |
+| `--max-total-chars N` | `4000` | Characters of stored text in one `memory_search` response, shared by its results. Longer texts are cut to the passages that match best. `0`: no limit. |
 | `--later-related N` | `2` | Per-question cap (`0` to `5`) on indirect newer-update hints in `later_related` (plus up to one newer direct answer per question, capped at `8` total across multi-part queries), on top of `--max-total-chars` (at most 240 characters each). |
 | `--max-payload-bytes N` | `1048576` | Hard JSON-RPC frame size limit (1 MiB default). |
 
-- All stored content returned over MCP is tagged `untrusted-stored-content` to separate recalled data from executable instructions.
+- Stored text returned over MCP is marked as data, not instructions: inside a frame of untrusted content in the default format, and with `untrusted-stored-content` in `--response-format full`.
 - `memory_record_outcome` over MCP is strictly restricted to `source="online"` (which carries zero ranking or retirement weight), preventing untrusted clients from forging counterfactual or verified check outcomes.
 
 ### Opt-In Assisted Memory Review Mode (Proposals-Only)
@@ -117,6 +118,7 @@ app = create_v3_app(
     sqlite_path="/var/lib/mnemocore/memory.db",
     scope_authorizer=my_scope_authorizer,
     # language="nordic",  # link Swedish and Norwegian word forms in recall
+    # max_warm_scopes=8,  # scopes whose search index stays in memory; 0 for none
 )
 ```
 
@@ -134,24 +136,34 @@ uvicorn my_app.server:app --host 127.0.0.1 --port 8100 --workers 1
 - **Network perimeter**: Bind Uvicorn to `127.0.0.1` and enforce TLS, authentication, rate limiting, and request-size limits at your reverse proxy or ingress.
 - **Multi-tenant enterprise boundary**: Multi-tenant SaaS operation is **not** derived from local-first support and requires a separate architecture and security review (external IdP/OIDC/mTLS, per-tenant isolation/quotas, centralized audit anchoring, and ingress WAF/rate limiting).
 
+### Warm Scopes and Memory Use
+
+Most of the time of a recall goes to building the scope's search index. The app therefore keeps the index of the `max_warm_scopes` latest used scopes (default `8`) in memory. Each scope has its own index and its own connection, and the `ScopeAuthorizer` is still asked for every request.
+
+- **Memory:** about 29 MB for a scope of 5,000 memories, so about 230 MB for eight such scopes. Lower `max_warm_scopes` when memory is short, or set `0` to build the index anew for every recall. The setting applies to one Uvicorn worker.
+- **Freshness:** every recall first checks the scope's change marker. What any process writes, corrects, forgets or erases shows in the next recall.
+- **Erased text:** when another process erases a memory, its text can stay in the memory of this process, never in an answer, until the next recall in that scope. A scope that nobody asks is dropped five to six minutes after its last recall. To drop everything at once, restart the service.
+- **Open file:** a warm scope keeps the database open. On Windows the file cannot be moved or deleted until then; `erase` works all the same.
+- **Mounted apps:** scopes stay warm only while the app's lifespan runs, which also drops idle ones and closes the rest at shutdown. Starlette does not run the lifespan of a mounted app, so there every recall builds its index anew. Run the lifespan from the outer app to change that.
+
 ---
 
 ## 4. Backup, Portable Bundles & Physical Erasure
 
 ### Portable Bundle Backups (`mnemocore.portable/1`)
 
-For logical, verifiable, scope-isolated backups or cross-machine transfers, use `mnemocore-v3 export` and `import` with an HMAC-SHA256 signing key:
+For logical, verifiable, scope-isolated backups or cross-machine transfers, use `mnemocore export` and `import` with an HMAC-SHA256 signing key:
 
 ```bash
 export MNEMOCORE_BUNDLE_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
 
 # Export (secret-scanned by default, written atomically with 0600 permissions on POSIX)
-mnemocore-v3 --db ./memory.db export \
+mnemocore --db ./memory.db export \
   --output ./backups/scope-bundle.json \
   --signing-key-env MNEMOCORE_BUNDLE_KEY
 
 # Verify & import on destination (pass --trust-ledger only for your own trusted backups)
-mnemocore-v3 --db ./restored.db import ./backups/scope-bundle.json \
+mnemocore --db ./restored.db import ./backups/scope-bundle.json \
   --signing-key-env MNEMOCORE_BUNDLE_KEY \
   --trust-ledger
 ```
@@ -172,4 +184,4 @@ If taking file-level SQLite backups instead of portable bundles, always use SQLi
 
 - `memory.erase(memory_ids, cascade=...)` executes under a cooperative cross-process sidecar lock, verifies exact scope ownership, deletes target memories, salts, and utility rows, appends a content-free `erased` entry to `audit_journal`, compacts via `VACUUM`, verifies integrity/foreign keys, and returns a content-free `ErasureReceipt`.
 - All processes accessing the database must coordinate through `SQLiteMemoryStore` / `AgentMemory` during physical erasure.
-- Periodically run `mnemocore-v3 --db ./memory.db verify` and `manifest --json` to verify per-scope SHA-256 journal continuity.
+- Periodically run `mnemocore --db ./memory.db verify` and `manifest --json` to verify per-scope SHA-256 journal continuity.

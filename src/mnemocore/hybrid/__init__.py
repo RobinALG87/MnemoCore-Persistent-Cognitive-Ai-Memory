@@ -1,126 +1,133 @@
 """Deterministic, exact-scope hybrid retrieval over AgentMemory."""
 
-from .associative import (
-    DEFAULT_EXCLUDED_RELATION_TYPES,
-    AssociativeHit,
-    RelationEdge,
-    bitemporal_ppr,
-)
-from .conformal import (
-    DEFAULT_THRESHOLD_GRID,
-    ConformalCalibrationSample,
-    ConformalThresholdResult,
-    apply_conformal_gate,
-    calibrate_conformal_threshold,
-)
-from .context_packer import (
-    PackableItem,
-    PackedContext,
-    compute_idf_term_weights,
-    estimate_tokens,
-    evaluate_packed_utility,
-    pack_context,
-)
-from .contracts import (
-    SCORING_VERSION,
-    ExactScopeError,
-    HybridRecallResult,
-    RetrievalObservability,
-    RetrievalRequest,
-)
-from .dream import (
-    DreamBudget,
-    DreamCluster,
-    DreamConflict,
-    DreamDisabledError,
-    Dreamer,
-    DreamError,
-    DreamLedger,
-    DreamPlan,
-    DreamProposal,
-    DreamReport,
-    DreamSettings,
-    ModelProfile,
-    NullDreamer,
-    plan_dream,
-    render_cluster_prompt,
-    run_dream,
-    validate_proposals,
-)
-from .dream_providers import (
-    DreamProviderError,
-    OllamaDreamer,
-    OpenAICompatibleDreamer,
-    build_dreamer,
-    resolve_model,
-)
-from .factory import RuntimeFactory, RuntimeMetadata
-from .fts_index import (
-    DEFAULT_STOPWORDS,
-    FTSMatch,
-    ScopedFTSIndex,
-    fts5_available,
-)
-from .graph_builder import ScopedGraphIndex, extract_entities, infer_associative_edges
-from .later import LaterRelated
-from .planner import (
-    RetrievalIntent,
-    RetrievalPlan,
-    filter_records_by_temporal_plan,
-    plan_retrieval,
-    record_matches_temporal_plan,
-)
-from .projection_store import ScopedProjectionStore
-from .query_parser import (
-    ParsedTemporalQuery,
-    TagMatchMode,
-    compile_metadata_filter,
-    matches_metadata,
-    matches_tags,
-    parse_temporal_query,
-)
-from .retrieval import (
-    DEFAULT_KIND_HALF_LIVES_DAYS,
-    AbstentionConfig,
-    AbstentionDecision,
-    BinaryHDV,
-    DecayConfig,
-    DeterministicHybridRetriever,
-    FusionMode,
-    HybridRetrievalResponse,
-    HybridRetriever,
-    StrategyBoostLevel,
-    compute_decay_factor,
-    evaluate_abstention,
-    lexical_similarity,
-)
-from .runtime import (
-    HybridMemoryRuntime,
-    PlanApplyReceipt,
-    PlannedRetrievalResponse,
-    SyncHybridMemoryRuntime,
-)
-from .semantic import (
-    CallableEmbedder,
-    EmbeddingCacheStats,
-    FastEmbedAdapter,
-    ScopedEmbeddingCache,
-    SemanticEmbedder,
-    binary_hamming_similarity,
-    cosine_similarity,
-    dot_product_clamped,
-    l2_normalize_validated,
-    quantize_binary,
-)
-from .sleep import (
-    CounterfactualObservation,
-    RunResult,
-    SleepPrunePolicy,
-    SleepReport,
-    SleepTask,
-    run_sleep_cycle,
-)
-from .vector_cache import HDV_ENCODER_VERSION, HDVCacheStats, ScopedHDVCache
+from typing import TYPE_CHECKING
+
+from .._lazy import lazy_names
+
+if TYPE_CHECKING:
+    from .associative import (
+        DEFAULT_EXCLUDED_RELATION_TYPES,
+        AssociativeHit,
+        RelationEdge,
+        bitemporal_ppr,
+    )
+    from .conformal import (
+        DEFAULT_THRESHOLD_GRID,
+        ConformalCalibrationSample,
+        ConformalThresholdResult,
+        apply_conformal_gate,
+        calibrate_conformal_threshold,
+    )
+    from .context_packer import (
+        PackableItem,
+        PackedContext,
+        compute_idf_term_weights,
+        estimate_tokens,
+        evaluate_packed_utility,
+        pack_context,
+    )
+    from .contracts import (
+        SCORING_VERSION,
+        ExactScopeError,
+        HybridRecallResult,
+        RetrievalObservability,
+        RetrievalRequest,
+    )
+    from .dream import (
+        DreamBudget,
+        DreamCluster,
+        DreamConflict,
+        DreamDisabledError,
+        Dreamer,
+        DreamError,
+        DreamLedger,
+        DreamPlan,
+        DreamProposal,
+        DreamReport,
+        DreamSettings,
+        ModelProfile,
+        NullDreamer,
+        plan_dream,
+        render_cluster_prompt,
+        run_dream,
+        validate_proposals,
+    )
+    from .dream_providers import (
+        DreamProviderError,
+        OllamaDreamer,
+        OpenAICompatibleDreamer,
+        build_dreamer,
+        resolve_model,
+    )
+    from .factory import RuntimeFactory, RuntimeMetadata
+    from .fts_index import (
+        DEFAULT_STOPWORDS,
+        FTSMatch,
+        ScopedFTSIndex,
+        fts5_available,
+    )
+    from .graph_builder import (
+        ScopedGraphIndex,
+        extract_entities,
+        infer_associative_edges,
+    )
+    from .later import LaterRelated
+    from .planner import (
+        RetrievalIntent,
+        RetrievalPlan,
+        filter_records_by_temporal_plan,
+        plan_retrieval,
+        record_matches_temporal_plan,
+    )
+    from .projection_store import ScopedProjectionStore
+    from .query_parser import (
+        ParsedTemporalQuery,
+        TagMatchMode,
+        compile_metadata_filter,
+        matches_metadata,
+        matches_tags,
+        parse_temporal_query,
+    )
+    from .retrieval import (
+        DEFAULT_KIND_HALF_LIVES_DAYS,
+        AbstentionConfig,
+        AbstentionDecision,
+        BinaryHDV,
+        DecayConfig,
+        FusionMode,
+        HybridRetrievalResponse,
+        HybridRetriever,
+        compute_decay_factor,
+        evaluate_abstention,
+        lexical_similarity,
+    )
+    from .runtime import (
+        HybridMemoryRuntime,
+        PlanApplyReceipt,
+        PlannedRetrievalResponse,
+        SyncHybridMemoryRuntime,
+    )
+    from .semantic import (
+        CallableEmbedder,
+        EmbeddingCacheStats,
+        FastEmbedAdapter,
+        ScopedEmbeddingCache,
+        SemanticEmbedder,
+        binary_hamming_similarity,
+        cosine_similarity,
+        dot_product_clamped,
+        l2_normalize_validated,
+        quantize_binary,
+    )
+    from .sleep import (
+        CounterfactualObservation,
+        RunResult,
+        SleepPrunePolicy,
+        SleepReport,
+        SleepTask,
+        run_sleep_cycle,
+    )
+    from .vector_cache import HDV_ENCODER_VERSION, HDVCacheStats, ScopedHDVCache
 
 __all__ = [
     "AbstentionConfig",
@@ -136,7 +143,6 @@ __all__ = [
     "DEFAULT_STOPWORDS",
     "DEFAULT_THRESHOLD_GRID",
     "DecayConfig",
-    "DeterministicHybridRetriever",
     "DreamBudget",
     "DreamCluster",
     "DreamConflict",
@@ -188,7 +194,6 @@ __all__ = [
     "SleepPrunePolicy",
     "SleepReport",
     "SleepTask",
-    "StrategyBoostLevel",
     "SyncHybridMemoryRuntime",
     "TagMatchMode",
     "apply_conformal_gate",
@@ -224,3 +229,33 @@ __all__ = [
     "run_sleep_cycle",
     "validate_proposals",
 ]
+
+if not TYPE_CHECKING:
+    __getattr__ = lazy_names(
+        __name__,
+        (
+            "runtime",
+            "retrieval",
+            "later",
+            "projection_store",
+            "associative",
+            "context_packer",
+            "contracts",
+            "fts_index",
+            "graph_builder",
+            "planner",
+            "query_parser",
+            "semantic",
+            "vector_cache",
+            "factory",
+            "conformal",
+            "sleep",
+            "dream",
+            "dream_providers",
+        ),
+        __all__,
+    )
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals(), *__all__})

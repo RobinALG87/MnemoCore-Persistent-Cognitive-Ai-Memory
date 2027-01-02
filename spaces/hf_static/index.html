@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MnemoCore v8.4.0 - Interactive AI Agent Memory Playground</title>
+  <title>MnemoCore 9.0.0 - Interactive Playground</title>
   <style>
     :root {
       --bg: #070b14;
@@ -240,6 +240,7 @@
       white-space: pre-wrap;
       word-break: break-word;
     }
+    .copy-btn + pre.codebox { padding-right: 68px; }
     .prefix-span { color: #a5f3fc; }
     .marker-span {
       display: inline-block;
@@ -283,28 +284,25 @@
           <div class="brand">
             <div class="logo">🧠</div>
             <div>
-              <h1>MnemoCore v8.4.0 - Interactive Playground</h1>
-              <p class="subtitle">Local-first, zero-dependency, bitemporal SQLite memory engine for AI agents</p>
+              <h1>MnemoCore 9.0.0 - Interactive Playground</h1>
+              <p class="subtitle">Long-term memory for coding agents, in one SQLite file on your machine</p>
             </div>
           </div>
           <div class="badges">
-            <span class="badge ok">dependencies = []</span>
-            <span class="badge accent">MemROI v9 (v8.1.0): 45.31 (#1/17 k=1)</span>
-            <span class="badge accent">LongMemEval-S: 76.8% turn@5</span>
-            <span class="badge">3,272 Offline Tests</span>
-            <span class="badge">OWASP ASI06 Quarantine</span>
-            <span class="badge">Read-Only MCP Default</span>
+            <span class="badge ok">No dependencies</span>
+            <span class="badge accent">MemROI, measured on 8.4.0: 1st at k=1, 2nd at k=10</span>
+            <span class="badge">Reads only until you allow saving</span>
           </div>
         </div>
         <div class="hero-actions">
           <a class="pill-link" href="https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory" target="_blank" rel="noopener">GitHub Repo</a>
-          <a class="pill-link" href="https://pypi.org/project/mnemocore/8.4.0/" target="_blank" rel="noopener">PyPI 8.4.0</a>
+          <a class="pill-link" href="https://pypi.org/project/mnemocore/" target="_blank" rel="noopener">PyPI</a>
           <a class="pill-link" href="https://huggingface.co/Granis87/MnemoCore" target="_blank" rel="noopener">HF Model Mirror</a>
           <button class="btn warn" type="button" onclick="resetSandbox()">Reset Sandbox</button>
         </div>
       </div>
       <div class="notice">
-        Pure client-side simulation (zero external CDNs or telemetry) modeling MnemoCore v8.4.0's exact SQLite, FTS5/BM25, prompt-cache prefix, <code>session-brief</code> / <code>doctor --deep</code> / <code>suggest-update</code> / <code>memory_history</code>, <code>weak_match</code>, explicit <code>source_revisions_checked</code> staleness, <code>observe_memory_inputs()</code>, bitemporal relations, and ASI06 provenance semantics. Run the real engine locally in 10 seconds with <code>pip install mnemocore</code>.
+        This page is a simulation in JavaScript. It shows how MnemoCore treats values that change, sources, and text that it should not trust. It runs in your browser and sends nothing anywhere, and its scores and times are made up for the page. For the real thing, install it under tab 4. In the MemROI result, k is the price of the agent model divided by the price of the memory model. 9.0 has not been measured.
       </div>
     </header>
 
@@ -312,7 +310,7 @@
       <button class="tab-btn active" type="button" data-tab="recall" onclick="switchTab('recall')">1. Bitemporal Hybrid Recall &amp; Abstention</button>
       <button class="tab-btn" type="button" data-tab="cache" onclick="switchTab('cache')">2. Prompt-Cache-Stable Context</button>
       <button class="tab-btn" type="button" data-tab="asi06" onclick="switchTab('asi06')">3. OWASP ASI06 Quarantine &amp; GDPR Erase</button>
-      <button class="tab-btn" type="button" data-tab="mcp" onclick="switchTab('mcp')">4. Quickstart &amp; Read-Only MCP</button>
+      <button class="tab-btn" type="button" data-tab="mcp" onclick="switchTab('mcp')">4. Install &amp; Connect</button>
     </nav>
 
     <!-- TAB 1: Bitemporal Hybrid Recall & Abstention -->
@@ -331,7 +329,7 @@
                 <option value="fact">fact (90d half-life)</option>
                 <option value="procedure">procedure (180d half-life)</option>
                 <option value="decision">decision (90d half-life)</option>
-                <option value="observation">observation (14d half-life)</option>
+                <option value="observation">observation (30d half-life)</option>
                 <option value="preference">preference (no decay)</option>
               </select>
             </div>
@@ -356,7 +354,7 @@
 
         <div class="card">
           <h2>Hybrid Recall + Score-Shape Abstention</h2>
-          <p class="desc">Combines FTS5 BM25 + bit-parallel BinaryHDV (<code>0.20 ms/rec</code> in v6.1.0) and abstains when evidence is weak so the agent never hallucinates on irrelevant context.</p>
+          <p class="desc">Combines full-text search (FTS5 BM25) with word fingerprints (BinaryHDV). With abstention on, a search with weak evidence gives no answer instead of a poor one.</p>
 
           <label for="recall-query">Query</label>
           <div class="row" style="margin-top:0;">
@@ -457,51 +455,77 @@
     <section id="tab-mcp" class="panel">
       <div class="grid-2">
         <div class="card">
-          <h2>Install &amp; 5-Line Python Quickstart</h2>
-          <p class="desc">Verified in a clean Python venv with zero extra packages installed.</p>
+          <h2>Plugins</h2>
+          <p class="desc">They need <a href="https://docs.astral.sh/uv/" target="_blank" rel="noopener"><code>uv</code></a>, and only read until you turn on saving. In Claude Code, add <code>--config allow_write=true</code> to the install command. For the others, use the MCP entry. There is one for <a href="https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory#plugins" target="_blank" rel="noopener">Cursor</a> too.</p>
 
-          <label>Zero-dependency core &amp; optional local ONNX semantic extra</label>
+          <label>Claude Code</label>
           <div class="copy-wrap">
-            <button class="copy-btn" type="button" onclick="copyBox('cmd-pip', this)">Copy</button>
-            <pre id="cmd-pip" class="codebox">pip install "mnemocore>=8.4.0"
-# Optional local ONNX embeddings (FastEmbedAdapter):
-pip install "mnemocore[semantic]"</pre>
+            <button class="copy-btn" type="button" onclick="copyBox('cmd-claude', this)">Copy</button>
+            <pre id="cmd-claude" class="codebox">claude plugin marketplace add RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory
+claude plugin install mnemocore@mnemocore</pre>
           </div>
 
-          <label>5-Line Quickstart (SyncAgentMemory)</label>
+          <label>Codex (then open <code>/hooks</code> and trust the two hooks)</label>
+          <div class="copy-wrap">
+            <button class="copy-btn" type="button" onclick="copyBox('cmd-codex', this)">Copy</button>
+            <pre id="cmd-codex" class="codebox">codex plugin marketplace add RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory
+codex plugin add mnemocore@mnemocore</pre>
+          </div>
+
+          <label>Gemini CLI</label>
+          <div class="copy-wrap">
+            <button class="copy-btn" type="button" onclick="copyBox('cmd-gemini', this)">Copy</button>
+            <pre id="cmd-gemini" class="codebox">gemini extensions install https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory</pre>
+          </div>
+
+          <h2 style="margin-top:18px;">Command Line &amp; Python</h2>
+          <p class="desc">Everything uses one database, <code>~/.mnemocore/memory.db</code>, unless <code>--db</code> or <code>MNEMOCORE_DB</code> names another.</p>
+
+          <label>Install</label>
+          <div class="copy-wrap">
+            <button class="copy-btn" type="button" onclick="copyBox('cmd-pip', this)">Copy</button>
+            <pre id="cmd-pip" class="codebox">pip install mnemocore
+mnemocore doctor</pre>
+          </div>
+
+          <label>Python</label>
           <div class="copy-wrap">
             <button class="copy-btn" type="button" onclick="copyBox('cmd-py', this)">Copy</button>
-            <pre id="cmd-py" class="codebox">from mnemocore import MemoryScope, SyncAgentMemory
-with SyncAgentMemory.open("demo.db", scope=MemoryScope(user_id="dev", agent_id="demo")) as mem:
-    mem.remember("Primary database runs PostgreSQL 16 on port 5432.")
-    hits = mem.recall("PostgreSQL port")
-    print(hits[0].memory.content)</pre>
+            <pre id="cmd-py" class="codebox">from mnemocore import MemoryScope, SyncHybridMemoryRuntime
+
+scope = MemoryScope(user_id="dev", agent_id="demo")
+with SyncHybridMemoryRuntime.open("demo.db", scope=scope) as memory:
+    memory.remember("The staging API listens on port 8080.")
+    for hit in memory.recall(scope, "which port does staging use?", limit=3):
+        print(round(hit.score, 2), hit.memory.content)</pre>
           </div>
         </div>
 
         <div class="card">
-          <h2>Zero-Daemon Stdio MCP (Read-Only Default)</h2>
-          <p class="desc"><code>mnemocore-mcp</code> exposes only read-only tools unless you explicitly pass <code>--allow-write</code> or run isolated <code>--memory-review assisted</code> (proposals-only, zero DB writes).</p>
+          <h2>Any MCP Client</h2>
+          <p class="desc"><code>--allow-write</code> lets the agent save, correct and forget memories. Leave it out for a server that only reads.</p>
 
-          <label>Claude Code (<code>.mcp.json</code> — Read-Only Default)</label>
+          <label>Claude Code and Codex, without the plugin</label>
           <div class="copy-wrap">
-            <button class="copy-btn" type="button" onclick="copyBox('cmd-claude', this)">Copy</button>
-            <pre id="cmd-claude" class="codebox">{
+            <button class="copy-btn" type="button" onclick="copyBox('cmd-add', this)">Copy</button>
+            <pre id="cmd-add" class="codebox">claude mcp add -s user mnemocore "--" uvx --from mnemocore==9.0.0 python -I -m mnemocore mcp --allow-write --admission=strict
+codex mcp add mnemocore "--" uvx --from mnemocore==9.0.0 python -I -m mnemocore mcp --allow-write --admission=strict</pre>
+          </div>
+
+          <label>Cursor, Windsurf and others (<code>mcp.json</code>)</label>
+          <div class="copy-wrap">
+            <button class="copy-btn" type="button" onclick="copyBox('cmd-json', this)">Copy</button>
+            <pre id="cmd-json" class="codebox">{
   "mcpServers": {
     "mnemocore": {
-      "command": "mnemocore-mcp",
-      "args": ["--db", "./memory.db", "--tenant", "local", "--user", "default", "--agent", "default"]
+      "command": "uvx",
+      "args": [
+        "--from", "mnemocore==9.0.0", "python", "-I", "-m", "mnemocore", "mcp",
+        "--allow-write", "--admission=strict"
+      ]
     }
   }
 }</pre>
-          </div>
-
-          <label>OpenAI Codex (<code>.codex/config.toml</code>)</label>
-          <div class="copy-wrap">
-            <button class="copy-btn" type="button" onclick="copyBox('cmd-codex', this)">Copy</button>
-            <pre id="cmd-codex" class="codebox">[mcp_servers.mnemocore]
-command = "mnemocore-mcp"
-args = ["--db", "./memory.db", "--tenant", "local", "--user", "default", "--agent", "default"]</pre>
           </div>
 
           <div class="row" style="margin-top:12px;">
@@ -574,7 +598,7 @@ args = ["--db", "./memory.db", "--tenant", "local", "--user", "default", "--agen
           { id: "m-0002", kind: "fact", content: "Primary production region is us-east-1.", status: "SUPERSEDED", validFrom: "2026-01-01T00:00:00Z", validTo: "2026-06-01T00:00:00Z", trust: "user_direct" },
           { id: "m-0003", kind: "fact", content: "Primary production region migrated to eu-central-1 (GDPR failover).", status: "ACTIVE", validFrom: "2026-06-01T00:00:00Z", validTo: null, trust: "user_direct" },
           { id: "m-0004", kind: "procedure", content: "Release branches freeze Thursdays at 16:00 UTC after 7/7 Linux CI passes.", status: "ACTIVE", validFrom: "2026-02-15T10:00:00Z", validTo: null, trust: "user_direct" },
-          { id: "m-0005", kind: "decision", content: "MnemoCore v6.1 uses zero core pip dependencies (stdlib only) with optional mnemocore[semantic].", status: "ACTIVE", validFrom: "2026-12-14T12:00:00Z", validTo: null, trust: "user_direct" }
+          { id: "m-0005", kind: "decision", content: "MnemoCore uses zero core pip dependencies (stdlib only) with optional mnemocore[semantic].", status: "ACTIVE", validFrom: "2026-12-14T12:00:00Z", validTo: null, trust: "user_direct" }
         ],
         pinnedBlocks: [
           { label: "repo_rules", owner: "ops-bot", content: "Always run pytest and mypy before merging to main." }

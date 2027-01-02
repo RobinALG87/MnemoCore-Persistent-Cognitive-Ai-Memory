@@ -2,15 +2,16 @@
 
 Connect MnemoCore's persistent bitemporal memory to your AI coding tools.
 
-MnemoCore (`v8.4.0`) ships **zero-daemon** surfaces that run directly against a local
+MnemoCore (`v9.0.0`) ships **zero-daemon** surfaces that run directly against a local
 SQLite file — no REST server, no API key, no Docker required:
 
 | Surface | Where it lives | What it is |
 | --- | --- | --- |
 | **Stdio MCP server** | `mnemocore.mcp` (`mnemocore-mcp` / `python -m mnemocore.mcp.v3_stdio`) | JSON-RPC 2.0 over stdio, read-only by default |
-| **v3 CLI** | `mnemocore.cli` (`mnemocore-v3`, also aliased as `mnemocore-cli`) | <!-- BEGIN GENERATED: cli-command-names -->`remember` / `suggest-update` / `supersede` / `get` / `forget` / `erase` / `recall` / `recall-hook` / `history` / `list` / `session-brief` / `doctor` / `stats` / `mcp` / `verify` / `manifest` / `dream` / `onboard` / `export` / `import` / `blocks` / `compile-context` / `quarantine` / `restore` / `revalidate` / `trace-downstream` / `observe-inputs` / `relation`<!-- END GENERATED: cli-command-names --> |
+| **v3 CLI** | `mnemocore.cli` (`mnemocore`; `mnemocore-v3` and `mnemocore-cli` are aliases) | <!-- BEGIN GENERATED: cli-command-names -->`remember` / `suggest-update` / `supersede` / `get` / `forget` / `erase` / `recall` / `recall-hook` / `history` / `list` / `session-brief` / `doctor` / `stats` / `setup` / `mcp` / `verify` / `repair` / `manifest` / `dream` / `onboard` / `export` / `import` / `adopt` / `blocks` / `compile-context` / `quarantine` / `restore` / `revalidate` / `trace-downstream` / `observe-inputs` / `relation`<!-- END GENERATED: cli-command-names --> |
 | **Framework adapters** | `mnemocore.integrations` (`src/mnemocore/integrations/`) | `AgentMemoryBridge`, `LangGraphMemory`, `CrewAIMemoryTools`, `OpenClawMemory`, `MCPMemoryTools` |
 | **Optional HTTP API** | `mnemocore.api.v3_app.create_v3_app` (`mnemocore[server]`) | Scoped FastAPI `/v3/memories` routes with an injected `ScopeAuthorizer` |
+| **Plugins** | `plugins/`, `hooks/`, `gemini-extension.json` | [Claude Code, Codex, Gemini CLI and Cursor](../docs/AGENT_MEMORY_INTEGRATIONS.md#2-plugins) |
 | **Client templates** | `integrations/claude_code/`, `integrations/codex/` (this directory) | Assisted memory-review subagent templates and an opt-in [recall hook](../docs/CLI.md#recall-hook) |
 | **Dreamer template** | `integrations/dreamer/memory-dreamer.md` | Opt-in, proposal-only consolidation planner (planning only, never writes) |
 | **Onboarding template** | `integrations/onboarding/memory-onboarding.md` | Dry-run-first project memory setup (pinned blocks + approved seed facts) |
@@ -27,30 +28,25 @@ The full guide with flags and safety invariants is
   "mcpServers": {
     "mnemocore": {
       "command": "mnemocore-mcp",
-      "args": [
-        "--db", "~/.mnemocore/memory.db",
-        "--tenant", "local",
-        "--user", "default",
-        "--agent", "default"
-      ]
+      "args": ["--admission=strict"]
     }
   }
 }
 ```
 
-Read-only by default, so a new database stays empty until something else fills it. Add `"--allow-write", "--admission", "strict"` to let the agent save memories. Tools served and the flag that enables each:
+Read-only by default, so a new database stays empty until something else fills it. Add `"--allow-write"` to let the agent save memories. Tools served and the flag that enables each:
 
 <!-- BEGIN GENERATED: mcp-tools -->
 | Tool | Mode | Enabled by | Description |
 | --- | --- | --- | --- |
 | `memory_blocks_list` | read-only | `--tools all` | List pinned core memory blocks in the bound scope. |
 | `memory_compile_cache_context` | read-only | `--tools all` | Compile a prompt-cache-stable context payload from pinned core blocks, append-only ACTIVE scope observations, and optional dynamic recall hits. |
-| `memory_get` | read-only | none (default) | Read one memory by id (or unique 8+ hex prefix) with metadata. |
-| `memory_history` | read-only | none (default) | List lifecycle events and revision_chain (newest first; older_omitted: versions left out) for a memory by id or unique prefix. |
+| `memory_get` | read-only | none (default) | Read by id or unique 8+ hex prefix. |
+| `memory_history` | read-only | none (default) | Events and revision_chain by id or unique prefix, newest first. |
 | `memory_manifest` | read-only | `--tools all` | Return the content-free self-hashing store manifest for the bound scope. |
 | `memory_observe_inputs` | read-only | `--tools all` | Read-only snapshot observation of one or more memory IDs and their transitive derivation inputs in the bound exact scope. |
 | `memory_relation_timeline` | read-only | `--tools all` | Query paginated bitemporal relations within the bound exact scope. |
-| `memory_search` | read-only | none (default) | Search exact-scope memory. |
+| `memory_search` | read-only | none (default) | Batch distinct aspects once. |
 | `memory_stats` | read-only | `--tools all` | Return record counts by status and kind for the bound scope. |
 | `memory_trace_downstream` | read-only | `--tools all` | Trace all memories in the bound scope transitively derived from a root memory ID. |
 | `memory_verify` | read-only | `--tools all` | Verify the bound scope: the hash-chained audit journal and that stored contents still match their commitments. |
@@ -62,10 +58,10 @@ Read-only by default, so a new database stays empty until something else fills i
 | `memory_relation_add` | write | `--tools all` and `--allow-write` | Idempotently add a bitemporal directed relation between two memories in the bound scope. |
 | `memory_relation_invalidate` | write | `--tools all` and `--allow-write` | Close an active bitemporal relation at half-open boundary effective_at. |
 | `memory_relation_supersede` | write | `--tools all` and `--allow-write` | Atomically close an active relation at effective_at and open its replacement. |
-| `memory_remember` | write | `--allow-write` | Save a memory in the bound scope. |
+| `memory_remember` | write | `--allow-write` | Save one statement per memory. |
 | `memory_restore` | write | `--tools all` and `--allow-write` | Restore a previously quarantined memory record back to active status. |
 | `memory_revalidate` | write | `--allow-write` | Re-affirm one derived memory against its current source revisions, clearing source_revised_since_derivation without changing trust or attestation. |
-| `memory_supersede` | write | `--allow-write` | Replace an active memory (except 'episode') when a value changes; keeps history, returns new record with 'superseded_id' and any affected_downstream_ids. |
+| `memory_supersede` | write | `--allow-write` | Replace an active memory (except 'episode') when a value changes; keeps history, returns 'superseded_id' and any affected_downstream_ids. |
 | `memory_export` | export | `--allow-export` | Export a portable hash-verified JSON memory bundle for the bound scope. |
 | `memory_maintenance_status` | review (proposals only) | `--memory-review assisted` (requires `--workspace`) | Return metadata-only assisted memory review eligibility, pending approved count, and session budget limits without exposing any stored note text. |
 | `memory_review_next` | review (proposals only) | `--memory-review assisted` (requires `--workspace`) | Fetch the next bounded, expiring batch of explicitly approved memories for proposals-only review. |
@@ -74,56 +70,59 @@ Read-only by default, so a new database stays empty until something else fills i
 `--tools all` only lists a tool; a program can call an unlisted one. In `--memory-review assisted` mode only the review tools are served; every other tool is disabled.
 <!-- END GENERATED: mcp-tools -->
 
-Add `--admission strict` for the pre-write admission gate. Use an absolute `--db` path (or `${CLAUDE_PROJECT_DIR}/memory.db` in Claude Code) and keep `--agent default` across CLI, MCP, and hooks unless you intentionally isolate scopes. On Windows, quote paths containing spaces and use forward slashes (or escaped `\\`) inside JSON configs. Without
-`mnemocore-mcp` on `PATH`, run `uvx --from mnemocore mnemocore-mcp` or `python -m mnemocore.mcp.v3_stdio` with
+`--admission=strict` is the pre-write admission gate. Without `--db` and scope options, the server, the CLI and the hooks share one database (see [Which database](../docs/CLI.md#which-database)); if you give one of them an option like that, give it to all. Without
+`mnemocore-mcp` on `PATH`, run `uvx --from mnemocore==9.0.0 python -I -m mnemocore mcp` or `python -m mnemocore.mcp.v3_stdio` with
 `PYTHONPATH=src`.
 
-## 2. v3 CLI (`mnemocore-v3`)
+## 2. v3 CLI (`mnemocore`)
 
 ```bash
-mnemocore-v3 --db ./memory.db --tenant local --user default --agent default remember "Use WAL mode for SQLite."
-mnemocore-v3 --db ./memory.db --tenant local --user default --agent default recall "SQLite journal mode"
-mnemocore-v3 --db ./memory.db --tenant local --user default --agent default stats --json
+mnemocore remember "Use WAL mode for SQLite."
+mnemocore recall "SQLite journal mode"
+mnemocore stats --json
 ```
 
 <!-- BEGIN GENERATED: cli-commands -->
 | Command | Arguments and options | Description |
 | --- | --- | --- |
-| `mnemocore-v3 remember` | `<content>` `--kind` `--confidence` `--metadata` `--idempotency-key` `--source` `--keyword` `--valid-from` `--valid-to` | Persist a new memory. |
-| `mnemocore-v3 suggest-update` | `<content>` `--previous-id` | Preview a possible correction in this scope without changing the database. |
-| `mnemocore-v3 supersede` | `<memory_id>` `<content>` `--effective-at` `--reason` `--confidence` `--metadata` `--idempotency-key` | Replace an active memory (all kinds except episode) with a new value, keeping the old one in history. |
-| `mnemocore-v3 get` | `<memory_id>` | Show one memory record by ID. |
-| `mnemocore-v3 forget` | `<memory_id>` `--reason` | Soft-forget an active or superseded memory: hidden from recall, text stays in SQLite. |
-| `mnemocore-v3 erase` | `<memory_ids>` `--cascade` `--erase-blocks` `--dry-run` `--yes` | Physically erase memories from SQLite and the hybrid sidecar (dry-run by default). |
-| `mnemocore-v3 recall` | `<query>` `--language` `--semantic` `--semantic-model` `--semantic-weight` `--limit` `--kind` `--max-depth` | Search memories using hybrid lexical + HDV retrieval. |
-| `mnemocore-v3 recall-hook` | `--language` `--limit` `--max-chars` `--model` | Print the memories that answer a prompt, for a coding client's UserPromptSubmit hook (event as JSON on stdin). |
-| `mnemocore-v3 history` | `<memory_id>` `--no-chain` | Show audit/event history and revision chain for a memory ID. |
-| `mnemocore-v3 list` | `--status` `--kind` `--limit` `--offset` `--max-depth` | List memories in the bound scope. |
-| `mnemocore-v3 session-brief` | `--max-chars` `--include-all` `--max-depth` | Print a compact, byte-stable SessionStart brief of pinned blocks and standing rules (strictly read-only). |
-| `mnemocore-v3 doctor` | `--deep` `--strict` | Run strictly read-only environment, scope, and integrity diagnostics. |
-| `mnemocore-v3 stats` | - | Show memory counts by status and kind for the bound scope. |
-| `mnemocore-v3 mcp` | `--allow-write` `--allow-export` `--model` `--admission` `--memory-review` `--review-approved-ids` `--review-approved-file` `--review-max-notes` `--review-max-input-tokens` `--review-max-output-tokens` `--review-max-per-session` `--semantic` `--semantic-model` `--semantic-weight` `--candidate-budget` `--language` `--tools` `--response-format` `--max-total-chars` `--later-related` `--max-payload-bytes` | Run the zero-daemon v3 stdio MCP server. |
-| `mnemocore-v3 verify` | - | Verify the SHA-256 hash-chained audit journal for the scope. |
-| `mnemocore-v3 manifest` | - | Emit the content-free self-hashing store manifest. |
-| `mnemocore-v3 dream` | `--similarity` `--batch-size` `--max-clusters` `--max-usd` `--model` `--include-superseded` | Plan a bounded, offline memory-dreaming pass (no model calls). |
-| `mnemocore-v3 onboard` | `--answers` `--apply` | Plan or apply guided scope onboarding (dry-run by default). |
-| `mnemocore-v3 export` | `--format` `--output` `--no-blocks` `--no-utility` `--allow-secrets` `--signing-key-env` | Export a portable hash-verified memory bundle or JSONL memory records. |
-| `mnemocore-v3 import` | `<bundle_path>` `--trust-ledger` `--allow-secrets` `--allow-rescope` `--signing-key-env` | Verify and import a portable memory bundle into the scope. |
-| `mnemocore-v3 blocks` | - | Manage pinned core memory blocks in the bound scope. |
-| `mnemocore-v3 blocks list` | - | List pinned memory blocks. |
-| `mnemocore-v3 blocks set` | `<label>` `<value>` `--description` `--char-limit` `--read-only` | Create or replace a pinned block. |
-| `mnemocore-v3 blocks append` | `<label>` `<text>` `--expected-version` | Append text to an existing mutable pinned block. |
-| `mnemocore-v3 compile-context` | `--language` `--query` `--limit` `--model` `--max-depth` `--max-pinned-bytes` `--max-pinned-lines` `--observation-token-budget` `--tail-token-budget` | Compile a prompt-cache-stable context from blocks, active records, and optional query. |
-| `mnemocore-v3 quarantine` | `<memory_id>` `--reason` | Quarantine an active memory record from default recall, export, and review. |
-| `mnemocore-v3 restore` | `<memory_id>` `--reason` | Restore a quarantined memory record back to active status. |
-| `mnemocore-v3 revalidate` | `<memory_id>` `--reason` `--actor` `--max-depth` | Re-affirm a derived memory against the current revisions of its sources. |
-| `mnemocore-v3 trace-downstream` | `<memory_id>` | Trace all memories transitively derived from a root memory ID. |
-| `mnemocore-v3 observe-inputs` | `<memory_ids>` `--max-depth` | Read-only observation of derived-memory inputs and lineage coverage. |
-| `mnemocore-v3 relation` | - | Manage bitemporal relations between memories in the bound scope. |
-| `mnemocore-v3 relation add` | `<source_id>` `<target_id>` `<relation_type>` `--valid-from` `--valid-to` `--confidence` | Idempotently add a bitemporal relation. |
-| `mnemocore-v3 relation invalidate` | `<relation_id>` `--effective-at` `--reason` | Close an active relation at effective_at. |
-| `mnemocore-v3 relation supersede` | `<relation_id>` `--new-target` `--effective-at` `--relation-type` `--confidence` | Atomically supersede a relation at effective_at. |
-| `mnemocore-v3 relation timeline` | `--memory-id` `--relation-type` `--valid-at` `--limit` `--offset` | Query paginated bitemporal relation timeline. |
+| `mnemocore remember` | `<content>` `--kind` `--confidence` `--metadata` `--idempotency-key` `--source` `--keyword` `--valid-from` `--valid-to` | Save a memory. |
+| `mnemocore suggest-update` | `<content>` `--previous-id` | Show which memory a correction would replace; changes nothing. |
+| `mnemocore supersede` | `<memory_id>` `<content>` `--replacement-id` `--effective-at` `--reason` `--confidence` `--metadata` `--idempotency-key` | Replace a memory with a new value (all kinds except episode); the old one stays in its history. |
+| `mnemocore get` | `<memory_id>` | Show one memory. |
+| `mnemocore forget` | `<memory_id>` `--reason` | Hide a memory from searches; its text stays in the database. |
+| `mnemocore erase` | `<memory_ids>` `--cascade` `--erase-blocks` `--dry-run` `--yes` | Delete memories for good, text included; only shows what it would do until --yes. |
+| `mnemocore recall` | `<query>` `--language` `--timezone` `--semantic` `--semantic-model` `--semantic-weight` `--limit` `--kind` `--max-depth` | Search the memories. |
+| `mnemocore recall-hook` | `--language` `--timezone` `--limit` `--max-chars` `--model` `--no-session-filter` | Print the memories that answer a prompt, for a coding client's UserPromptSubmit hook (event as JSON on stdin). |
+| `mnemocore history` | `<memory_id>` `--no-chain` | Show what happened to a memory, and its earlier and later values. |
+| `mnemocore list` | `--status` `--kind` `--limit` `--offset` `--max-depth` | List the memories. |
+| `mnemocore session-brief` | `--max-chars` `--include-all` `--max-depth` | Print a compact, byte-stable SessionStart brief of pinned blocks and standing rules (strictly read-only). |
+| `mnemocore doctor` | `--deep` `--strict` | Check the installation and the database; changes nothing. |
+| `mnemocore stats` | - | Count the memories by status and kind. |
+| `mnemocore setup` | `<client>` | Print the lines that connect a coding client; changes nothing. |
+| `mnemocore mcp` | `--allow-write` `--allow-export` `--model` `--admission` `--memory-review` `--review-approved-ids` `--review-approved-file` `--review-max-notes` `--review-max-input-tokens` `--review-max-output-tokens` `--review-max-per-session` `--semantic` `--semantic-model` `--semantic-weight` `--candidate-budget` `--language` `--timezone` `--tools` `--response-format` `--max-total-chars` `--later-related` `--max-payload-bytes` | Run the MCP server that a coding client starts (stdio). |
+| `mnemocore verify` | `--strict` | Check the memories against their audit journal. |
+| `mnemocore repair` | `--dry-run` `--keep-copy` | Build a damaged search index again from the memories. |
+| `mnemocore manifest` | - | Emit the content-free self-hashing store manifest. |
+| `mnemocore dream` | `--similarity` `--batch-size` `--max-clusters` `--max-usd` `--model` `--include-superseded` | Plan a bounded, offline memory-dreaming pass (no model calls). |
+| `mnemocore onboard` | `--answers` `--apply` | Plan or apply guided scope onboarding (dry-run by default). |
+| `mnemocore export` | `--format` `--output` `--no-blocks` `--no-utility` `--allow-secrets` `--signing-key-env` | Export a portable hash-verified memory bundle or JSONL memory records. |
+| `mnemocore import` | `<bundle_path>` `--trust-ledger` `--allow-secrets` `--allow-rescope` `--signing-key-env` | Verify and import a portable memory bundle into the scope. |
+| `mnemocore adopt` | `<old_db>` `--merge` `--allow-secrets` | Copy an older database file into the one in use; the old file stays. |
+| `mnemocore blocks` | - | Manage pinned core memory blocks in the bound scope. |
+| `mnemocore blocks list` | - | List pinned memory blocks. |
+| `mnemocore blocks set` | `<label>` `<value>` `--description` `--char-limit` `--read-only` | Create or replace a pinned block. |
+| `mnemocore blocks append` | `<label>` `<text>` `--expected-version` | Append text to an existing mutable pinned block. |
+| `mnemocore compile-context` | `--language` `--timezone` `--query` `--limit` `--model` `--max-depth` `--max-pinned-bytes` `--max-pinned-lines` `--observation-token-budget` `--tail-token-budget` | Compile a prompt-cache-stable context from blocks, active records, and optional query. |
+| `mnemocore quarantine` | `<memory_id>` `--reason` | Quarantine an active memory record from default recall, export, and review. |
+| `mnemocore restore` | `<memory_id>` `--reason` | Restore a quarantined memory record back to active status. |
+| `mnemocore revalidate` | `<memory_id>` `--reason` `--actor` `--max-depth` | Re-affirm a derived memory against the current revisions of its sources. |
+| `mnemocore trace-downstream` | `<memory_id>` | Trace all memories transitively derived from a root memory ID. |
+| `mnemocore observe-inputs` | `<memory_ids>` `--max-depth` | Read-only observation of derived-memory inputs and lineage coverage. |
+| `mnemocore relation` | - | Manage bitemporal relations between memories in the bound scope. |
+| `mnemocore relation add` | `<source_id>` `<target_id>` `<relation_type>` `--valid-from` `--valid-to` `--confidence` | Idempotently add a bitemporal relation. |
+| `mnemocore relation invalidate` | `<relation_id>` `--effective-at` `--reason` | Close an active relation at effective_at. |
+| `mnemocore relation supersede` | `<relation_id>` `--new-target` `--effective-at` `--relation-type` `--confidence` | Atomically supersede a relation at effective_at. |
+| `mnemocore relation timeline` | `--memory-id` `--relation-type` `--valid-at` `--limit` `--offset` | Query paginated bitemporal relation timeline. |
 
 Scope and output options (`--db`, `--tenant`, `--user`, `--agent`, `--workspace`, `--json`) apply to every command and are omitted from the options column.
 <!-- END GENERATED: cli-commands -->

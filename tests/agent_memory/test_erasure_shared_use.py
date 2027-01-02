@@ -15,6 +15,7 @@ import pytest
 
 import mnemocore.agent_memory.erasure as erasure
 from mnemocore.agent_memory import MemoryScope, StorageError, SyncAgentMemory
+from mnemocore.agent_memory.proposal_queue import PersistentProposalQueue
 
 SCOPE = MemoryScope(tenant_id="t", user_id="u", agent_id="a")
 MARKER = "XYLOPHONEMARKER"
@@ -138,6 +139,72 @@ def test_leftovers_of_a_killed_erasure_are_removed(
     memory.close()
     assert not [p.name for p in leftovers if p.exists()]
     assert all(p.exists() for p in unrelated)
+
+
+def _deep_database(root: Path, length: int) -> Path:
+    """A database path of *length* characters, made long by its folders."""
+    folder = os.fspath(root)
+    while (missing := length - len(folder) - len("/m.db")) > 0:
+        # A folder name needs a separator and a character, so leave room for both.
+        part = missing - 1 if missing <= 51 else min(50, missing - 3)
+        folder = os.path.join(folder, "d" * part)
+    os.makedirs(folder, exist_ok=True)
+    return Path(folder) / "m.db"
+
+
+@pytest.mark.parametrize("length", [206, 210, 235])
+def test_erase_works_wherever_the_database_opens(tmp_path: Path, length: int) -> None:
+    """Windows allows 260 characters, and the temporary names are longer."""
+    db = _deep_database(tmp_path.resolve(), length)
+    assert len(str(db)) == length
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        target = memory.remember(f"{MARKER} about the merger").id
+        memory.remember("an unrelated note")
+        _create_sidecar(db)
+        queue = PersistentProposalQueue.for_memory(memory)
+        queue.submit(SCOPE, content=f"{MARKER} as a proposal")
+        assert queue.erase_proposals(SCOPE) == 1
+        assert memory.erase([target]).erased_count == 1
+        assert [m.content for m in memory.list()] == ["an unrelated note"]
+        assert memory.verify_chain().valid
+    assert MARKER.encode() not in _bytes_on_disk(db.parent)
+
+    # What a killed erasure leaves there is found again, too.
+    leftover = erasure._temporary_copy_path(db)
+    leftover.write_text(MARKER, encoding="utf-8")
+    SyncAgentMemory.open(db, scope=SCOPE).close()
+    assert not leftover.exists()
+
+
+@pytest.mark.parametrize(
+    "name", ["m" * 220 + ".db", "记忆" * 40 + ".db"], ids=["ascii", "chinese"]
+)
+def test_temporary_copies_of_a_long_file_name_can_be_made_and_found(
+    tmp_path: Path, name: str
+) -> None:
+    """A file name holds 255 characters on Windows and 255 bytes on Linux."""
+    db = tmp_path / name
+    copies = [
+        erasure._temporary_copy_path(path)
+        for path in (db, tmp_path / f"{name}.hybrid.db")
+    ]
+    for copy in copies:
+        assert len(os.fsencode(f"{copy.name}-journal")) <= 255
+        copy.write_text(MARKER, encoding="utf-8")
+    other = erasure._temporary_copy_path(tmp_path / f"n{name}")
+    other.write_text("another database", encoding="utf-8")
+
+    erasure.remove_stale_erasure_files(db)
+    assert not any(copy.exists() for copy in copies)
+    assert other.exists()
+
+
+def test_erase_with_a_long_file_name_outside_ascii(tmp_path: Path) -> None:
+    db = tmp_path / ("记" * 75 + ".db")
+    with SyncAgentMemory.open(db, scope=SCOPE) as memory:
+        target = memory.remember(f"{MARKER} about the merger").id
+        assert memory.erase([target]).erased_count == 1
+    assert MARKER.encode() not in _bytes_on_disk(tmp_path)
 
 
 def test_sidecar_failure_leaves_the_main_database_untouched(

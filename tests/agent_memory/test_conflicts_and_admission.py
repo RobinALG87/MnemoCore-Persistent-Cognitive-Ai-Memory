@@ -255,8 +255,7 @@ def test_conflict_exports_are_experimental_and_consistent() -> None:
     ):
         assert name not in mnemocore.__all__
         assert getattr(mnemocore_experimental, name) is target
-        with pytest.warns(DeprecationWarning, match="mnemocore.experimental"):
-            assert getattr(mnemocore, name) is target
+        assert not hasattr(mnemocore, name)
     assert agent_memory_pkg.find_contradictions is find_contradictions
 
 

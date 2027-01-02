@@ -29,7 +29,7 @@ This guide configures an **opt-in, explicit, proposal-only** memory review subag
    .claude/agents/memory-reviewer.md
    ```
 
-3. Merge [`mcp.review.example.json`](mcp.review.example.json) into your **project-root `.mcp.json`**, populate `.mnemocore/review-approved-ids.txt` out-of-band with the memory IDs approved for review (newline-delimited or JSON array; omit it to default to zero approved notes), and adjust `--db`, `--tenant`, `--user`, `--agent`, and `--workspace` to match the scope the notes were written in. Scopes are exact, so `--agent` must be the agent ID that wrote the notes (`default` unless the writer sets one); any other value finds no notes.
+3. Merge [`mcp.review.example.json`](mcp.review.example.json) into your **project-root `.mcp.json`**, populate `.mnemocore/review-approved-ids.txt` out-of-band with the memory IDs approved for review (newline-delimited or JSON array; omit it to default to zero approved notes), and set `--workspace` to the one the notes were written in. Scopes are exact: a note saved without a workspace, or with other `--user` or `--agent` values than the server's, is not found. The server reads the database of the command line unless you add `--db`.
 
    Example:
 
@@ -39,10 +39,6 @@ This guide configures an **opt-in, explicit, proposal-only** memory review subag
        "mnemocore_review": {
          "command": "mnemocore-mcp",
          "args": [
-           "--db", ".mnemocore/memory.db",
-           "--tenant", "local",
-           "--user", "developer",
-           "--agent", "default",
            "--workspace", "my-repo",
            "--memory-review", "assisted",
            "--review-approved-file", ".mnemocore/review-approved-ids.txt"
@@ -61,7 +57,7 @@ This guide configures an **opt-in, explicit, proposal-only** memory review subag
 ## When Host Delegation Is Unavailable
 
 - **No silent provider fallback:** MnemoCore never falls back to external LLM APIs or background network calls when subagent delegation is unavailable or disabled.
-- Report delegation as unavailable clearly to the user and fall back to manual inspection via `mnemocore-v3 --db <path> --workspace <project> stats` / `recall`, or an explicit local `memory_review_next` batch review in your active session.
+- Report delegation as unavailable clearly to the user and fall back to manual inspection via `mnemocore --db <path> --workspace <project> stats` / `recall`, or an explicit local `memory_review_next` batch review in your active session.
 
 ## Disable
 
@@ -71,16 +67,18 @@ This guide configures an **opt-in, explicit, proposal-only** memory review subag
 
 ## Automatic Recall
 
-[`recall-hook.example.json`](recall-hook.example.json) makes Claude Code search the memory for each prompt and give the matches to the model before it starts. It is separate from the review above, **experimental**, and off until you add it.
+[`recall-hook.example.json`](recall-hook.example.json) makes Claude Code search the memory for each prompt and give the matches to the model before it starts. It is separate from the review above, **experimental**, and off until you add it. The [plugin](../../docs/AGENT_MEMORY_INTEGRATIONS.md#2-plugins) has it already; use the example if you installed MnemoCore with `pip`, and not both.
 
-1. Install MnemoCore 8.0.0 or later so that `mnemocore-v3` is on `PATH`. **An older version does not know the command and ends with exit code 2, which makes Claude Code reject every prompt.** This also holds for everyone who shares your `.claude/settings.json`. The example starts the program directly, without a shell. On Windows that needs the `mnemocore-v3.exe` that `pip` installs, not a `.cmd` or `.bat` file.
+1. Install MnemoCore 9.0.0 or later so that `mnemocore` is on `PATH`. Windows can refuse to start that program, because it is not signed. Then write `python -I -m mnemocore` in its place, if `python` on `PATH` is the one that you installed it in.
 2. Merge the example into `.claude/settings.json` in your project, or `.claude/settings.local.json` to keep it to yourself.
-3. Set `--db` to the database of your MCP server; the example uses the one from the README. For a database in the project, write `${CLAUDE_PROJECT_DIR}/memory.db`: a relative path would be read from the directory Claude Code is in at the moment.
+3. Keep the command as it is: one line that ends with `; exit 0`, and no `args`. With `args`, Claude Code starts the program without a shell, and then nothing runs the `exit 0`. **A hook that ends with exit code 2 makes Claude Code reject the prompt**, and MnemoCore before 8.0.0, which does not know the command, ends that way.
+
+[`session-brief-hook.example.json`](session-brief-hook.example.json) does the same once, at the start of a session, with your pinned blocks and standing rules. It prints nothing if there are none.
 
 `timeout` is in seconds. If the search takes longer, the prompt is sent without memories. Claude Code shows the model at most 10,000 characters from a hook and replaces longer output with a preview; `--max-chars` cannot be set above that.
 
-- **Use the same scope as your MCP server.** `--db`, `--tenant`, `--user`, `--agent` and `--workspace` must match, or nothing is found.
-- **It costs tokens:** up to about 800 for each prompt, and the text stays in the conversation. Claude Code also runs it for turns it starts itself, such as `/loop`, scheduled tasks and reports from background agents. `--max-chars` and `--limit` lower the cost.
+- **It reads the memory of your MCP server and the command line.** If you give one of them `--db`, `--tenant`, `--user`, `--agent` or `--workspace`, give it to all, or nothing is found. A relative path is read from the directory Claude Code is in at the moment.
+- **It costs tokens:** about 600 to 700 tokens of English for each prompt, up to about 900 of code, and the text stays in the conversation. That pays only where it replaces searches that the agent would have made. A memory is printed once in a session and then only named (`--no-session-filter` turns that off). Claude Code also runs it for turns it starts itself, such as `/loop`, scheduled tasks and reports from background agents. `--max-chars` and `--limit` lower the cost.
 - **Stored text enters the conversation without the agent asking for it.** It is marked as untrusted data, but do not use the hook with a scope that untrusted sources write to.
 - **It never stops a prompt.** If something fails, the prompt is sent without memories.
 - **The memory tools still work.** The hook shows what matches the prompt; the agent can search for more.

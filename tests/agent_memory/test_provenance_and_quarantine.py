@@ -652,7 +652,7 @@ async def test_remember_derived_idempotency_replay_conflict(tmp_path: Path) -> N
         )
         # Same key + same source set replays idempotently to the same record.
         replay = await mem.remember_derived(
-            "different content, same sources",
+            "derived with key",
             source_memory_ids=[src_a.id],
             idempotency_key="derived-key-1",
         )

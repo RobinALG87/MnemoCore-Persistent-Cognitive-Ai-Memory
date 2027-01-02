@@ -23,11 +23,8 @@ pip install -e ".[dev]"
 ## Running Tests
 
 ```bash
-# Full v3 suite (the same paths as the CI test-v3 job; see docs/TEST_LANES.md)
-PYTHONPATH=src python -m pytest tests/agent_memory tests/hybrid tests/integrations tests/api tests/deployment tests/test_version_contract.py tests/test_binary_hdv_properties.py benchmarks/test_agent_memory_baseline.py benchmarks/test_public_eval_harness.py -q
-
-# Include the offline LongMemEval/LoCoMo harness tests too
-PYTHONPATH=src python -m pytest tests/agent_memory tests/hybrid tests/integrations tests/api tests/deployment benchmarks tests/test_version_contract.py tests/test_binary_hdv_properties.py -q
+# All tests, as CI runs them; see docs/TEST_LANES.md
+PYTHONPATH=src python -m pytest tests benchmarks -q
 
 # Run with coverage (settings live in [tool.coverage.*] in pyproject.toml, fail_under = 80)
 PYTHONPATH=src python -m pytest tests/agent_memory tests/hybrid --cov=src/mnemocore --cov-report=html
@@ -65,7 +62,7 @@ The same checks run in the CI `lint` job. `ruff format --check` is a hard gate, 
 
 ## Version Numbers
 
-The canonical version authority lives in [`src/mnemocore/_version.py`](src/mnemocore/_version.py) (`__version__`, currently `8.4.0`), referenced dynamically by `pyproject.toml`. At runtime, `mnemocore.__version__` and `mnemocore.api.get_version()` report this version.
+The canonical version authority lives in [`src/mnemocore/_version.py`](src/mnemocore/_version.py) (`__version__`, currently `9.0.0`), referenced dynamically by `pyproject.toml`. At runtime, `mnemocore.__version__` and `mnemocore.api.get_version()` report this version.
 
 ## Pull Request Process
 
@@ -85,7 +82,7 @@ src/mnemocore/
   agent_memory/   # Zero-dep bitemporal SQLite store, admission filter, erasure, timeline
   hybrid/         # FTS5/BM25 index, BinaryHDV cache & retrieval, submodular packing, conformal, PPR
   api/            # Optional v3 FastAPI app (create_v3_app) and scope authorization
-  cli/            # Pure-stdlib v3 CLI (mnemocore-v3 / mnemocore-cli)
+  cli/            # Pure-stdlib v3 CLI (mnemocore)
   mcp/            # Pure-stdlib stdio MCP server (mnemocore-mcp)
   integrations/   # Framework-neutral tool & adapter bindings
   _surface.py     # Private helpers shared by the CLI, MCP server, REST API and runtime

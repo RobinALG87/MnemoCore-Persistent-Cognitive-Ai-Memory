@@ -1,6 +1,6 @@
-# Immutable Event Log, Replay & Hash-Chained Audit Journal — v8.4.0
+# Immutable Event Log, Replay & Hash-Chained Audit Journal — v9.0.0
 
-MnemoCore v8.4.0 persists every memory mutation as an **immutable append-only event** paired with a **content-free, hash-chained audit journal** inside SQLite Schema v3. There are no legacy Redis event buses or external webhook workers required.
+MnemoCore v9.0.0 persists every memory mutation as an **immutable append-only event** paired with a **content-free, hash-chained audit journal** inside SQLite Schema v3. There are no legacy Redis event buses or external webhook workers required.
 
 ---
 
@@ -11,11 +11,11 @@ Every lifecycle transition appends a row to `memory_events` with a `MemoryEventT
 | `MemoryEventType` | Triggering Operation | Resulting `MemoryStatus` / Effect |
 | --- | --- | --- |
 | `remembered` | `remember()`, `remember_many()`, `remember_derived()`, `observe()` | Creates `ACTIVE` memory (and `derived_from` relations when derived). |
-| `reinforced` | *Reserved, not emitted in 8.x.* No `reinforce()` method exists and no code path appends this event. | Defined in `MemoryEventType` for forward compatibility only. |
-| `superseded` | `supersede()` | Closes old `[valid_from, valid_to)` window (`SUPERSEDED`) and inserts successor. |
-| `contradicted` | *Reserved, not emitted in 8.x.* No `contradict()` method exists. Contradiction detection (`find_contradictions()` / `detect_contradictions()`) only reports candidates and never appends this event. | Defined in `MemoryEventType` for forward compatibility only. `MemoryStatus.CONTRADICTED` is likewise not set by any 8.x operation. |
+| `reinforced` | *Reserved, not emitted.* No `reinforce()` method exists and no code path appends this event. | Defined in `MemoryEventType` for forward compatibility only. |
+| `superseded` | `supersede()`, `supersede_with()` | Closes old `[valid_from, valid_to)` window (`SUPERSEDED`) and inserts successor. |
+| `contradicted` | *Reserved, not emitted.* No `contradict()` method exists. Contradiction detection (`find_contradictions()` / `detect_contradictions()`) only reports candidates and never appends this event. | Defined in `MemoryEventType` for forward compatibility only. `MemoryStatus.CONTRADICTED` is likewise not set by any operation. |
 | `quarantined` | `quarantine()` | Partitions record (`QUARANTINED`) out of default `get()`, `recall()`, `list()`, `export_bundle()`, `remember_derived()`, and `MemoryReviewSession`. |
-| `forgotten` | `forget()` | Soft-deletes record (`FORGOTTEN`); still readable with `include_forgotten=True`. |
+| `forgotten` | `forget()`, `supersede_with()` | Soft-deletes record (`FORGOTTEN`); still readable with `include_forgotten=True`. After a merge the payload names the remaining copy in `merged_into`. |
 | `restored` | `restore()` | Restores a `QUARANTINED` record back to `ACTIVE`. Forgetting is terminal: `restore()` on a `FORGOTTEN` record raises `MemoryConflictError`. |
 
 ### Immutability & Deterministic Replay (`rebuild()`)
@@ -77,7 +77,7 @@ assert result.valid is True
 
 ## 4. Content-Free Self-Hashing Manifest (`manifest()`)
 
-`await mem.manifest()` (`build_manifest(conn, scope)` / `mnemocore-v3 manifest`) produces a `StoreManifest` (`mnemocore-manifest-1`) containing:
+`await mem.manifest()` (`build_manifest(conn, scope)` / `mnemocore manifest`) produces a `StoreManifest` (`mnemocore-manifest-1`) containing:
 
 - `schema_version` (`3`), exact `scope`, and counts by `MemoryStatus` (`active`, `superseded`, `contradicted`, `quarantined`, `forgotten`)
 - `journal_valid`, `journal_entry_count`, `journal_head_seq`, `journal_head_hash`, and `commitment_count`
@@ -89,4 +89,4 @@ No memory content, salts, or raw metadata appear anywhere in the manifest or aud
 
 `revalidate()` appends an `audit_journal` entry with `event_type = "revalidated"` and no matching `memory_events` row: it is not a `MemoryEventType`, does not change the memory projection, and is not replayed by `rebuild()` (which leaves the journal untouched, so the revalidation stays in effect). Its payload holds `status`, the `ancestors` map of each transitive source to its current supersession head (`null` for a source absent from the scope), an `ancestry_digest` of that map and, optionally, `actor_digest` and `reason_digest` (SHA-256; neither the actor nor the reason text is stored). Its `commitment` field is the memory's content commitment, and `verify_commitments()` reports a malformed or mismatched entry in `revalidation_mismatched_ids`; unknown extra payload keys are ignored. `ancestry_digest` is an unkeyed consistency check, not forgery protection: authenticity comes from `verify_chain()` with an HMAC key. A later `erased` entry for the memory discards its revalidation.
 
-See [FORGETTING.md](FORGETTING.md) for how `erase()` updates `audit_journal` cleanly via `ErasureReceipt`, and [CLI.md](CLI.md) for `mnemocore-v3 verify` and `mnemocore-v3 manifest`.
+See [FORGETTING.md](FORGETTING.md) for how `erase()` updates `audit_journal` cleanly via `ErasureReceipt`, and [CLI.md](CLI.md) for `mnemocore verify` and `mnemocore manifest`.

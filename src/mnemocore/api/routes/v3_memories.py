@@ -1,4 +1,7 @@
-"""Scoped v3 memory API backed only by request-owned SQLite runtimes."""
+"""Scoped v3 memory API over SQLite.
+
+Recall borrows a warm runtime; every other request opens and closes its own.
+"""
 
 from __future__ import annotations
 
@@ -11,6 +14,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
+from mnemocore._paths import sqlite_file_uri
 from mnemocore._surface import (
     fetch_source_revisions,
     serialize_record,
@@ -32,10 +36,11 @@ from mnemocore.agent_memory.models import (
     MAX_IDENTIFIER_LENGTH,
     MEMORY_ID_PATTERN,
 )
-from mnemocore.agent_memory.schema import SCHEMA_VERSION
+from mnemocore.agent_memory.schema import SCHEMA_VERSION, _is_up_to_date
 from mnemocore.agent_memory.sqlite_store import SQLiteMemoryStore
+from mnemocore.api.runtime_pool import WarmRuntimePool
 from mnemocore.api.scope_authorization import ScopeAuthorizer
-from mnemocore.hybrid import DecayConfig, HybridMemoryRuntime, RuntimeFactory
+from mnemocore.hybrid import DecayConfig, HybridMemoryRuntime
 
 router = APIRouter(prefix="/v3/memories", tags=["v3 memories"])
 
@@ -186,17 +191,19 @@ async def _authorize(request: Request, scope: MemoryScope) -> None:
 
 
 def _validate_ready_schema(path: Path) -> None:
-    """Cheap read-only schema-version check for pre-initialised DB paths.
+    """Read-only schema check for pre-initialised DB paths.
 
     Runs under the cooperative database operation lock in read-only URI mode
     so a missing file never creates a 0-byte database and concurrent erasure
     or migration operations cannot race with schema validation.
     """
-    uri = f"{path.as_uri()}?mode=ro"
+    uri = sqlite_file_uri(path)
     with database_operation_lock(path):
         try:
             with closing(sqlite3.connect(uri, uri=True, timeout=10)) as connection:
                 row = connection.execute("PRAGMA user_version").fetchone()
+                if row and row[0] == SCHEMA_VERSION and not _is_up_to_date(connection):
+                    raise StorageError("incomplete memory schema")
         except sqlite3.Error as error:
             raise StorageError(f"schema check failed for {path}: {error}") from error
     if row is None:
@@ -208,48 +215,52 @@ def _validate_ready_schema(path: Path) -> None:
         )
 
 
-async def _open(request: Request, scope: MemoryScope):
-    """Open a scope-bound runtime, skipping re-migration for ready DB paths.
+async def _ready_path(request: Request) -> Path:
+    """Return the database path, its schema initialised and of this version.
 
     Paths initialised once at app lifespan (or by a previous request) skip
     the per-request ``BEGIN IMMEDIATE`` schema initialisation/migration while
     still validating the schema version cheaply off the event loop; unknown
-    or missing paths fall back to the full ``RuntimeFactory.open`` path.
+    or missing paths are initialised.
     """
-    path = _sqlite_path(request)
+    path = _sqlite_path(request).expanduser().resolve()
     cache = getattr(request.app.state, "v3_sqlite_init_cache", None)
-    language = getattr(request.app.state, "v3_search_language", "default")
-    resolved = path.expanduser().resolve()
-    if cache is not None and cache.is_ready(resolved) and resolved.exists():
+    if cache is not None and cache.is_ready(path) and path.exists():
         try:
-            await asyncio.to_thread(_validate_ready_schema, resolved)
+            await asyncio.to_thread(_validate_ready_schema, path)
         except Exception:
-            evict = getattr(cache, "evict", None)
-            if callable(evict):
-                evict(resolved)
+            cache.evict(path)
             raise
-        store = SQLiteMemoryStore(resolved)
-        runtime = HybridMemoryRuntime(
-            AgentMemory(store, scope),
-            scope=scope,
-            decay=DecayConfig.kind_aware(),
-            language=language,
-        )
-        return runtime, runtime
-    factory = RuntimeFactory(path)
-    runtime = await factory.open(
-        scope=scope, decay=DecayConfig.kind_aware(), language=language
-    )
+        return path
+    store = await SQLiteMemoryStore.open(path)
+    await store.close()
     if cache is not None:
-        cache.mark_ready(resolved)
-    return factory, runtime
+        cache.mark_ready(path)
+    return path
+
+
+def _new_runtime(
+    request: Request, path: Path, scope: MemoryScope
+) -> HybridMemoryRuntime:
+    """Return a runtime bound to *scope*, which opens *path* when first used."""
+    return HybridMemoryRuntime(
+        AgentMemory(SQLiteMemoryStore(path), scope),
+        scope=scope,
+        decay=DecayConfig.kind_aware(),
+        language=getattr(request.app.state, "v3_search_language", "default"),
+    )
+
+
+async def _open(request: Request, scope: MemoryScope) -> HybridMemoryRuntime:
+    """Return a runtime for this request alone, which has to close it."""
+    return _new_runtime(request, await _ready_path(request), scope)
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def remember(request: Request, body: V3RememberRequest):
     scope = body.scope()
     await _authorize(request, scope)
-    factory, runtime = await _open(request, scope)
+    runtime = await _open(request, scope)
     try:
         record = await runtime.remember(
             body.content,
@@ -259,39 +270,42 @@ async def remember(request: Request, body: V3RememberRequest):
         )
         return {"scope_key": scope.scope_key, "memory": serialize_record(record)}
     finally:
-        await factory.close()
+        await runtime.close()
 
 
 @router.post("/recall")
 async def recall(request: Request, body: V3RecallRequest):
     scope = body.scope()
     await _authorize(request, scope)
-    factory, runtime = await _open(request, scope)
-    try:
+    pool = getattr(request.app.state, "v3_runtime_pool", None)
+    if pool is None:
+        pool = WarmRuntimePool(0)
+    path = await _ready_path(request)
+    async with pool.borrow(
+        path, scope, lambda: _new_runtime(request, path, scope)
+    ) as runtime:
         response = await runtime.recall_with_plan(
             scope, body.query, limit=body.limit, drop_empty_time_window=True
         )
         revisions = await fetch_source_revisions(
             runtime._memory, [hit.memory.id for hit in response.results]
         )
-        return {
-            "scope_key": scope.scope_key,
-            **({"time_window_dropped": True} if response.time_window_dropped else {}),
-            **({"weak_match": True} if response.weak_match else {}),
-            "results": [
-                {
-                    "memory": serialize_record(
-                        result.memory, source_revision=revisions.get(result.memory.id)
-                    ),
-                    "score": result.score,
-                    "scoring_version": result.scoring_version,
-                    "score_components": dict(result.score_components),
-                }
-                for result in response.results
-            ],
-        }
-    finally:
-        await factory.close()
+    return {
+        "scope_key": scope.scope_key,
+        **({"time_window_dropped": True} if response.time_window_dropped else {}),
+        **({"weak_match": True} if response.weak_match else {}),
+        "results": [
+            {
+                "memory": serialize_record(
+                    result.memory, source_revision=revisions.get(result.memory.id)
+                ),
+                "score": result.score,
+                "scoring_version": result.scoring_version,
+                "score_components": dict(result.score_components),
+            }
+            for result in response.results
+        ],
+    }
 
 
 @router.post("/{memory_id}/supersede", status_code=status.HTTP_201_CREATED)
@@ -299,7 +313,7 @@ async def supersede(memory_id: str, request: Request, body: V3SupersedeRequest):
     _validate_memory_id(memory_id)
     scope = body.scope()
     await _authorize(request, scope)
-    factory, runtime = await _open(request, scope)
+    runtime = await _open(request, scope)
     try:
         if body.kind is not MemoryKind.FACT:
             current = await runtime.get(memory_id)
@@ -325,7 +339,7 @@ async def supersede(memory_id: str, request: Request, body: V3SupersedeRequest):
     except MemoryNotFoundError as error:
         raise HTTPException(status_code=404, detail="memory not found") from error
     finally:
-        await factory.close()
+        await runtime.close()
 
 
 @router.get("/{memory_id}")
@@ -334,7 +348,7 @@ async def get(memory_id: str, request: Request, scope: V3ScopeRequest = Depends(
     _reject_unknown_query(request, V3ScopeRequest)
     exact_scope = scope.scope()
     await _authorize(request, exact_scope)
-    factory, runtime = await _open(request, exact_scope)
+    runtime = await _open(request, exact_scope)
     try:
         record = await runtime.get(memory_id)
         revisions = await fetch_source_revisions(runtime._memory, [record.id])
@@ -347,7 +361,7 @@ async def get(memory_id: str, request: Request, scope: V3ScopeRequest = Depends(
     except MemoryNotFoundError as error:
         raise HTTPException(status_code=404, detail="memory not found") from error
     finally:
-        await factory.close()
+        await runtime.close()
 
 
 @router.delete("/{memory_id}")
@@ -356,11 +370,11 @@ async def forget(memory_id: str, request: Request, scope: V3ForgetRequest = Depe
     _reject_unknown_query(request, V3ForgetRequest)
     exact_scope = scope.scope()
     await _authorize(request, exact_scope)
-    factory, runtime = await _open(request, exact_scope)
+    runtime = await _open(request, exact_scope)
     try:
         record = await runtime.forget(memory_id, reason=scope.reason)
         return {"scope_key": exact_scope.scope_key, "memory": serialize_record(record)}
     except MemoryNotFoundError as error:
         raise HTTPException(status_code=404, detail="memory not found") from error
     finally:
-        await factory.close()
+        await runtime.close()

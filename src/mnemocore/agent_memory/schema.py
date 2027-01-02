@@ -1091,6 +1091,20 @@ def _validate_triggers(
             )
 
 
+def _fts_columns_from_sql(sql: str) -> tuple[str, ...]:
+    """Extract declared FTS5 column names from ``sqlite_master`` DDL."""
+    match = re.search(r"USING\s+fts5\s*\((.*)\)", sql, re.IGNORECASE | re.DOTALL)
+    if match is None:
+        return ()
+    columns: list[str] = []
+    for raw_part in match.group(1).split(","):
+        part = raw_part.strip()
+        if not part or "=" in part:
+            continue
+        columns.append(part.split()[0].strip('"`[]'))
+    return tuple(columns)
+
+
 def _validate_fts(connection: sqlite3.Connection) -> None:
     row = connection.execute(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memory_fts'"
@@ -1098,15 +1112,23 @@ def _validate_fts(connection: sqlite3.Connection) -> None:
     sql = "" if row is None or row[0] is None else row[0]
     if not _FTS5_PATTERN.search(sql):
         raise sqlite3.DatabaseError("memory_fts must be an FTS5 virtual table")
-    columns = tuple(
-        row[1] for row in connection.execute('PRAGMA table_info("memory_fts")')
-    )
-    if columns != ("memory_id", "content"):
-        raise sqlite3.DatabaseError("memory_fts columns do not match schema")
     if not _UNICODE61_PATTERN.search(sql):
         raise sqlite3.DatabaseError("memory_fts must use unicode61")
     if not _MEMORY_ID_UNINDEXED_PATTERN.search(sql):
         raise sqlite3.DatabaseError("memory_fts memory_id must be UNINDEXED")
+    try:
+        columns = tuple(
+            row[1] for row in connection.execute('PRAGMA table_info("memory_fts")')
+        )
+    except sqlite3.DatabaseError as error:
+        if "vtable constructor failed: memory_fts" not in str(error).lower():
+            raise
+        # SQLite <= 3.46 reads memory_fts_data inside xConnect during PRAGMA table_info.
+        # Validate declared columns from sqlite_master so open/doctor/repair can still
+        # diagnose and rebuild a damaged search index.
+        columns = _fts_columns_from_sql(sql)
+    if columns != ("memory_id", "content"):
+        raise sqlite3.DatabaseError("memory_fts columns do not match schema")
 
 
 def _validate_schema(connection: sqlite3.Connection, version: int) -> None:

@@ -4,22 +4,20 @@ from __future__ import annotations
 
 import heapq
 import math
-import sqlite3
 import statistics
 import unicodedata
 from collections import OrderedDict, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any
 
 from mnemocore._surface import list_all, split_corrections
 from mnemocore.agent_memory import (
     AgentMemory,
-    MemoryEventType,
     MemoryKind,
     MemoryRecord,
     MemoryScope,
@@ -28,9 +26,7 @@ from mnemocore.agent_memory import (
     SyncAgentMemory,
     utc_now,
 )
-from mnemocore.agent_memory.sqlite_store import store_read
-from mnemocore.agent_memory.sqlite_writes import _connection_scope
-from mnemocore.agent_memory.tx import write_tx
+from mnemocore.agent_memory.sqlite_store import SQLiteMemoryStore, store_read
 
 from .associative import AssociativeHit, bitemporal_ppr
 from .contracts import (
@@ -52,14 +48,15 @@ from .later import (
 from .multi_query import fuse_ranked_lists, normalize_reformulations
 from .planner import (
     RetrievalPlan,
+    _names_period,
     dates_rule_out_period,
     filter_records_by_temporal_plan,
+    names_of_period,
     plan_retrieval,
 )
 from .plans import (
     MINIMUM_APPLY_CONFIDENCE,
     CognitivePlan,
-    ProposedMemory,
     ValidatedPlan,
     validate_plan,
 )
@@ -100,7 +97,8 @@ class PlannedRetrievalResponse:
     """Full response returned by ``recall_with_plan`` including intent & PPR traces.
 
     With ``time_window_dropped`` nothing matched well enough in the period that
-    ``plan`` holds, and the results come from a search of all dates.
+    ``plan`` holds, and the results come from a search of all dates. ``periods``
+    has the period that limited each query behind the results, or None.
     """
 
     results: tuple[HybridRecallResult, ...]
@@ -113,6 +111,9 @@ class PlannedRetrievalResponse:
     time_window_dropped: bool = False
     _reference_time: datetime | None = field(default=None, repr=False, compare=False)
     weak_match: bool = False
+    periods: tuple[ParsedTemporalQuery | None, ...] = ()
+    #: What the period left to search in; empty without one.
+    _pool: Sequence[MemoryRecord] = field(default=(), repr=False, compare=False)
 
 
 DEFAULT_CANDIDATE_BUDGET = 5_000
@@ -123,6 +124,10 @@ _MAX_READ_ATTEMPTS = 5
 # Records a scope-wide search may add per channel once the pool is truncated.
 _OVERFLOW_CANDIDATES = 200
 _OVERFLOW_CANDIDATES_TEMPORAL = 1_000
+# Searches of the store's own index that are kept until the scope changes.
+_MAX_STORED_MATCHES = 16
+# Up to this many memories with recall keywords are looked up by id.
+_MAX_KEYWORD_IDS = 500
 _PPR_INHIBITION_DECAY = 0.85
 _MAX_PERIOD_INDEXES = 4
 _MAX_TEMPORAL_POOL_CACHE = 8
@@ -160,6 +165,7 @@ def _plan_writes(validated_plan: ValidatedPlan) -> tuple[MemoryWrite, ...]:
     return tuple(
         MemoryWrite(
             content=proposal.content,
+            derived_from=tuple(dict.fromkeys(proposal.source_memory_ids)),
             kind=proposal.kind,
             confidence=proposal.confidence,
             metadata={
@@ -197,70 +203,6 @@ def _plan_source_ids(validated_plan: ValidatedPlan) -> tuple[str, ...]:
             for source_id in proposal.source_memory_ids
         )
     )
-
-
-def _persist_plan_derived_relations(
-    path: Path,
-    scope: MemoryScope,
-    records: Sequence[MemoryRecord],
-    proposals: Sequence[ProposedMemory],
-) -> None:
-    """Persist ``derived_from`` lineage relations for plan proposals with sources."""
-    with _connection_scope(path) as connection:
-        connection.row_factory = sqlite3.Row
-        # `write_tx` commits on an idle connection and switches to a savepoint
-        # when one is already open; a raw BEGIN IMMEDIATE would raise "cannot
-        # start a transaction within a transaction" in that case.
-        with write_tx(connection, "mnemocore_plan_lineage"):
-            for record, proposal in zip(records, proposals, strict=True):
-                if not proposal.source_memory_ids:
-                    continue
-                ev_row = connection.execute(
-                    "SELECT id, created_at FROM memory_events "
-                    "WHERE scope_key = ? AND memory_id = ? AND event_type = ? "
-                    "ORDER BY created_at ASC, id ASC LIMIT 1",
-                    (scope.scope_key, record.id, MemoryEventType.REMEMBERED.value),
-                ).fetchone()
-                if ev_row is None:
-                    continue
-                event_id = str(ev_row["id"])
-                created_ts = str(ev_row["created_at"])
-                for source_id in dict.fromkeys(proposal.source_memory_ids):
-                    relation_id = f"{record.id}:derived_from:{source_id}"
-                    connection.execute(
-                        """
-                        INSERT OR IGNORE INTO memory_relations (
-                            id, scope_key, source_id, target_id, relation_type,
-                            valid_from, valid_to, confidence, event_id, created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            relation_id,
-                            scope.scope_key,
-                            record.id,
-                            source_id,
-                            "derived_from",
-                            None,
-                            None,
-                            record.confidence,
-                            event_id,
-                            created_ts,
-                        ),
-                    )
-
-
-async def _record_plan_lineage_async(
-    memory: AgentMemory,
-    scope: MemoryScope,
-    records: Sequence[MemoryRecord],
-    proposals: Sequence[ProposedMemory],
-) -> None:
-    if not any(proposal.source_memory_ids for proposal in proposals):
-        return
-    store = getattr(memory, "_store", None)
-    run_op = getattr(store, "_run", None)
-    if callable(run_op) and getattr(store, "_path", None) is not None:
-        await run_op(_persist_plan_derived_relations, scope, records, proposals)
 
 
 def _require_client_scope(memory: AgentMemory, scope: MemoryScope) -> None:
@@ -416,6 +358,20 @@ def _blend_ppr_with_lateral_inhibition(
         ),
     )
     return tuple(ranked[:limit])
+
+
+@dataclass(slots=True)
+class _StoredMatches:
+    """What the store's own index has returned since the scope last changed."""
+
+    records: OrderedDict[tuple[Any, ...], Sequence[MemoryRecord]] = field(
+        default_factory=OrderedDict
+    )
+    keyword_ids: dict[MemoryStatus, Sequence[str]] = field(default_factory=dict)
+
+    def clear(self) -> None:
+        self.records.clear()
+        self.keyword_ids.clear()
 
 
 class _PeriodIndex:
@@ -916,6 +872,8 @@ def _execute_planned_retrieval(
         candidate_count=candidate_count,
         ppr_hits=ppr_hits,
         _reference_time=reference_time,
+        periods=(plan.temporal if temporal_active else None,),
+        _pool=visible_records if temporal_active else (),
     )
 
 
@@ -941,6 +899,7 @@ class HybridMemoryRuntime:
         projection_store: ScopedProjectionStore | None = None,
         persist_projections: bool = False,
         owns_projection_store: bool = False,
+        time_zone: tzinfo | None = None,
     ) -> None:
         if not isinstance(memory, AgentMemory):
             raise TypeError("memory must be an AgentMemory")
@@ -948,6 +907,8 @@ class HybridMemoryRuntime:
             raise TypeError("scope must be a MemoryScope")
         if not isinstance(owns_projection_store, bool):
             raise TypeError("owns_projection_store must be a bool")
+        if time_zone is not None and not isinstance(time_zone, tzinfo):
+            raise TypeError("time_zone must be a tzinfo or None")
         _require_client_scope(memory, scope)
         if projection_store is not None:
             if not isinstance(projection_store, ScopedProjectionStore):
@@ -969,6 +930,7 @@ class HybridMemoryRuntime:
         try:
             self._memory = memory
             self._scope = scope
+            self._time_zone = time_zone or timezone.utc
             self._candidate_budget = _validate_candidate_budget(candidate_budget)
             self._enable_planning = bool(enable_planning)
             self._enable_ppr = bool(enable_ppr)
@@ -989,6 +951,7 @@ class HybridMemoryRuntime:
             self._temporal_pool_cache: OrderedDict[
                 tuple[Any, ...], tuple[MemoryRecord, ...]
             ] = OrderedDict()
+            self._stored_matches = _StoredMatches()
             self._graph_index = ScopedGraphIndex(
                 scope, projection_store=active_projection_store
             )
@@ -1049,6 +1012,7 @@ class HybridMemoryRuntime:
         projection_store: ScopedProjectionStore | None = None,
         persist_projections: bool = False,
         owns_projection_store: bool = False,
+        time_zone: tzinfo | None = None,
     ) -> "HybridMemoryRuntime":
         """Open a runtime around a single scope-bound AgentMemory client."""
         memory = await AgentMemory.open(path, scope=scope)
@@ -1070,6 +1034,7 @@ class HybridMemoryRuntime:
                 projection_store=projection_store,
                 persist_projections=persist_projections,
                 owns_projection_store=owns_projection_store,
+                time_zone=time_zone,
             )
         except BaseException:
             await memory.close()
@@ -1100,12 +1065,18 @@ class HybridMemoryRuntime:
         """Return this runtime's optional sidecar projection store."""
         return self._projection_store
 
+    @property
+    def time_zone(self) -> tzinfo:
+        """Return the zone in which the days of a question begin and end."""
+        return self._time_zone
+
     def _invalidate_projections(self) -> None:
         self._cached_watermark = None
         self._superseded_loaded = False
         self._replaced_later = None
         self._period_index.close()
         self._temporal_pool_cache.clear()
+        self._stored_matches.clear()
         self._cache_epoch += 1
 
     async def _corrections_to_come(
@@ -1230,6 +1201,7 @@ class HybridMemoryRuntime:
             self._replaced_later = None
             self._period_index.close()
             self._temporal_pool_cache.clear()
+            self._stored_matches.clear()
             self._vector_cache.sync_with(records)
             if self._embedding_cache is not None:
                 self._embedding_cache.sync_with(records)
@@ -1250,6 +1222,7 @@ class HybridMemoryRuntime:
             self._replaced_later = None
             self._period_index.close()
             self._temporal_pool_cache.clear()
+            self._stored_matches.clear()
             self._cache_epoch += 1
             raise
 
@@ -1288,26 +1261,6 @@ class HybridMemoryRuntime:
             if wm_before == wm_after:
                 return
 
-    async def _refresh_active_records(self) -> tuple[MemoryRecord, ...]:
-        """Bring the active pool and its search index up to date.
-
-        Decodes and indexes only what changed, so a search right after a write
-        does not pay for the whole scope again.
-        """
-        start_epoch = self._cache_epoch
-        records, rows, used_delta, pool, known = await self._read_active_snapshot()
-        if self._cache_epoch != start_epoch:
-            return self._cached_active_records
-        self._commit_active_snapshot(
-            records,
-            rows=rows,
-            used_delta=used_delta,
-            pool=pool,
-            known=known,
-            watermark=None,
-        )
-        return records
-
     async def _overflow_records(
         self,
         query: str,
@@ -1329,6 +1282,7 @@ class HybridMemoryRuntime:
         terms, beginnings = self._fts_index.lookup_words(query)
         if search is None or not terms:
             return ()
+        terms += self._fts_index.lookup_phrases(query)
         per_channel = max(
             limit * 4,
             _OVERFLOW_CANDIDATES_TEMPORAL if temporal else _OVERFLOW_CANDIDATES,
@@ -1336,17 +1290,69 @@ class HybridMemoryRuntime:
         found: dict[str, MemoryRecord] = {}
         for status, pool in pools.items():
             known = {record.id for record in pool}
-            for record in await search(
-                self._scope,
-                terms,
-                status=status,
-                kind=kind,
-                limit=per_channel,
-                prefixes=beginnings,
+            for record in await self._search_store(
+                search, terms, beginnings, status, kind, per_channel
             ):
                 if record.id not in known:
                     found.setdefault(record.id, record)
         return tuple(found.values())
+
+    async def _search_store(
+        self,
+        search: Callable[..., Any],
+        terms: tuple[str, ...],
+        beginnings: tuple[str, ...],
+        status: MemoryStatus,
+        kind: MemoryKind | None,
+        limit: int,
+    ) -> Sequence[MemoryRecord]:
+        """Search the store's own index once for each question and stored state.
+
+        What was read is kept only while the watermark and epoch it was read
+        under still hold, so a forgotten or erased text is never reused.
+        """
+        kept = self._stored_matches
+        key = (terms, beginnings, status, kind, limit)
+        if key in kept.records:
+            return kept.records[key]
+        watermark, epoch = self._cached_watermark, self._cache_epoch
+
+        def unchanged() -> bool:
+            return (
+                watermark is not None
+                and self._cached_watermark == watermark
+                and self._cache_epoch == epoch
+            )
+
+        options: dict[str, Any] = {}
+        read_ids = store_read(self._memory._store, "recall_keyword_ids")
+        if (
+            read_ids is not None
+            and getattr(search, "__func__", None)
+            is SQLiteMemoryStore.lexical_candidates
+        ):
+            ids = kept.keyword_ids.get(status)
+            if ids is None:
+                ids = await read_ids(self._scope, status, limit=_MAX_KEYWORD_IDS + 1)
+                if unchanged():
+                    kept.keyword_ids[status] = ids
+            # With more of them, reading every record is the faster way.
+            if len(ids) <= _MAX_KEYWORD_IDS:
+                options["keyword_ids"] = ids
+        found = await search(
+            self._scope,
+            terms,
+            status=status,
+            kind=kind,
+            limit=limit,
+            prefixes=beginnings,
+            **options,
+        )
+        if unchanged():
+            kept.records[key] = found
+            while len(kept.records) > _MAX_STORED_MATCHES:
+                kept.records.popitem(last=False)
+        return found
 
     async def active_records_snapshot(self) -> tuple[MemoryRecord, ...]:
         """Return the cached exact-scope active records (refreshing if stale)."""
@@ -1373,7 +1379,9 @@ class HybridMemoryRuntime:
         With *drop_empty_time_window* a search that finds nothing there is repeated
         for all dates, and ``time_window_dropped`` says so; pass that on to whoever
         reads the results. The repeated search leaves out the words of the period and
-        the records whose own dates say that they did not hold in it.
+        the records whose own dates say that they did not hold in it. If that finds
+        nothing either, the memories that name the day or month are listed, newest
+        first, as a ``weak_match`` if the query has other words.
         """
         reference_time = reference_time or utc_now()
         response = await self._recall_planned(
@@ -1390,21 +1398,22 @@ class HybridMemoryRuntime:
         if not drop_empty_time_window or response.results:
             return response
         observed = self._last_retrieval_observability
-        anywhere = await self._recall_all_dates(
-            scope,
-            response.plan,
-            limit=limit,
-            hidden_memory_ids=hidden_memory_ids,
-            kind=kind,
-            reference_time=reference_time,
-            utility_scores=utility_scores,
-            utility_weight=utility_weight,
-            abstention=abstention,
-        )
-        if anywhere is None:
-            self._last_retrieval_observability = observed
-            return response
-        return anywhere
+        for repeat in (self._recall_all_dates, self._recall_named):
+            found = await repeat(
+                scope,
+                response.plan,
+                limit=limit,
+                hidden_memory_ids=hidden_memory_ids,
+                kind=kind,
+                reference_time=reference_time,
+                utility_scores=utility_scores,
+                utility_weight=utility_weight,
+                abstention=abstention,
+            )
+            if found is not None:
+                return found
+        self._last_retrieval_observability = observed
+        return response
 
     async def _recall_all_dates(
         self, scope: MemoryScope, plan: RetrievalPlan, **options: Any
@@ -1435,6 +1444,56 @@ class HybridMemoryRuntime:
             time_window_dropped=True,
         )
         return replace(response, plan=plan, time_window_dropped=True)
+
+    async def _recall_named(
+        self,
+        scope: MemoryScope,
+        plan: RetrievalPlan,
+        *,
+        limit: int,
+        abstention: AbstentionConfig | None,
+        **options: Any,
+    ) -> PlannedRetrievalResponse | None:
+        """List the memories that name the day or month of *plan*; None without any.
+
+        "What happens on 2026-11-18?" can share no word with the memory that names
+        that day. To find nothing would say that nothing is known about it.
+        """
+        phrases = plan.temporal.matched_phrases
+        named = names_of_period(plan.temporal)
+        weak = self._fts_index.has_search_words(_words_beside_period(plan))
+        if (
+            not phrases
+            or named is None
+            or (weak and (abstention or self._retriever._abstention).enabled)
+        ):
+            return None
+        # Ask for the day alone: a large scope is then also searched for its name.
+        response = await self._recall_planned(
+            scope, " ".join(phrases), limit=limit, abstention=abstention, **options
+        )
+        records = sorted(
+            (r for r in response._pool if _names_period(r, named, plan.temporal)),
+            key=newest_first,
+        )[:limit]
+        if not records:
+            return None
+        decision = replace(response.abstention, abstained=False, reason="period_named")
+        self._last_retrieval_observability = replace(
+            self._last_retrieval_observability,
+            intent=plan.intent,
+            abstained=False,
+            abstention_reason=decision.reason,
+        )
+        return replace(
+            response,
+            results=tuple(HybridRecallResult(r, 0.0, 0.0, 0.0) for r in records),
+            plan=plan,
+            abstained=False,
+            abstention=decision,
+            ppr_hits=(),
+            weak_match=weak,
+        )
 
     async def _recall_planned(
         self,
@@ -1470,6 +1529,7 @@ class HybridMemoryRuntime:
             enable_ppr=self._enable_ppr,
             enable_temporal=self._enable_planning and dropped_period is None,
             enable_decay=self._decay is not None and self._decay.enabled,
+            time_zone=self._time_zone,
         )
         if inherit_period is not None and not _has_temporal_filter(plan_preview):
             # Borrow the bounds, never the main question's words or matched spans.
@@ -1790,9 +1850,11 @@ class HybridMemoryRuntime:
                 primary_period = responses[0].plan.temporal
         # The periods go only when every query came back empty: one that answers
         # inside its period must not be mixed with hits from other dates.
-        if drop_empty_time_window and not any(r.results for r in responses):
+        for repeat in (self._recall_all_dates, self._recall_named):
+            if not drop_empty_time_window or any(r.results for r in responses):
+                break
             for index, response in enumerate(responses):
-                anywhere = await self._recall_all_dates(
+                found_now = await repeat(
                     scope,
                     response.plan,
                     limit=per_query_limit,
@@ -1801,12 +1863,14 @@ class HybridMemoryRuntime:
                     reference_time=reference_time,
                     abstention=abstention,
                 )
-                if anywhere is not None:
-                    responses[index] = anywhere
+                if found_now is not None:
+                    responses[index] = found_now
                     observed[index] = self._last_retrieval_observability
         primary = responses[0]
         answering = [r for r in responses if not r.abstained]
         candidate_count = sum(r.candidate_count for r in responses)
+        found = [r for r in responses if r.results] or responses
+        periods = tuple(period for r in found for period in r.periods)
         if not answering:
             fused_response = PlannedRetrievalResponse(
                 results=primary.results[:limit],
@@ -1816,6 +1880,7 @@ class HybridMemoryRuntime:
                 fts_backend=primary.fts_backend,
                 candidate_count=candidate_count,
                 ppr_hits=primary.ppr_hits,
+                periods=periods,
             )
         else:
             lead = answering[0]
@@ -1830,6 +1895,7 @@ class HybridMemoryRuntime:
                 time_window_dropped=any(r.time_window_dropped for r in responses),
                 weak_match=all(r.weak_match for r in answering),
                 _reference_time=reference_time,
+                periods=periods,
             )
         self._last_retrieval_observability = RetrievalObservability(
             candidate_count=candidate_count,
@@ -1873,7 +1939,10 @@ class HybridMemoryRuntime:
             response.plan,
             *(
                 plan_retrieval(
-                    text, reference_time=now, enable_temporal=self._enable_planning
+                    text,
+                    reference_time=now,
+                    enable_temporal=self._enable_planning,
+                    time_zone=self._time_zone,
                 )
                 for text in extra
             ),
@@ -1901,9 +1970,9 @@ class HybridMemoryRuntime:
             await self._refresh_cache_if_needed()
             watermark, epoch = self._cached_watermark, self._cache_epoch
             candidate_records = self._cached_active_records
-            # A correction may also have aged out of the warm index. Re-read
-            # bounded matches so we never reuse text from a prior search after
-            # a forget/erase. Discard them on the same epoch check as the pool.
+            # A correction may also have aged out of the warm index. What the
+            # search itself read is reused only under the same watermark and
+            # epoch, so never after a forget or an erase.
             outside: dict[str, MemoryRecord] = {}
             if self._pool_truncated:
                 for text in dict.fromkeys(texts):
@@ -2005,23 +2074,11 @@ class HybridMemoryRuntime:
         return record
 
     async def apply(self, plan: CognitivePlan | ValidatedPlan) -> PlanApplyReceipt:
-        """Freshly validate and apply a remember-only cognitive plan.
-
-        The memories are written in one store transaction; the ``derived_from``
-        lineage edges for proposals that name sources are then written in a
-        second, short transaction (the store API has no "write memories and
-        relations" primitive). A lineage failure therefore raises after the
-        memories committed: the receipt is not returned, and a retry with the
-        same plan inserts the proposals again because they carry no idempotency
-        key. Re-validate against the store before retrying.
-        """
+        """Write proposals and their lineage together with the active-source check."""
         validated_plan = _freshly_validate(self._scope, plan)
         records = await self._memory.remember_many_with_active_sources(
             _plan_writes(validated_plan),
             source_memory_ids=_plan_source_ids(validated_plan),
-        )
-        await _record_plan_lineage_async(
-            self._memory, self._scope, records, validated_plan.plan.proposals
         )
         self._invalidate_projections()
         return PlanApplyReceipt(
@@ -2039,6 +2096,7 @@ class HybridMemoryRuntime:
             self._embedding_cache.clear()
         self._period_index.close()
         self._temporal_pool_cache.clear()
+        self._stored_matches.clear()
         self._fts_index.close()
         if self._owns_projection_store and self._projection_store is not None:
             self._projection_store.close()
@@ -2080,6 +2138,7 @@ class SyncHybridMemoryRuntime:
         projection_store: ScopedProjectionStore | None = None,
         persist_projections: bool = False,
         owns_projection_store: bool = False,
+        time_zone: tzinfo | None = None,
     ) -> None:
         if not isinstance(memory, SyncAgentMemory):
             raise TypeError("memory must be a SyncAgentMemory")
@@ -2101,6 +2160,7 @@ class SyncHybridMemoryRuntime:
             projection_store=projection_store,
             persist_projections=persist_projections,
             owns_projection_store=owns_projection_store,
+            time_zone=time_zone,
         )
         self._scope = scope
 
@@ -2124,6 +2184,7 @@ class SyncHybridMemoryRuntime:
         projection_store: ScopedProjectionStore | None = None,
         persist_projections: bool = False,
         owns_projection_store: bool = False,
+        time_zone: tzinfo | None = None,
     ) -> "SyncHybridMemoryRuntime":
         memory = SyncAgentMemory.open(path, scope=scope)
         try:
@@ -2144,6 +2205,7 @@ class SyncHybridMemoryRuntime:
                 projection_store=projection_store,
                 persist_projections=persist_projections,
                 owns_projection_store=owns_projection_store,
+                time_zone=time_zone,
             )
         except BaseException:
             memory.close()

@@ -58,6 +58,12 @@ def _mcp_wire(
     return asyncio.run(run())
 
 
+def _header(reply: dict[str, Any]) -> str:
+    """Return the line with the fields of a framed ``memory_get`` answer."""
+    assert "structuredContent" not in reply
+    return str(reply["content"][0]["text"].splitlines()[1])
+
+
 def test_compact_render_uses_short_hex_ids_adaptive_dates_and_preserves_ties() -> None:
     id1 = "a1b2c3d4" + "0" * 24
     id2 = "a1b2c3d4" + "1" * 24  # 8-char collision -> auto-widens to 10 chars
@@ -127,7 +133,7 @@ def test_prefix_resolution_exact_scope_fail_closed_and_auto_widening(
     # 1. Unique 8-char prefix resolves in bound scope; full ID returned.
     got = _mcp_wire(db, "memory_get", {"memory_id": rec1.id[:8]})
     assert got["isError"] is False
-    assert got["structuredContent"]["id"] == rec1.id
+    assert _header(got).startswith(f"[memory] {rec1.id} ")
 
     # 2. Cross-scope prefix NEVER resolves or leaks foreign scope existence.
     cross = _mcp_wire(db, "memory_get", {"memory_id": foreign.id[:8]})
@@ -170,7 +176,7 @@ def test_prefix_resolution_exact_scope_fail_closed_and_auto_widening(
     # Longer 10-char prefix resolves unambiguously.
     resolved_a = _mcp_wire(col_db, "memory_get", {"memory_id": shared + "00"})
     assert resolved_a["isError"] is False
-    assert resolved_a["structuredContent"]["id"] == id_a
+    assert _header(resolved_a).startswith(f"[memory] {id_a} ")
 
     # Compact search over colliding scope emits widened 10-char handles, never 8-char.
     search_wire = _mcp_wire(col_db, "memory_search", {"query": "Atlas port"})
@@ -181,7 +187,7 @@ def test_prefix_resolution_exact_scope_fail_closed_and_auto_widening(
     # 5. All-'f' prefix boundary resolves cleanly without overflow.
     got_f = _mcp_wire(col_db, "memory_get", {"memory_id": "ffffffff"})
     assert got_f["isError"] is False
-    assert got_f["structuredContent"]["id"] == id_f
+    assert _header(got_f).startswith(f"[memory] {id_f} ")
 
 
 @pytest.mark.parametrize(
@@ -247,7 +253,7 @@ def test_an_exact_short_id_is_found_among_longer_ids_that_start_with_it(
             mem.resolve_id_prefix(exact + "0")
     got = _mcp_wire(db, "memory_get", {"memory_id": exact})
     assert got["isError"] is False
-    assert got["structuredContent"]["id"] == exact
+    assert _header(got).startswith(f"[memory] {exact} ")
 
 
 def test_core_schema_tightening_and_tool_documentation(tmp_path: Path) -> None:
@@ -606,7 +612,9 @@ def test_a_long_history_shows_the_current_value_and_says_what_it_leaves_out(
             ids.append(record.id)
 
     def chain_of(version: int) -> list[dict[str, Any]]:
-        reply = _mcp_wire(db, "memory_history", {"memory_id": ids[version]})
+        reply = _mcp_wire(
+            db, "memory_history", {"memory_id": ids[version]}, response_format="full"
+        )
         chain: list[dict[str, Any]] = json.loads(reply["content"][0]["text"])[
             "revision_chain"
         ]
@@ -678,7 +686,9 @@ def test_a_change_names_what_was_derived_from_an_earlier_value(
             third = await replace(second, "Port is 3000.", 2)
             await call("revalidate", memory_id=note["id"])
             before = await call("get", memory_id=note["id"])
-            assert before["source_revised_since_derivation"] is False
+            # Checked, and nothing to report.
+            assert "source_revised_since_derivation" not in before
+            assert "source_revision_checked" not in before and before["revalidated"]
 
             details = {
                 "supersede": {"content": "Port is 4000."},

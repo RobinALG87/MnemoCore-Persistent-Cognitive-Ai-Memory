@@ -1,4 +1,4 @@
-"""Interactive Gradio Space demo for MnemoCore v7.0.0.
+"""Interactive Gradio Space demo for MnemoCore.
 
 All demo state and handler functions are pure Python (no top-level Gradio
 import) so they can be unit-tested offline without installing ``gradio``.
@@ -459,96 +459,74 @@ def handle_asi06_and_erasure(
 
 
 # ---------------------------------------------------------------------------
-# Tab 4: Zero-Daemon Stdio MCP Quick Config
+# Tab 4: Install lines and MCP configurations
 # ---------------------------------------------------------------------------
 
 
 def mcp_quick_config_markdown() -> str:
-    """Return copy-paste Claude Code and OpenAI Codex MCP configs."""
-    claude_ro = json.dumps(
-        {
-            "mcpServers": {
-                "mnemocore": {
-                    "command": "mnemocore-mcp",
-                    "args": [
-                        "--db",
-                        ".mnemocore/memory.db",
-                        "--tenant",
-                        "local",
-                        "--user",
-                        "default",
-                        "--agent",
-                        "default",
-                        "--workspace",
-                        "my-project",
-                    ],
-                }
-            }
-        },
-        indent=2,
+    """Return install lines and MCP configurations to copy, the same as in the README."""
+    server = [
+        *("--from", "mnemocore==9.0.0", "python", "-I", "-m", "mnemocore", "mcp"),
+        *("--allow-write", "--admission=strict"),
+    ]
+    any_client = json.dumps(
+        {"mcpServers": {"mnemocore": {"command": "uvx", "args": server}}}, indent=2
     )
-    claude_review = json.dumps(
+    review = json.dumps(
         {
             "mcpServers": {
-                "mnemocore-review": {
+                "mnemocore_review": {
                     "command": "mnemocore-mcp",
                     "args": [
-                        "--db",
-                        ".mnemocore/memory.db",
-                        "--tenant",
-                        "local",
-                        "--user",
-                        "default",
-                        "--agent",
-                        "default",
                         "--workspace",
                         "my-project",
                         "--memory-review",
                         "assisted",
                         "--review-approved-file",
-                        ".mnemocore/review_approved_ids.txt",
+                        ".mnemocore/review-approved-ids.txt",
                     ],
                 }
             }
         },
         indent=2,
     )
-    codex_toml = """[mcp_servers.mnemocore]
-command = "mnemocore-mcp"
-args = [
-  "--db", ".mnemocore/memory.db",
-  "--tenant", "local",
-  "--user", "default",
-  "--agent", "default",
-  "--workspace", "my-project"
-]"""
-    return f"""### Install (Zero Core Dependencies)
+    return f"""### Plugin for Claude Code
+
+```bash
+claude plugin marketplace add RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory
+claude plugin install mnemocore@mnemocore
+```
+
+There are [plugins](https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory#plugins) for
+Codex, Gemini CLI and Cursor too. They only read until you turn on saving.
+
+### Any MCP client
+
+```bash
+claude mcp add -s user mnemocore "--" uvx {" ".join(server)}
+codex mcp add mnemocore "--" uvx {" ".join(server)}
+```
+
+```json
+{any_client}
+```
+
+Leave out `--allow-write` for a server that only reads. Every client uses one database,
+`~/.mnemocore/memory.db`. To keep a project apart, add `--workspace my-project`.
+
+### Command line
 
 ```bash
 pip install mnemocore
+mnemocore doctor
 ```
 
-### Claude Code — Read-Only by Default (`.mcp.json`)
+### Assisted review of stored memories
 
-Add `--allow-write --admission strict` only when you want the agent to persist new memories.
+A server of its own that can only propose changes, for the memories that you list in the file:
 
 ```json
-{claude_ro}
-```
-
-### Claude Code — Isolated Assisted Memory Review (`--memory-review assisted`)
-
-Exposes **only** the 3 proposals-only review tools (`memory_maintenance_status`, `memory_review_next`,
-`memory_review_submit`) with out-of-band ID approval and zero database mutations:
-
-```json
-{claude_review}
-```
-
-### OpenAI Codex (`config.toml`)
-
-```toml
-{codex_toml}
+{review}
 ```
 """
 
@@ -566,9 +544,9 @@ def build_app() -> Any:
         session_state = gr.State(create_demo_session)
 
         gr.Markdown(
-            f"# MnemoCore v{__version__} — Interactive Sandbox\n"
-            "Local-first, **zero-dependency**, bitemporal SQLite memory engine for AI agents. "
-            "Each browser session uses an isolated temporary SQLite database."
+            f"# MnemoCore {__version__}: Interactive Sandbox\n"
+            "Long-term memory for coding agents, in one SQLite file. "
+            "Each browser session has a temporary database of its own."
         )
 
         with gr.Tabs():
@@ -678,7 +656,7 @@ def build_app() -> Any:
                 )
                 obs_in = gr.Textbox(
                     label="New Turn Observation (optional)",
-                    value="Turn observation: release candidate passed 735 tests across Python 3.10-3.12.",
+                    value="Turn observation: the release candidate passed its tests on Python 3.10 to 3.13.",
                 )
                 cache_btn = gr.Button("Compile Next Turn", variant="primary")
                 cache_metrics = gr.Markdown()
@@ -733,7 +711,7 @@ def build_app() -> Any:
                     outputs=[asi_out],
                 )
 
-            with gr.Tab("4. Zero-Daemon Stdio MCP Quick Config"):
+            with gr.Tab("4. Install & Connect"):
                 gr.Markdown(mcp_quick_config_markdown())
 
     return demo

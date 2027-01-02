@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -21,6 +22,8 @@ from .models import (
 from .provenance import extract_provenance
 from .sqlite_codecs import (
     _row_to_event,
+    _row_to_record,
+    _scope_from_row,
     _timestamp_from_storage,
     _timestamp_to_storage,
 )
@@ -139,6 +142,16 @@ def _build_rebuild_plan(
             records[record.id] = record
             memory_ids.add(record.id)
             prov = extract_provenance(record)
+            parents = event.payload.get("derived_from")
+            if parents:
+                if not isinstance(parents, (tuple, list)) or not all(
+                    isinstance(item, str) and item and item != record.id
+                    for item in parents
+                ):
+                    raise StorageError("Invalid batch lineage in remembered event")
+                pending_derived_edges.append(
+                    (record, event.id, created_at, tuple(parents))
+                )
             if prov is not None and prov.derived_from:
                 pending_derived_edges.append(
                     (record, event.id, created_at, prov.derived_from)
@@ -742,6 +755,61 @@ def _validate_rebuild_ownership(
         raise StorageError(
             f"Relation {invalid_relation['id']!r} is owned by another scope"
         )
+
+
+def projection_drift(connection: sqlite3.Connection, scope_key: str) -> tuple[str, ...]:
+    """Compare the live projection with the repair plan, without writing any rows.
+
+    The caller holds a read snapshot. Use a private cursor so a caller's row
+    factory survives the check. Compare lifecycle multisets, including closed
+    intervals, independently of SQLite row order.
+    """
+    path = Path("<audit>")
+    cursor = connection.cursor()
+    cursor.row_factory = sqlite3.Row
+    rows = cursor.execute(
+        "SELECT * FROM memory_events WHERE scope_key = ?", (scope_key,)
+    )
+    events = [
+        _row_to_event(path, row)
+        for row in rows
+        if row["event_type"] in _REPLAYABLE_EVENT_TYPES
+    ]
+    events.sort(key=lambda event: (event.occurred_at, event.created_at, event.id))
+    plan = _build_rebuild_plan(path, events[0].scope, events) if events else None
+    expected = plan.records if plan else {}
+    seen: set[str] = set()
+    drift: set[str] = set()
+    for row in cursor.execute(
+        "SELECT * FROM memories WHERE scope_key = ?", (scope_key,)
+    ):
+        memory_id = str(row["id"])
+        seen.add(memory_id)
+        if (
+            _row_to_record(path, row) != expected.get(memory_id)
+            or _scope_from_row(row).scope_key != scope_key
+        ):
+            drift.add(memory_id)
+    drift.update(expected.keys() - seen)
+    drift.update(
+        str(row[0])
+        for row in cursor.execute(
+            "SELECT memory_id FROM memory_commitments WHERE scope_key = ?", (scope_key,)
+        )
+        if row[0] not in seen
+    )
+    intervals = Counter(
+        tuple(row)
+        for row in cursor.execute(
+            """SELECT memory_id, scope_key, status, known_from, known_to, valid_from,
+                  valid_to, event_id, created_at FROM memory_lifecycle WHERE scope_key = ?""",
+            (scope_key,),
+        )
+    )
+    if plan:
+        intervals.subtract(tuple(row) for row in plan.lifecycles)
+    drift.update(str(interval[0]) for interval, count in intervals.items() if count)
+    return tuple(sorted(drift))
 
 
 def _rebuild(path: Path, scope: MemoryScope) -> int:

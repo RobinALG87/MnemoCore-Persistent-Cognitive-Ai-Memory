@@ -6,10 +6,8 @@ import hashlib
 import hmac
 import json
 import math
-import os
 import re
 import sqlite3
-import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -20,6 +18,7 @@ from ._util import key_to_bytes
 from .admission import AdmissionConfig, AdmissionFilter
 from .blocks import (
     _BLOCK_WRITTEN,
+    _MAX_CHAR_LIMIT,
     _append_block_journal_entry,
     _ensure_blocks_table,
     _get_block_owner,
@@ -51,6 +50,7 @@ from .models import (
 )
 from .provenance import MAX_CAVEAT_COUNT, Provenance, SourceTrust
 from .sqlite_codecs import _timestamp_from_storage, _timestamp_to_storage
+from .sqlite_relations import _RELATION_TYPE_RE, _SYSTEM_RELATION_TYPES
 from .sqlite_revision import derivation_lineage
 from .sqlite_writes import _canonical_json, _record_observation_payload
 from .tx import write_tx
@@ -58,15 +58,18 @@ from .utility import UtilityLedger
 
 BUNDLE_FORMAT = "mnemocore.portable/1"
 
-# Caveat appended to every provenance mapping imported from a bundle that no
-# signing key verified (P1-1): unsigned imports can never raise trust above
-# DERIVED_SUMMARY and are always marked as imported-untrusted.
+# Caveat on every memory imported from a bundle that no signing key verified
+# (P1-1): unsigned imports can never raise trust above DERIVED_SUMMARY and are
+# always marked as imported-untrusted.
 IMPORTED_UNTRUSTED_CAVEAT = "imported-untrusted"
+_BLOCK_MARK = f"[{IMPORTED_UNTRUSTED_CAVEAT}]"
 
 _MILLI_SENTINEL = "__mnemocore_milli__"
 # Floats that whole thousandths cannot represent exactly travel as decimal text.
 _FLOAT_SENTINEL = "__mnemocore_float__"
 _FLOAT_TEXT_RE = re.compile(r"-?\d{1,17}(?:\.\d{1,24})?(?:e[+-]?\d{1,3})?")
+# An id can hold two memory ids, as in "a:derived_from:b".
+_RELATION_ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,256}")
 _SECRET_SCAN_OVERLAP = 4_096
 _EXCLUDED_EXPORT_STATUSES = (
     MemoryStatus.FORGOTTEN.value,
@@ -697,6 +700,33 @@ def _compute_bundle_hmac(body: Mapping[str, Any], signing_key: bytes | str) -> s
     return hmac.new(key_bytes, canonical_body, hashlib.sha256).hexdigest()
 
 
+def _check_source_ids(
+    conn: sqlite3.Connection,
+    scope_key: str,
+    declared: Mapping[str, set[str]],
+    included: set[str],
+) -> None:
+    """Justify the ID exemption in the recursive secret scan."""
+    unresolved: set[str] = set()
+    for child, parents in declared.items():
+        for parent in parents:
+            if not _is_hex_32_id(parent):
+                continue
+            if parent == child:
+                raise BundleError("bundle rejected: unverifiable provenance source id")
+            if parent not in included:
+                unresolved.add(parent)
+    if unresolved:
+        unresolved.difference_update(
+            row[0]
+            for row in conn.execute(
+                "SELECT id FROM memories WHERE scope_key = ?", (scope_key,)
+            )
+        )
+        if unresolved:
+            raise BundleError("bundle rejected: unverifiable provenance source id")
+
+
 def _scan_memory_secrets(
     memories: Sequence[Mapping[str, Any]],
     decoded_metadata_by_id: Mapping[str, Mapping[str, Any]],
@@ -789,6 +819,15 @@ def export_bundle(
             )
             for mem in memories
         }
+        _check_source_ids(
+            conn,
+            scope.scope_key,
+            {
+                key: set(_provenance_sources(meta))
+                for key, meta in decoded_metadata_by_id.items()
+            },
+            exported_ids,
+        )
         _scan_exported_bundle_secrets(
             memories,
             decoded_metadata_by_id,
@@ -833,7 +872,14 @@ def export_jsonl_records(
     """Export the same memories as a bundle, keeping ordinary JSON numbers."""
     memories = _load_exportable_memories(conn, scope.scope_key)
     if not allow_secrets:
-        _scan_memory_secrets(memories, {m["id"]: m["metadata"] for m in memories})
+        metadata = {m["id"]: m["metadata"] for m in memories}
+        _check_source_ids(
+            conn,
+            scope.scope_key,
+            {key: set(_provenance_sources(meta)) for key, meta in metadata.items()},
+            set(metadata),
+        )
+        _scan_memory_secrets(memories, metadata)
     for record in memories:
         record["scope"] = _scope_payload(scope)
     return memories
@@ -944,13 +990,16 @@ def _normalize_imported_provenance(
         return replace(prov, attested=True)
     if prov.source_trust.rank > SourceTrust.DERIVED_SUMMARY.rank:
         prov = replace(prov, source_trust=SourceTrust.DERIVED_SUMMARY)
-    if len(prov.caveats) + 1 > MAX_CAVEAT_COUNT:
+    caveats = prov.caveats
+    if IMPORTED_UNTRUSTED_CAVEAT not in caveats:
+        caveats = (*caveats, IMPORTED_UNTRUSTED_CAVEAT)
+    if len(caveats) > MAX_CAVEAT_COUNT:
         raise BundleError(f"{loc}.provenance has too many caveats to mark as imported")
     return Provenance(
         source_trust=prov.source_trust,
         derived_from=prov.derived_from,
         origin=prov.origin,
-        caveats=(*prov.caveats, IMPORTED_UNTRUSTED_CAVEAT),
+        caveats=caveats,
         attested=False,
     )
 
@@ -1039,10 +1088,11 @@ def _validate_and_prepare_memories(
         # Bundle-carried provenance is never trusted verbatim: it is parsed
         # fail-closed and, for unsigned bundles, capped at DERIVED_SUMMARY with an
         # "imported-untrusted" caveat (P1-1). Signed bundles keep trust and are
-        # marked attested.
-        if "provenance" in decoded_metadata:
+        # marked attested. A record without provenance counts as external and
+        # untrusted already; an unsigned bundle has to say where it came from.
+        if "provenance" in decoded_metadata or not bundle_attested:
             decoded_metadata["provenance"] = _normalize_imported_provenance(
-                decoded_metadata["provenance"],
+                decoded_metadata.get("provenance"),
                 bundle_attested=bundle_attested,
                 loc=f"{loc}.metadata",
             ).to_dict()
@@ -1121,6 +1171,8 @@ def _validate_and_prepare_relations(
         if not isinstance(entry, Mapping):
             raise BundleError(f"{loc} must be a mapping")
         rel_id = _require_non_empty_str(entry.get("id"), f"{loc}.id")
+        if not _RELATION_ID_RE.fullmatch(rel_id):
+            raise BundleError(f"{loc}.id is not a valid relation id")
         if rel_id in seen_ids:
             raise BundleError(f"duplicate relation id {rel_id!r} in bundle")
         seen_ids.add(rel_id)
@@ -1129,6 +1181,9 @@ def _validate_and_prepare_relations(
         relation_type = _require_non_empty_str(
             entry.get("relation_type"), f"{loc}.relation_type"
         )
+        if not _RELATION_TYPE_RE.fullmatch(relation_type):
+            # The timeline shows both as they are, so neither may be free text.
+            raise BundleError(f"{loc}.relation_type is not a valid relation type")
         if not allow_secrets:
             _check_secret_string(relation_type, f"{loc}.relation_type")
         valid_from_str = _parse_optional_timestamp(
@@ -1154,6 +1209,19 @@ def _validate_and_prepare_relations(
             )
         )
     return prepared
+
+
+def _marked_block_value(value: str) -> str:
+    """Return *value* with the mark on its first line and every other line quoted.
+
+    A block has no caveats, and the session brief, the compiled context and every list
+    show its text as it is. So the mark goes into the text. Without the quotes a line
+    could pass for a heading or a standing rule of the user.
+    """
+    lines = value.splitlines()
+    if lines[:1] == [_BLOCK_MARK] and all(line.startswith("> ") for line in lines[1:]):
+        return value
+    return "\n".join((_BLOCK_MARK, *(f"> {line}" for line in lines)))
 
 
 def _validate_and_prepare_blocks(
@@ -1460,10 +1528,13 @@ def import_bundle(
     entry, relation, and block before any database write occurs.
 
     Provenance mappings inside the bundle are never trusted verbatim: without a
-    verified ``signing_key`` their trust is capped at ``DERIVED_SUMMARY`` and
-    marked with the ``imported-untrusted`` caveat; with a verified
-    ``signing_key`` trust is kept and the imported records are marked
-    ``attested``.
+    verified ``signing_key`` their trust is capped at ``DERIVED_SUMMARY``; with a
+    verified ``signing_key`` trust is kept and the imported records are marked
+    ``attested``. Every memory of an unsigned bundle carries the
+    ``imported-untrusted`` caveat; one that came without provenance gets
+    ``EXTERNAL_UNTRUSTED``, which is what it counted as before. The caveat does
+    not change a score or the order of results. It is shown with the memory, and
+    it keeps the memory apart from an identical one that lacks it.
 
     Utility aggregates, context rows, and content-free per-model decisions are
     ignored unless ``trust_ledger=True``. For legacy bundles that include
@@ -1473,8 +1544,10 @@ def import_bundle(
     An unsigned bundle may create new writable blocks (creating a ``read_only``
     block requires a verified ``signing_key``) and never overwrites an existing
     block whose content differs: such blocks are left untouched and counted in
-    ``ImportReport.blocks_skipped``. Existing records (including forgotten or
-    superseded rows) are skipped and counted in ``skipped_existing``; IDs
+    ``ImportReport.blocks_skipped``. The text of an unsigned block gets
+    ``[imported-untrusted]`` as its first line and ``> `` before every other line,
+    and its ``char_limit`` grows if that needs the room. Existing records (including
+    forgotten or superseded rows) are skipped and counted in ``skipped_existing``; IDs
     tombstoned by physical erasure in the destination scope's audit journal are
     never resurrected and are counted in ``skipped_erased``. A verified
     ``signing_key`` or an explicit
@@ -1538,6 +1611,10 @@ def import_bundle(
         )
 
     bundle_memory_ids = {rec.id for rec, *_ in prepared_memories}
+    declared_sources = {
+        rec.id: set(_provenance_sources(metadata))
+        for rec, metadata, *_ in prepared_memories
+    }
     now_str = _timestamp_to_storage(utc_now())
     imported = 0
     skipped_existing = 0
@@ -1588,6 +1665,21 @@ def import_bundle(
                 existing_scope_memory_ids.add(rec.id)
                 if str(existing_row[1]) != MemoryStatus.ACTIVE.value:
                     skipped_inactive_memory_ids.add(rec.id)
+
+        # A trusted exporter can attest to an omitted (e.g. superseded)
+        # ancestor. Unsigned imports must resolve exempt IDs locally.
+        if not allow_secrets and not bundle_attested:
+            _check_source_ids(
+                conn,
+                scope.scope_key,
+                {
+                    key: sources
+                    for key, sources in declared_sources.items()
+                    if key not in skipped_erased_memory_ids
+                    and key not in existing_scope_memory_ids
+                },
+                bundle_memory_ids - skipped_erased_memory_ids,
+            )
 
         skipped_erased_relation_ids: set[str] = set()
         for rel_id, source_id, target_id, *_ in prepared_relations:
@@ -1789,6 +1881,23 @@ def import_bundle(
         ) in prepared_relations:
             if rel_id in skipped_erased_relation_ids:
                 continue
+            # Only the write that made a memory says what it came from or replaced. A
+            # bundle that adds that to a memory from before could have it erased:
+            # erase takes along what such a relation ties to the erased memory.
+            if relation_type in _SYSTEM_RELATION_TYPES:
+                # Only active snapshots travel in a bundle. Two active rows
+                # cannot be a supersession. An unsigned edge alone must never
+                # assert lineage, even between two freshly imported rows.
+                if (
+                    relation_type != "derived_from"
+                    or source_id == target_id
+                    or source_id not in memory_event_ids
+                    or (
+                        not bundle_attested
+                        and target_id not in declared_sources[source_id]
+                    )
+                ):
+                    continue
             existing_rel = conn.execute(
                 "SELECT 1 FROM memory_relations WHERE id = ?",
                 (rel_id,),
@@ -1856,6 +1965,15 @@ def import_bundle(
             updated_at,
             owner,
         ) in prepared_blocks:
+            as_sent = (value, char_limit)
+            # A cleared block says nothing, so there is nothing to mark.
+            if not bundle_attested and (value + description).strip():
+                value = _marked_block_value(value)
+                char_limit = max(char_limit, len(value))
+                if char_limit > _MAX_CHAR_LIMIT:
+                    raise BundleError(
+                        f"block {label!r} is too long to mark as imported"
+                    )
             existing_block = conn.execute(
                 """
                 SELECT value, description, char_limit, read_only, version
@@ -1918,9 +2036,9 @@ def import_bundle(
                 continue
 
             same_content = (
-                str(existing_block[0]) == value
+                (str(existing_block[0]), int(existing_block[2]))
+                in (as_sent, (value, char_limit))
                 and str(existing_block[1]) == description
-                and int(existing_block[2]) == char_limit
                 and bool(existing_block[3]) == read_only
             )
             if same_content:
@@ -2103,24 +2221,11 @@ def import_bundle(
     )
 
 
-def _current_windows_user_sid() -> str:
-    """Resolve the current process token user SID via Win32 advapi32."""
-    from ._portable_acl import _current_windows_user_sid as _resolve_sid
-
-    return _resolve_sid(error_cls=BundleError)
-
-
 def restrict_bundle_file_permissions(path: Path) -> None:
     """Restrict an exported bundle file to the current user only."""
     from ._portable_acl import restrict_bundle_file_permissions as _restrict_acl
 
-    _restrict_acl(
-        path,
-        error_cls=BundleError,
-        sid_resolver=_current_windows_user_sid,
-        run_fn=subprocess.run,
-        os_mod=os,
-    )
+    _restrict_acl(path, error_cls=BundleError)
 
 
 __all__ = [

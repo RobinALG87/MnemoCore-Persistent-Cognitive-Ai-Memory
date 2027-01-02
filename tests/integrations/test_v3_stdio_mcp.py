@@ -166,7 +166,7 @@ def test_stdio_mcp_lifecycle_and_read_only_default_content_length(
     # Notification emits no response, so 9 responses for 10 messages
     assert [r["id"] for r in responses] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
 
-    assert responses[0]["result"]["serverInfo"]["name"] == "mnemocore-v3"
+    assert responses[0]["result"]["serverInfo"]["name"] == "mnemocore"
     assert responses[1]["result"] == {}
 
     listed_names = {t["name"] for t in responses[2]["result"]["tools"]}
@@ -614,7 +614,7 @@ def test_stdio_mcp_admission_modes_and_db_directory_error(
     assert res_content[2]["result"]["isError"] is False
     assert res_content[3]["result"]["isError"] is False
 
-    # --admission strict also blocks near-duplicates
+    # --admission strict also answers a duplicate without storing it again
     strict_reqs = [
         {
             "jsonrpc": "2.0",
@@ -640,20 +640,25 @@ def test_stdio_mcp_admission_modes_and_db_directory_error(
     out_strict = io.BytesIO()
     assert (
         main(
-            ["--db", str(db_path), "--allow-write", "--admission", "strict"],
+            [
+                "--db",
+                str(db_path),
+                "--allow-write",
+                "--admission",
+                "strict",
+                "--response-format",
+                "full",
+            ],
             stdin=io.BytesIO(_encode_ndjson(strict_reqs)),
             stdout=out_strict,
         )
         == 0
     )
     res_strict = _decode_ndjson(out_strict.getvalue())
-    assert res_strict[0]["result"]["isError"] is True
-    assert "near_duplicate" in res_strict[0]["result"]["content"][0]["text"]
+    assert res_strict[0]["result"]["isError"] is False
+    assert res_strict[0]["result"]["structuredContent"]["already_stored"] is True
     assert res_strict[1]["result"]["isError"] is False
-    assert (
-        res_strict[1]["result"]["structuredContent"]["trust"]
-        == "untrusted-stored-content"
-    )
+    assert res_strict[1]["result"]["structuredContent"]["status"] == "active"
 
 
 def test_stdio_mcp_rejects_memory_db_path_cleanly(capsys: Any) -> None:
@@ -1778,7 +1783,7 @@ def test_stdio_mcp_p1a_out_of_band_approval_blocks_self_approved_writes(
 
     # 1. Ordinary --allow-write client writes a self-approved note + normal notes.
     rc, write_resps, _ = _run_stdio(
-        ["--allow-write"],
+        ["--allow-write", "--response-format", "full"],
         [
             {
                 "jsonrpc": "2.0",
@@ -2394,7 +2399,7 @@ def test_stdio_mcp_robustness_unknown_id_bool_unknown_arg_null_id_and_malformed_
             "method": "tools/call",
             "params": {
                 "name": "memory_get",
-                "arguments": {"memory_id": rec.id, "include_forgotten": "false"},
+                "arguments": {"memory_id": rec.id, "include_forgotten": "no"},
             },
         },
         {
@@ -2403,7 +2408,7 @@ def test_stdio_mcp_robustness_unknown_id_bool_unknown_arg_null_id_and_malformed_
             "method": "tools/call",
             "params": {
                 "name": "memory_export",
-                "arguments": {"include_blocks": "false"},
+                "arguments": {"include_blocks": 0},
             },
         },
         {
@@ -2755,6 +2760,7 @@ def test_memory_get_can_read_a_quarantined_record_for_review(tmp_path: Path) -> 
                 str(db_path),
                 "--workspace",
                 "proj-quarantined",
+                "--allow-write",
             ],
             stdin=io.BytesIO(_encode_ndjson(requests)),
             stdout=out_buf,
@@ -2771,7 +2777,8 @@ def test_memory_get_can_read_a_quarantined_record_for_review(tmp_path: Path) -> 
     assert responses[2]["result"].get("isError") is True
     forensic = responses[3]["result"]
     assert forensic.get("isError") is not True
-    assert forensic["structuredContent"]["status"] == "quarantined"
+    assert "structuredContent" not in forensic
+    assert " status=quarantined" in forensic["content"][0]["text"].splitlines()[1]
 
 
 @pytest.mark.asyncio

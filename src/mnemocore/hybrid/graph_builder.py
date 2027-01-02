@@ -1183,15 +1183,6 @@ class ScopedGraphIndex:
             self._hydrate_if_needed()
             return self._edges_cache
 
-    def has_watermark(self, watermark: tuple[int, int, str] | None) -> bool:
-        with self._lock:
-            self._hydrate_if_needed()
-            return (
-                watermark is not None
-                and self._persisted_watermark is not None
-                and self._persisted_watermark == watermark
-            )
-
     def sync_records(
         self,
         records: Iterable[MemoryRecord],

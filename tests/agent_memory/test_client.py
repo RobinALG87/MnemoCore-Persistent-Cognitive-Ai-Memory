@@ -545,8 +545,11 @@ async def test_session_finish_is_idempotent(tmp_path):
     async with await AgentMemory.open(tmp_path / "memory.db", scope=scope) as memory:
         session = await memory.start_session(goal="Complete a task")
 
-        first = await session.finish(outcome="success", reward=1.0)
-        second = await session.finish(outcome="success", reward=1.0)
+        first, second = await asyncio.gather(
+            session.finish(outcome="success", reward=1.0),
+            session.finish(outcome="success", reward=1.0),
+        )
+        assert await session.finish() == first
 
         assert second == first
         assert await session.list(kind=MemoryKind.EPISODE) == [first]

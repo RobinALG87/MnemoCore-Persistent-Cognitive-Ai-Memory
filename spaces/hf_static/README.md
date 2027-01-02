@@ -6,7 +6,7 @@ colorTo: blue
 sdk: static
 pinned: false
 license: mit
-short_description: Interactive demo for MnemoCore v8.4.0 zero-dep SQLite memory
+short_description: Try the ideas in MnemoCore 9.0.0, local agent memory
 tags:
   - agent-memory
   - ai-agents
@@ -17,12 +17,43 @@ tags:
   - zero-dependency
 ---
 
-# MnemoCore Interactive Playground (`v8.4.0`)
+# MnemoCore Interactive Playground
 
-Browser-based interactive playground demonstrating **MnemoCore** — a local-first, zero-dependency, bitemporal SQLite memory engine for AI agents (`dependencies = []`) with explicit `source_revisions_checked` status, first-class bitemporal relations, a persistent reviewed-proposal queue, traceable source-state ingestion, and opt-in Nordic tokenization.
+A page that shows the ideas in **[MnemoCore 9.0.0](https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory)**: long-term memory for coding agents, in one SQLite file. It is a simulation in JavaScript. It runs in your browser and sends nothing anywhere. Install the package for the real thing.
 
-- **Install**: `pip install "mnemocore>=8.4.0"` · `uvx --from mnemocore mnemocore-mcp`
-- **GitHub**: [RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory](https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory)
-- **PyPI**: [pypi.org/project/mnemocore/8.4.0](https://pypi.org/project/mnemocore/8.4.0/)
-- **Model Mirror**: [huggingface.co/Granis87/MnemoCore](https://huggingface.co/Granis87/MnemoCore)
-- **Eval Dataset**: [huggingface.co/datasets/Granis87/agent-memory-security-eval](https://huggingface.co/datasets/Granis87/agent-memory-security-eval)
+## Install
+
+```bash
+claude plugin marketplace add RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory
+claude plugin install mnemocore@mnemocore
+```
+
+There are plugins for Codex, Gemini CLI and Cursor too. For any other MCP client:
+
+```json
+{
+  "mcpServers": {
+    "mnemocore": {
+      "command": "uvx",
+      "args": [
+        "--from", "mnemocore==9.0.0", "python", "-I", "-m", "mnemocore", "mcp",
+        "--allow-write", "--admission=strict"
+      ]
+    }
+  }
+}
+```
+
+For the command line and Python:
+
+```bash
+pip install mnemocore
+mnemocore doctor
+```
+
+Everything uses one database, `~/.mnemocore/memory.db`, unless `--db` or `MNEMOCORE_DB` names another. Leave out `--allow-write` for a server that only reads.
+
+- **Guide and limits:** [README](https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory#readme)
+- **PyPI:** [pypi.org/project/mnemocore](https://pypi.org/project/mnemocore/)
+- **Mirror of this project:** [huggingface.co/Granis87/MnemoCore](https://huggingface.co/Granis87/MnemoCore)
+- **Test data:** [huggingface.co/datasets/Granis87/agent-memory-security-eval](https://huggingface.co/datasets/Granis87/agent-memory-security-eval)

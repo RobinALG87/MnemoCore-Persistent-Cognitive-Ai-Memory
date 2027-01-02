@@ -436,10 +436,10 @@ async def _imported_without_parent(tmp_path: Path) -> tuple[Path, dict[str, str]
         )
         checklist = await memory.remember_derived(NOTE, source_memory_ids=[handoff.id])
         await memory.supersede(fact.id, "Atlas listens on 9090.", effective_at=clock())
-        bundle = await memory.export_bundle()
+        bundle = await memory.export_bundle(signing_key=b"bundle-key")
     target_db = tmp_path / "target.db"
     async with await AgentMemory.open(target_db, scope=SCOPE) as imported:
-        await imported.import_bundle(bundle)
+        await imported.import_bundle(bundle, signing_key=b"bundle-key")
     return target_db, {
         "fact": fact.id,
         "handoff": handoff.id,

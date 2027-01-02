@@ -5,8 +5,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "mnemocore-v3 recall-hook --db ~/.mnemocore/memory.db --tenant local --user default --agent default --max-chars 6000",
-            "timeout": 10
+            "command": "mnemocore recall-hook; exit 0",
+            "timeout": 30
           }
         ]
       }

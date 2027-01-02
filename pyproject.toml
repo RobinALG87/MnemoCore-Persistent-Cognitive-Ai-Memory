@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "mnemocore"
 dynamic = ["version"]
-description = "MnemoCore - Local-first, zero-dependency, bitemporal SQLite memory engine, CLI, and MCP server for AI agents."
+description = "Local long-term memory for coding agents in one SQLite file: MCP server, command line and Python library, without dependencies."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -26,6 +26,7 @@ keywords = [
     "claude-code",
     "codex",
     "cursor",
+    "gemini-cli",
     "owasp",
     "asi06",
     "provenance",
@@ -100,9 +101,11 @@ PyPI = "https://pypi.org/project/mnemocore/"
 HuggingFace = "https://huggingface.co/Granis87/MnemoCore"
 
 [project.scripts]
+mnemocore = "mnemocore.__main__:main"
 mnemocore-mcp = "mnemocore.mcp.v3_stdio:main"
-mnemocore-v3 = "mnemocore.cli.v3_cli:main"
-mnemocore-cli = "mnemocore.cli.v3_cli:main"
+# Aliases of `mnemocore`, kept for existing hooks and scripts.
+mnemocore-v3 = "mnemocore.__main__:main"
+mnemocore-cli = "mnemocore.__main__:main"
 
 [tool.hatch.version]
 path = "src/mnemocore/_version.py"
@@ -114,30 +117,36 @@ packages = ["src/mnemocore"]
 [tool.hatch.build.targets.sdist]
 # An explicit, complete list: a source distribution must build, run the
 # documented test suite, and resolve every link the README points at. The root
-# manifests and the two workflow files are included because `tests/deployment`
+# manifests and workflows are included because `tests/deployment`
 # and `tests/integrations` read them, so an unpacked sdist can run the suite
 # it ships (`python scripts/ops/check_links.py` and `pytest tests/deployment`
 # both pass from the extracted tree).
+# Anchor every pattern to avoid picking up nested checkouts or build trees.
 include = [
-    "src/",
-    "tests/",
-    "benchmarks/",
-    "scripts/",
-    "docs/",
-    "examples/",
-    "integrations/",
-    "spaces/",
-    ".github/workflows/",
-    "CHANGELOG.md",
-    "CONTRIBUTING.md",
-    "LICENSE",
-    "README.md",
-    "ROADMAP.md",
-    "SECURITY.md",
-    "glama.json",
-    "pyproject.toml",
-    "server.json",
-    "smithery.yaml",
+    "/src/",
+    "/tests/",
+    "/benchmarks/",
+    "/scripts/",
+    "/docs/",
+    "/examples/",
+    "/integrations/",
+    "/spaces/",
+    "/.github/workflows/",
+    "/.agents/",
+    "/.claude-plugin/",
+    "/plugins/",
+    "/hooks/",
+    "/gemini-extension.json",
+    "/CHANGELOG.md",
+    "/CONTRIBUTING.md",
+    "/LICENSE",
+    "/README.md",
+    "/ROADMAP.md",
+    "/SECURITY.md",
+    "/glama.json",
+    "/pyproject.toml",
+    "/server.json",
+    "/smithery.yaml",
 ]
 
 # ── Pytest ─────────────────────────────────────────────────────────────────────
@@ -148,6 +157,9 @@ python_classes = ["Test*"]
 python_functions = ["test_*"]
 addopts = "-v --tb=short"
 asyncio_mode = "auto"
+filterwarnings = [
+    "ignore:Using `httpx` with `starlette\\.testclient` is deprecated:UserWarning:fastapi\\.testclient",
+]
 
 # ── Coverage ───────────────────────────────────────────────────────────────────
 # Single source of truth (the former .coveragerc was removed). fail_under is

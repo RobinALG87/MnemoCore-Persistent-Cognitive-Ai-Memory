@@ -20,7 +20,6 @@ from mnemocore.hybrid.fts_index import ScopedFTSIndex
 from mnemocore.hybrid.retrieval import (
     AbstentionConfig,
     BinaryHDV,
-    DeterministicHybridRetriever,
     HybridRetriever,
     evaluate_abstention,
     informative_query_coverage,
@@ -148,9 +147,7 @@ def test_vector_cache_gives_exact_parity_and_reuses_vectors_across_queries(
     ]
 
     retriever = HybridRetriever(fusion_mode=fusion_mode)
-    det_retriever = DeterministicHybridRetriever()
     cache = ScopedHDVCache(scope)
-    det_cache = ScopedHDVCache(scope)
 
     queries = [
         "Beacon API gateway TLS port 8443",
@@ -169,10 +166,6 @@ def test_vector_cache_gives_exact_parity_and_reuses_vectors_across_queries(
             )
             assert cached == uncached
 
-            det_uncached = det_retriever.retrieve(req, records)
-            det_cached = det_retriever.retrieve(req, records, vector_cache=det_cache)
-            assert det_cached == det_uncached
-
             if idx == 0:
                 assert cache.stats().misses == 3
                 assert cache.stats().hits == 0
@@ -181,13 +174,11 @@ def test_vector_cache_gives_exact_parity_and_reuses_vectors_across_queries(
                 assert cache.stats().misses == 3
                 assert cache.stats().hits == 3 * idx
 
-    # Foreign cache scope raises ExactScopeError on both retrievers.
+    # Foreign cache scope raises ExactScopeError.
     foreign_cache = ScopedHDVCache(foreign)
     req = RetrievalRequest(scope=scope, query="Beacon TLS", limit=5)
     with pytest.raises(ExactScopeError):
         retriever.retrieve_with_abstention(req, records, vector_cache=foreign_cache)
-    with pytest.raises(ExactScopeError):
-        det_retriever.retrieve(req, records, vector_cache=foreign_cache)
 
 
 def test_vector_cache_sync_with_forget_and_supersede(tmp_path) -> None:
@@ -357,25 +348,28 @@ def test_scoped_hdv_cache_token_sets_share_vector_lifecycle() -> None:
     assert "replication" in cache.get_or_tokenize(revised, tokenize=counting_tokenize)
     assert calls == 4
 
+    def with_tokens() -> set[str]:
+        return {mid for mid, entry in cache._entries.items() if entry[4] is not None}
+
     # invalidate drops the token set together with the vector.
     cache.invalidate("m1")
-    assert "m1" not in cache._token_sets
+    assert "m1" not in with_tokens()
 
     # LRU eviction of a vector also evicts its token set.
     for record in (r2, r3):
         cache.get_or_encode(record)
         cache.get_or_tokenize(record, tokenize=counting_tokenize)
     cache.get_or_encode(r1)
-    assert set(cache._token_sets) == {"m3"}
+    assert with_tokens() == {"m3"}
 
     # sync_with prunes token sets of records that are no longer active.
     cache.sync_with([r1])
-    assert cache._token_sets == {}
+    assert with_tokens() == set()
 
     cache.get_or_tokenize(r1, tokenize=counting_tokenize)
-    assert set(cache._token_sets) == {"m1"}
+    assert with_tokens() == {"m1"}
     cache.clear()
-    assert cache._token_sets == {}
+    assert with_tokens() == set()
 
 
 def test_cached_lexical_scores_equal_uncached_lexical_similarity() -> None:

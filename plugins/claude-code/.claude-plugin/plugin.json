@@ -1,0 +1,43 @@
+{
+  "name": "mnemocore",
+  "version": "9.0.0",
+  "description": "Local long-term memory for coding agents: one SQLite file on your machine. Read-only until you turn on saving.",
+  "author": {
+    "name": "RobinALG87",
+    "url": "https://github.com/RobinALG87"
+  },
+  "homepage": "https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory",
+  "repository": "https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory",
+  "license": "MIT",
+  "keywords": [
+    "memory",
+    "sqlite",
+    "mcp",
+    "local-first"
+  ],
+  "displayName": "MnemoCore",
+  "userConfig": {
+    "allow_write": {
+      "type": "boolean",
+      "title": "Let Claude save memories",
+      "description": "Off: Claude can only search. On: Claude can also add, correct and forget memories.",
+      "default": false
+    }
+  },
+  "mcpServers": {
+    "mnemocore": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "mnemocore==9.0.0",
+        "python",
+        "-I",
+        "-m",
+        "mnemocore",
+        "mcp",
+        "--admission=strict",
+        "--allow-write=${user_config.allow_write}"
+      ]
+    }
+  }
+}

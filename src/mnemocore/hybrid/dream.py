@@ -77,15 +77,10 @@ MAX_PROPOSALS_PER_RESPONSE = 32
 MAX_OUTPUT_TOKENS_PER_CLUSTER = 160
 MAX_CACHE_ENTRIES = 4_096
 _MAX_JSON_DECODE_ATTEMPTS = 32
-CHARS_PER_TOKEN = 4
 SCHEMA_VERSION = 1
 
 PROPOSAL_OPS = frozenset({"merge", "summarize", "supersede", "caveat"})
 _GROUNDED_OPS = frozenset({"merge", "summarize", "supersede"})
-CONFLICT_REASONS = frozenset(
-    {"numeric_slot_mismatch", "value_token_mismatch", "negation_mismatch"}
-)
-
 PROPOSAL_SCHEMA_HINT = (
     '{"proposals":[{"op":"merge|summarize|supersede|caveat",'
     '"target_ids":["<id>"],"text":"<consolidated note>","confidence":0.0}]}'
@@ -1539,7 +1534,6 @@ def run_dream(
 
 
 __all__ = [
-    "CONFLICT_REASONS",
     "DEFAULT_BATCH_SIZE",
     "DEFAULT_MAX_CLUSTERS",
     "DEFAULT_MAX_COMPARISONS",

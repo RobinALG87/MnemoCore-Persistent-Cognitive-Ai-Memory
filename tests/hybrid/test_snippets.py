@@ -15,14 +15,49 @@ from hypothesis import strategies as st
 from mnemocore.hybrid.snippets import (
     ELLIPSIS,
     excerpt,
+    focus_passages,
     page_end,
     query_terms,
     share_passages,
-    shared_words,
     telling_words,
 )
 
 _FILLER = "nothing of interest happened during this step of the run. " * 60
+
+
+@pytest.mark.parametrize("line_break", ["\n", "\r\n", "\\n"])
+def test_excerpt_of_removed_call_includes_its_replacement(line_break: str) -> None:
+    old = "- send_now(queue, backoff=with_retry)"
+    new = "+ dispatch(queue, channel=primary_queue)"
+    pair = line_break.join((old, new))
+    text = line_break.join(("@@ -19 +19 @@", pair, _FILLER))
+    query = "send_now backoff with_retry"
+    [shown] = share_passages([text], [query], 89, guarantee_top=1)
+    assert pair in shown
+    assert len(shown) <= 89
+    spans, _ = focus_passages(text, query, 174)
+    assert any(pair in text[start:end] for start, end in spans)
+    assert sum(end - start for start, end in spans) <= 174
+
+
+def test_replacement_at_end_is_not_confused_with_a_later_revert() -> None:
+    removed = "- route(job, retry=3)\n+ route(job)"
+    restored = "- route(job)\n+ route(job, retry=1)"
+    log = f"@@ -10 +10 @@\n{removed}\n{_FILLER}\n@@ -12 +12 @@\n{restored}"
+    spans, _ = focus_passages(log, "route job retry", 180)
+    evidence = [log[start:end] for start, end in spans]
+    assert any(removed in part for part in evidence)
+    assert any(restored in part for part in evidence)
+
+
+@pytest.mark.parametrize(
+    "lines", ["- a\n- b\n+ c", "- a\n+ b\n+ c", "- a\n+ " + _FILLER]
+)
+def test_no_single_replacement_for_partial_or_oversized_hunks(lines: str) -> None:
+    from mnemocore.hybrid.snippets import _replacements
+
+    assert not list(_replacements("@@ -1,2 +1,2 @@\n" + lines, 95))
+    assert not list(_replacements("- plain list\n+ more text", 95))
 
 
 @pytest.mark.parametrize("before, after", [(1, 9), (5, 5), (9, 1)])
@@ -509,9 +544,9 @@ def test_a_question_of_only_common_words_shows_where_they_stand() -> None:
     assert "38.5" in shown
 
 
-def test_common_words_are_not_counted_as_shared() -> None:
-    assert shared_words("Who is it? It is what it is.", "who is it") == 0
-    assert shared_words("Who has the kiln key?", "who has the kiln key") == 2
+def test_common_words_do_not_say_what_a_query_is_about() -> None:
+    assert telling_words("who is it") == set()
+    assert telling_words("who has the kiln key") == {"kiln", "key"}
 
 
 @pytest.mark.parametrize("asked", ["NFC", "NFD"])
@@ -623,7 +658,6 @@ def test_hindi_devanagari_matras_keep_words_intact() -> None:
     assert "5432" in excerpt(text, [query], 160)
     (shown,) = share_passages([text], [query], 400)
     assert "5432" in shown
-    assert shared_words(text, query) == 2
 
 
 def test_vocalized_hebrew_and_arabic_match_plain_text_both_ways() -> None:
@@ -637,8 +671,6 @@ def test_vocalized_hebrew_and_arabic_match_plain_text_both_ways() -> None:
     assert "8080" in excerpt(he_text_plain, [he_voc], 160)
     assert "8080" in share_passages([he_text_voc], [he_plain], 400)[0]
     assert "8080" in share_passages([he_text_plain], [he_voc], 400)[0]
-    assert shared_words(he_text_voc, he_plain) == 3
-    assert shared_words(he_text_plain, he_voc) == 3
 
     ar_voc = "مَرْحَبًا قَاعِدَةُ الْبَيَانَاتِ"
     ar_plain = "مرحبا قاعدة البيانات"
@@ -650,8 +682,6 @@ def test_vocalized_hebrew_and_arabic_match_plain_text_both_ways() -> None:
     assert "9090" in excerpt(ar_text_plain, [ar_voc], 160)
     assert "9090" in share_passages([ar_text_voc], [ar_plain], 400)[0]
     assert "9090" in share_passages([ar_text_plain], [ar_voc], 400)[0]
-    assert shared_words(ar_text_voc, ar_plain) == 2
-    assert shared_words(ar_text_plain, ar_voc) == 2
 
 
 _PADDING = "".join(
@@ -767,9 +797,9 @@ def test_a_long_word_that_grows_when_taken_apart_takes_little_time() -> None:
     def _run(repeats: int) -> float:
         text = "kiln firing " + "\ufdfa" * repeats
         start = time.perf_counter()
-        found = shared_words(text, "the firing temperature of the kiln")
+        spans, _ = focus_passages(text, "the firing temperature of the kiln", 400)
         elapsed = time.perf_counter() - start
-        assert found == 2
+        assert spans[0][0] == 0
         return elapsed
 
     _run(200)
@@ -1084,3 +1114,15 @@ def test_share_passages_rejected_limit_passage_does_not_demote_identical_peer() 
     )
     assert "value=4200" in out[1]
     assert out[2] == ""
+
+
+def test_compound_path_survives_length_changing_lowercase_characters() -> None:
+    from mnemocore.hybrid.snippets import _locate
+
+    text = "İstanbul note. Check src/billing.py for retry. " + "filler words " * 25
+    marks, _ = _locate(
+        text, [["src billing py", "src", "billing", "py", "retry"]], nordic=False
+    )
+    assert any(term == "src billing py" for _, _, term in marks)
+    shown = excerpt(text, "src/billing.py retry", 120)
+    assert "src/billing.py" in shown

@@ -6,6 +6,7 @@ Security fixes land on `main` and ship in the next patch release.
 
 | Version | Supported |
 | --- | --- |
+| 9.x | Yes |
 | 8.x | Yes |
 | 7.x | Yes |
 | 6.2.x | Security fixes only, until the next minor release |
@@ -60,7 +61,7 @@ by mode, and `verify_chain()` reports which mode it ran in via the result's
 ## Content commitments (`verify_commitments()`)
 
 - `verify_commitments()` (store, `AgentMemory`, `SyncAgentMemory`, and
-  `mnemocore-v3 verify`) recomputes every memory's salted `content_hash` and
+  `mnemocore verify`) recomputes every memory's salted `content_hash` and
   `metadata_hash` from the stored salt and row, and compares the commitment with
   the earliest journal entry that minted it since the memory's last erasure
   (only `remembered`/`superseded` entries anchor; forget, quarantine and
@@ -82,7 +83,7 @@ by mode, and `verify_chain()` reports which mode it ran in via the result's
   `block_checked_count` / `block_unanchored_labels` for blocks written before
   this rule existed, e.g. by `import_bundle()`). Block bodies are rendered into
   every prompt, so they are treated as auditable content, not configuration.
-- `mnemocore-v3 verify` prints `{"chain": ..., "commitments": ...}` and exits
+- `mnemocore verify` prints `{"chain": ..., "commitments": ...}` and exits
   `0` only if both the chain and the commitments are valid.
 - **Same limit as the unkeyed chain.** Without `hmac_key`, the chain and the
   commitments protect against accidents and corruption, not against an attacker
@@ -99,13 +100,20 @@ by mode, and `verify_chain()` reports which mode it ran in via the result's
 - **Unsigned bundles are capped.** Without a verified `signing_key`, imported
   memories are capped at `derived_summary` trust, marked with the
   `imported-untrusted` caveat and `attested=False`; a record whose caveats would
-  overflow the cap raises `BundleError`.
+  overflow the cap raises `BundleError`. A record that carries no provenance is
+  marked too, as `external_untrusted`.
 - **Unsigned bundles cannot overwrite existing blocks or create `read_only=True` blocks.** Blocks are rendered as
   trusted frames, so an unsigned bundle may create new mutable (`read_only=False`) blocks,
   cannot create `read_only=True` blocks, and never
   overwrites an existing block whose content differs unless the caller passes
   `overwrite_blocks=True`. Skipped blocks are counted in
   `ImportReport.blocks_skipped`; an identical block is a no-op, not a skip.
+  The text of a new block starts with the line `[imported-untrusted]`, and its
+  other lines are quoted with `> `.
+- **Imported relations cannot tie older memories to a bundle.** A `supersedes` or
+  `derived_from` relation between a memory that was already stored and one in the
+  bundle is skipped, because erasing the imported memory with `cascade` would
+  erase the older one too. A relation whose id or type is free text is refused.
 - **Import-time knowledge time.** Unsigned bundle imports clamp SQLite
   `memory_lifecycle.known_from` and `memory_events.occurred_at` to
   the import time, so an untrusted bundle cannot backdate when the SQLite store
@@ -190,6 +198,16 @@ truncated. Ordinary text like `cat <<EOF`, `a << 2` and `«…»` is left alone.
 The plain-text answer is not loss-free, and it is the whole answer: a compact
 response has no `structuredContent`, since some clients would show the model
 that instead. `response_format="full"` returns exact JSON.
+
+Since 9.0 every MCP tool that returns stored text answers this way in the compact
+format, and one rule (`escape_tags()` in `agent_memory/untrusted.py`) escapes the
+tags that clients give a meaning, such as `<system-reminder>`, `</tool_result>`,
+`<invoke>`, `<user>` and `<|im_start|>`, in MCP answers, the recall hook,
+`session-brief`, `compile-context` and `suggest-update`. Other tags are left as
+written. `response_format="full"` and the Python API return stored text unescaped:
+escape it before a model reads it, for example with `render_compact()`. The list
+covers known clients and is a second line of defence. It does not make stored text
+trustworthy.
 
 ## Read-only `is_ready()` check (v8.0.0)
 

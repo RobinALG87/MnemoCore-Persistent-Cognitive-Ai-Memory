@@ -1,6 +1,6 @@
 # Search evaluation
 
-These are local retrieval experiments on a Windows machine, Python 3.12.10. The baseline is [8.3.0 at 51e31f6](https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory/tree/51e31f6), compared against `v8.4.0`. Live MemROI `v9-season1` leaderboard results remain measured on `v8.1.0` (`45.31`, `#1/17` `k=1`, `#3/17` `k=10`); `v8.2.0`–`v8.4.0` have not yet been live-measured on MemROI. Record the commit and any local changes alongside results.
+These are local retrieval experiments on a Windows machine, Python 3.12.10. The baseline is [8.3.0 at 51e31f6](https://github.com/RobinALG87/MnemoCore-Persistent-Cognitive-Ai-Memory/tree/51e31f6), compared against `v8.4.0`. The live MemROI `v9-season1` result is from `v8.4.0` (2026-12-31): an index of `52.65`, first of 15 memory systems at `k=1` and second at `k=10` with the page's default penalty. `v9.0.0` has not been measured there. Record the commit and any local changes alongside results.
 
 ## MemROI search replay
 
@@ -17,7 +17,7 @@ On Unix use `PYTHONPATH=src:../memroi`. Add `--tokens` for token estimates with 
 - To compare exactly the same database bytes, replace `--rebuild` with `--snapshots DIR`. Supply one closed pre-probe database per task, e.g. `DIR/E1-P1/snapshot.db`. The replay copies it to scratch storage. Never supply a database that has seen a later round.
 - Only the last cumulative transcript per probe is read. The script reissues its recorded `memory_search` calls unchanged unless `--cap N` is requested. This fixes the agent's choices, including follow-up questions. It skips other tools.
 - For each probe and field, pool case-folded, whitespace-normalized recorded values marked correct in the published runs. Count a field only if at least one such value occurs with word boundaries in that probe's active history. A hit means a literal value appears in returned content or a later hint. A mention can be coincidental, stale or negated. This proxy cannot establish answer correctness.
-- The [official adapter](https://github.com/sl4m3/memroi/blob/main/docs/MNEMOCORE.md) pins 8.1.0 and serializes Python tool results as JSON. The alternative text column uses framed compact search output. In-process hosts can call `await server.render_compact_search(payload)` after a compact search. The stdio server already renders text. Neither column includes prompt history, generation, other tools or judge calls.
+- The [official adapter](https://github.com/sl4m3/memroi/blob/main/docs/MNEMOCORE.md) pinned 8.1.0 when these runs were made and serialized Python tool results as JSON. It now pins 8.4.0 and uses the framed text. The alternative text column uses framed compact search output. In-process hosts can call `await server.render_compact_search(payload)` after a compact search. The stdio server already renders text. Neither column includes prompt history, generation, other tools or judge calls.
 
 Five repeats, 24 probes each, 234 searches. Token counts use `o200k_base` (`8.3.0` on fixed snapshots; `8.4.0` rebuilt from the public corpus with `--rebuild --tokens`, uncapped).
 
@@ -26,9 +26,9 @@ Five repeats, 24 probes each, 234 searches. Token counts use `o200k_base` (`8.3.
 | 8.3.0 | 427/490 (87.1%) | 477/490 (97.3%) | 883,462 | 746,887 |
 | 8.4.0 | 431/490 (88.0%) | 477/490 (97.3%) | 886,257 | 748,892 |
 
-Rebuilding from the public corpus reproduced the field counts for each version. IDs and timestamps vary across builds, so token counts can differ slightly. Changing the representation from JSON to framed compact text saves about 15.5% of search output in the `8.4.0` replay (`886,257` -> `748,892` tokens; 15.4% on `8.3.0`). The adapter would need to adopt it and be evaluated again. An exploratory 4,000-character cap dropped coverage to 403 first and 467 overall. The default stays unchanged.
+Rebuilding from the public corpus reproduced the field counts for each version. IDs and timestamps vary across builds, so token counts can differ slightly. Changing the representation from JSON to framed compact text saves about 15.5% of search output in the `8.4.0` replay (`886,257` -> `748,892` tokens; 15.4% on `8.3.0`). The adapter has used the framed text since its update to 8.4.0. An exploratory 4,000-character cap dropped coverage to 403 first and 467 overall, and 8.4.0 kept its limit of 6,000 characters. `v9.0.0` uses 4,000 characters by default and chooses passages in another way. This table has not been made again for it.
 
-The [leaderboard](https://huggingface.co/spaces/memroi/memroi-leaderboard) requires live evaluation. With the published 1.8 wrong fields, no unknowns, no build cost and λ = 10, matching 56.83 would require roughly 2.17× agent cost or less, down from 3.41×. Even perfect answers at 3.41× would score about 54.2. See the [score calculation](https://huggingface.co/spaces/memroi/memroi-leaderboard/blob/main/assets/model.js). These are targets, not projected scores.
+The [leaderboard](https://huggingface.co/spaces/memroi/memroi-leaderboard) requires live evaluation. With the 1.4 wrong fields published for 8.4.0, no unknowns, no build cost and λ = 10, matching 56.83 would require roughly 2.36× agent cost or less, down from 2.75×. Perfect answers at 2.75× would score about 60.3. See the [score calculation](https://huggingface.co/spaces/memroi/memroi-leaderboard/blob/main/assets/model.js). These are targets, not projected scores.
 
 ## Local regression checks
 

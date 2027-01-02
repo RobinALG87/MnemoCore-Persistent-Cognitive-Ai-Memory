@@ -1,6 +1,6 @@
-# Memory Lifecycle, Decay, Quarantine & Cryptographic Erasure — v8.4.0
+# Memory Lifecycle, Decay, Quarantine & Cryptographic Erasure — v9.0.0
 
-MnemoCore v8.4.0 replaces legacy spaced repetition with **four explicit, auditable lifecycle and forgetting levers** designed for agent safety, counterfactual quality, and provable GDPR deletion.
+MnemoCore v9.0.0 replaces legacy spaced repetition with **four explicit, auditable lifecycle and forgetting levers** designed for agent safety, counterfactual quality, and provable GDPR deletion.
 
 ---
 
@@ -11,7 +11,7 @@ Before untrusted or noisy text reaches SQLite, `AdmissionFilter` (or `mnemocore-
 - **Secrets & credentials**: Rejects provider API keys, private key headers, bounded-regex URI credentials (ReDoS-safe on multi-hundred-KB payloads), high-entropy tokens, and whitespace-split provider tokens.
 - **Stack traces & raw code dumps**: Rejects uncurated multi-frame tracebacks and high-symbol-ratio code pastes.
 - **Chitchat & length bounds**: Rejects conversational filler and out-of-range inputs (`AdmissionConfig(min_length=8, max_length=8000)`).
-- **Near-duplicate gating**: Compares normalized tokens against up to `dedup_candidate_limit = 200` recent records (`dedup_threshold = 0.88`).
+- **Near-duplicate gating**: Compares normalized tokens against up to `dedup_candidate_limit = 200` recent records (`dedup_threshold = 0.88`). A value that comes back after another one is not a duplicate.
 
 ---
 
@@ -44,6 +44,7 @@ Default per-`MemoryKind` half-lives (only `preference` is non-decaying) are list
 Facts evolve without destroying audit history:
 
 - Calling `await mem.supersede(old_id, "New value", effective_at=...)` closes the old record's `[valid_from, valid_to)` window (`status = MemoryStatus.SUPERSEDED`) and links a `supersedes` edge in `memory_relations`.
+- If the new value is stored already, `SQLiteMemoryStore.supersede_with(scope, old_id, new_id)`, MCP `memory_supersede` with `replacement_id` or `mnemocore supersede OLD --replacement-id NEW` merges the two: the old one is superseded with the content of the new one, and the extra copy is forgotten with the reason `merged into <id>`.
 - Current queries exclude `SUPERSEDED` facts; historical `as_of` / `known_at` queries reconstruct what was true at any point in time.
 
 ### Soft Deletion (`forget()`)
@@ -93,7 +94,7 @@ When soft `forget()` is insufficient and content must be **physically purged fro
 5. **Sidecar scrub, reclaim & atomic swap**: Runs `VACUUM`, `PRAGMA foreign_key_check`, `PRAGMA integrity_check`, `os.fsync`, `0o600` POSIX permissions (`_restrict_file_permissions`), scrubs the `<db>.hybrid.db` projection sidecar atomically before committing the main DB swap, and performs an atomic `os.replace()` over the WAL/SHM-cleared target database. On Windows, when another process has the file open, the rewrite is instead written into the existing file in one SQLite transaction and checkpointed. `os.replace()` swaps the file but does not wipe the old file's disk blocks: the previous database's blocks may remain on the underlying storage until the filesystem reuses them, so full-disk or snapshot-level guarantees need encryption or secure-delete at the storage layer.
 6. **Content-free `ErasureReceipt`**: Appends a content-free `"erased"` entry to `audit_journal` (`journal_seq`, `journal_hash`, `source_sha256`, `replacement_sha256`, `erased_count`, `retained_count`) so the scope's hash chain stays `100%` valid even though plaintext and cryptographic salts are permanently unrecoverable.
 
-**Supersession & derived-memory cascade**: With `cascade=True`, `erase()` removes the bidirectional `supersedes` component and follows all downstream, transitive `derived_from` links — covering both `memory_relations` `derived_from` edges and metadata-only `provenance.derived_from` references — so `remember_derived()` summaries of erased content are erased with their sources. When supersession or derived dependents exist, `cascade=True` is required; otherwise the call fails with "Erasure would leave dependent memories (supersession or derived); pass cascade=True". The derived cascade only goes downstream: erasing a derived summary does not pull in its sources.
+**Supersession & derived-memory cascade**: With `cascade=True`, `erase()` removes the bidirectional `supersedes` component, with the copies that were merged into it, and follows all downstream, transitive `derived_from` links — covering both `memory_relations` `derived_from` edges and metadata-only `provenance.derived_from` references — so `remember_derived()` summaries of erased content are erased with their sources. When supersession or derived dependents exist, `cascade=True` is required; otherwise the call fails with "Erasure would leave dependent memories (supersession or derived); pass cascade=True". The derived cascade only goes downstream: erasing a derived summary does not pull in its sources.
 
 **Reviewed-proposal queue (`review_proposals`)**: `erase()` physically removes proposals in the scope that are linked by memory ID (`target_memory_id`, `applied_memory_id`, or `metadata["review_proposal_id"]`) or match an erased memory's exact content, along with their per-proposal salts (`review_proposal_salts`). To physically wipe unrelated or substring-containing proposals in the scope, call `PersistentProposalQueue.erase_proposals(scope)`.
 

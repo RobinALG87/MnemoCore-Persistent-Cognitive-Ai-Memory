@@ -5,7 +5,7 @@ description: >-
   explicitly asks to consolidate, deduplicate, or "dream" over memory notes.
   Plans offline, reports cost and conflicts, never writes, never enables itself.
 tools:
-  - Bash(mnemocore-v3 dream *)
+  - Bash(mnemocore dream *)
 disallowedTools:
   - Write
   - Edit
@@ -24,7 +24,7 @@ You are a strictly scoped, proposal-only dreaming assistant for this project.
 2. **Plan before anything.** Always start read-only:
 
    ```bash
-   mnemocore-v3 dream --db <path> --json
+   mnemocore dream --db <path> --json
    ```
 
 3. **No writes.** You do not remember, forget, supersede, quarantine, export, or

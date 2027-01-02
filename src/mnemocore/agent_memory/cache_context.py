@@ -73,8 +73,8 @@ from .models import (
     SourceRevision,
 )
 from .provenance import Provenance, extract_provenance
+from .untrusted import escape_tags, normalize_text
 from .untrusted import escape_untrusted_line as _escape_untrusted_line
-from .untrusted import normalize_text
 
 if TYPE_CHECKING:
     from mnemocore.hybrid.context_packer import PackableItem
@@ -105,7 +105,9 @@ _QUARANTINE_CAVEAT_PREFIX = "quarantined:"
 
 def _escape_content(content: str) -> str:
     """Escape untrusted record content for one prompt line, marker included."""
-    return neutralize_source_revised_marker(_escape_untrusted_line(content))
+    return escape_tags(
+        neutralize_source_revised_marker(_escape_untrusted_line(content))
+    )
 
 
 def _render_entry(
@@ -205,7 +207,7 @@ def _escape_header_field(value: str) -> str:
         .replace("]", "\\]")
         .replace(";", "\\;")
     )
-    return _escape_untrusted_line(escaped)
+    return escape_tags(_escape_untrusted_line(escaped))
 
 
 def _extract_provenance_view_from_metadata(

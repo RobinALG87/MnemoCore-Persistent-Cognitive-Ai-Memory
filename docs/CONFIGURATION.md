@@ -1,6 +1,6 @@
-# MnemoCore Configuration — v8.4.0
+# MnemoCore Configuration — v9.0.0
 
-MnemoCore v8.4.0 uses **typed Python dataclasses** and **explicit CLI / MCP flags**. There is no required external daemon config file, Redis/Qdrant connection string, or external API key. The one optional exception is the opt-in dreamer (see [DREAM.md](DREAM.md)), which is off by default and can call an LLM provider (a local Ollama daemon, or a hosted OpenAI-compatible endpoint that needs `OPENAI_API_KEY`) only when you explicitly enable it. See [Environment variables](#environment-variables) for everything the code reads from the environment.
+MnemoCore v9.0.0 uses **typed Python dataclasses** and **explicit CLI / MCP flags**. There is no required external daemon config file, Redis/Qdrant connection string, or external API key. The one optional exception is the opt-in dreamer (see [DREAM.md](DREAM.md)), which is off by default and can call an LLM provider (a local Ollama daemon, or a hosted OpenAI-compatible endpoint that needs `OPENAI_API_KEY`) only when you explicitly enable it. See [Environment variables](#environment-variables) for everything the code reads from the environment.
 
 ---
 
@@ -145,7 +145,9 @@ There is **no `.env` loader**: nothing under `src/mnemocore` reads a `.env` file
 
 | Variable | Read by | Default / behavior |
 | --- | --- | --- |
-| `MNEMOCORE_DREAM` | `DreamSettings.from_env()` (also `mnemocore-v3 dream`) | Master dream switch. Unset means disabled. `1`/`true`/`yes`/`on`/`enabled` enable it; `0`/`false`/`no`/`off`/`disabled`/empty disable it; any other value raises `DreamError`. |
+| `MNEMOCORE_DB` | every `mnemocore` command, `mnemocore-mcp` | The database file when `--db` is not given. Unset or empty means `~/.mnemocore/memory.db`. The Python library and the HTTP API do not read it. See [Which database](CLI.md#which-database). |
+| `MNEMOCORE_TIMEZONE` | `mnemocore recall`, `recall-hook`, `compile-context`, `mnemocore-mcp` | Time zone in which days are counted and shown when `--timezone` is not given: a name such as `Europe/Stockholm`, `local` or `UTC`. Unset or empty means the zone of this computer. The Python library and the HTTP API do not read it and use UTC. |
+| `MNEMOCORE_DREAM` | `DreamSettings.from_env()` (also `mnemocore dream`) | Master dream switch. Unset means disabled. `1`/`true`/`yes`/`on`/`enabled` enable it; `0`/`false`/`no`/`off`/`disabled`/empty disable it; any other value raises `DreamError`. |
 | `MNEMOCORE_DREAM_PROVIDER` | `DreamSettings.from_env()` | `none` (default), `ollama`, or `openai-compat`. |
 | `MNEMOCORE_DREAM_MODEL` | `DreamSettings.from_env()` | Model ID passed to the provider. Unset uses the provider default (`llama3.1:8b` for `ollama`, `gpt-4.1-nano` for `openai-compat`); the `dream` CLI cost estimate falls back to `gpt-4.1-nano`. |
 | `MNEMOCORE_DREAM_MAX_USD` | `DreamSettings.from_env()` | Hard USD ceiling per run (default `0.05`). |
@@ -156,11 +158,11 @@ There is **no `.env` loader**: nothing under `src/mnemocore` reads a `.env` file
 | `MNEMOCORE_DREAM_MAX_CLUSTERS` | `DreamSettings.from_env()` | Maximum clusters per plan (default `200`). |
 | `MNEMOCORE_DREAM_BATCH_SIZE` | `DreamSettings.from_env()` | Clusters per batch (default `16`). |
 | `MNEMOCORE_DREAM_INCLUDE_SUPERSEDED` | `DreamSettings.from_env()` | Also consider `SUPERSEDED` records as candidates (default off). |
-| `MNEMOCORE_DREAM_ALLOW_WRITE` | `DreamSettings.from_env()` | Parsed into `DreamSettings.allow_write` (default off). Reserved: nothing in 8.x writes consolidated memories. |
+| `MNEMOCORE_DREAM_ALLOW_WRITE` | `DreamSettings.from_env()` | Parsed into `DreamSettings.allow_write` (default off). Reserved: nothing writes consolidated memories. |
 | `OPENAI_API_KEY` | `OpenAICompatibleDreamer` | API key for the `openai-compat` dream provider, read when a request is made and no `api_key` was passed to `build_dreamer()` / `OpenAICompatibleDreamer`. Never read unless that provider is actually used. |
-| *(name you choose)* | `mnemocore-v3 export` / `import --signing-key-env VAR` | Holds the HMAC-SHA256 bundle signing key. The docs use `MNEMOCORE_BUNDLE_KEY` by convention; the CLI fails if the named variable is unset or empty. |
+| *(name you choose)* | `mnemocore export` / `import --signing-key-env VAR` | Holds the HMAC-SHA256 bundle signing key. The docs use `MNEMOCORE_BUNDLE_KEY` by convention; the CLI fails if the named variable is unset or empty. |
 
-On Windows, `SystemRoot` is also read to locate system tools when restricting file permissions. It is an OS variable, not a MnemoCore setting. See [DREAM.md](DREAM.md) for the dream switch matrix and [CLI.md](CLI.md) for bundle signing.
+`PATH` is also read, to find Git for `--workspace auto`. See [DREAM.md](DREAM.md) for the dream switch matrix and [CLI.md](CLI.md) for bundle signing.
 
 ---
 
@@ -173,7 +175,7 @@ User-visible defaults and limits, read from code by `scripts/docs/gen_reference.
 | --- | --- | --- |
 | `BinaryHDV` width | 256 bits | `BinaryHDV.bits` |
 | SQLite schema version | 3 | `agent_memory.schema.SCHEMA_VERSION` |
-| Default database path (`mnemocore-v3`, `mnemocore-mcp`) | `mnemocore_v3.db` | `mcp.v3_stdio.DEFAULT_DB_PATH` |
+| Default database path (`mnemocore`, `mnemocore-mcp`) | `~/.mnemocore/memory.db` | `_paths.DEFAULT_DB_PATH` |
 | Candidate budget (default / maximum) | 5000 / 10000 | `hybrid.runtime.DEFAULT_CANDIDATE_BUDGET`, `MAX_CANDIDATE_BUDGET` |
 | Maximum JSON-RPC payload (default) | 1048576 bytes | `mcp.v3_stdio.MAX_PAYLOAD_BYTES` |
 | `compile_context` token budget (default) | 1200 | `AgentMemory.compile_context(token_budget=...)` |
@@ -187,15 +189,15 @@ User-visible defaults and limits, read from code by `scripts/docs/gen_reference.
 
 ---
 
-## CLI (`mnemocore-v3`) & MCP (`mnemocore-mcp`) Flags
+## CLI (`mnemocore`) & MCP (`mnemocore-mcp`) Flags
 
-### Global Scope & Output Flags (`mnemocore-v3`)
+### Global Scope & Output Flags (`mnemocore`)
 
-- `--db DB` — Path to SQLite database (default: `mnemocore_v3.db`)
+- `--db DB` — Path to SQLite database (default: `$MNEMOCORE_DB` or `~/.mnemocore/memory.db`; a file in the working folder is never used on its own, see [Which database](CLI.md#which-database))
 - `--tenant TENANT` — Exact tenant scope ID (default: `local`)
 - `--user USER` — Exact user scope ID (default: `default`)
 - `--agent AGENT` — Exact agent scope ID (default: `default`)
-- `--workspace WORKSPACE` — Optional project/workspace scope ID
+- `--workspace WORKSPACE` — Optional project/workspace scope ID, or `auto` to name it after the Git repository
 - `--json` — Emit machine-readable JSON output
 - `--version` - Print the installed CLI version and exit
 
@@ -203,17 +205,19 @@ Key subcommand flags:
 
 - `recall --limit <N> --kind <kind>` — Pre-truncation `MemoryKind` filter
 - `recall --language <name>` / `compile-context --language <name>` - Search profile; `nordic` links Swedish and Norwegian word forms
+- `recall --timezone <name>` / `recall-hook --timezone <name>` / `compile-context --timezone <name>` - Where days are counted and shown; see [CLI.md](CLI.md#time-zone)
 - `compile-context [--query <text>] [--limit <N>]` — Compile prompt-cache-stable context
 - `quarantine <memory_id> --reason <text>` / `restore <memory_id> [--reason <text>]` / `trace-downstream <memory_id>`
 - `export [--format {json,jsonl}] [--output <path>] [--no-blocks] [--no-utility] [--allow-secrets] [--signing-key-env <VAR>]`
-- `import <bundle_path> [--trust-ledger] [--allow-rescope] [--signing-key-env <VAR>]`
+- `adopt <OLD.db> [--merge] [--allow-secrets]` — Copy an older database file into the one in use
+- `import <bundle_path> [--trust-ledger] [--allow-secrets] [--allow-rescope] [--signing-key-env <VAR>]`
 
 ### Stdio MCP Server Flags (`mnemocore-mcp`)
 
 | Flag | Default | Purpose |
 | --- | --- | --- |
-| `--db`, `--tenant`, `--user`, `--agent`, `--workspace` | `mnemocore_v3.db` / exact scope | Bind single exact `MemoryScope` for the stdio session. |
-| `--allow-write` | `False` | Unlock write tools (`memory_remember`, `memory_supersede`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`, `memory_relation_add`, `memory_relation_invalidate`, `memory_relation_supersede`). |
+| `--db`, `--tenant`, `--user`, `--agent`, `--workspace` | `~/.mnemocore/memory.db` / exact scope | Bind single exact `MemoryScope` for the stdio session. |
+| `--allow-write[=BOOL]` | `False` | Takes `true`, `on`, `1`, `yes`, or `false`, `off`, `0`, `no` and empty; without a value it is on. Unlock write tools (`memory_remember`, `memory_supersede`, `memory_forget`, `memory_quarantine`, `memory_restore`, `memory_revalidate`, `memory_record_outcome`, `memory_block_append`, `memory_block_replace`, `memory_relation_add`, `memory_relation_invalidate`, `memory_relation_supersede`). |
 | `--allow-export` | `False` | Unlock `memory_export` (bundle export). |
 | `--model` | `None` | Optional caller model ID for per-model utility hiding and outcomes. |
 | `--admission {off,content,strict}` | `off` | Pre-write admission filter mode. |
@@ -222,9 +226,10 @@ Key subcommand flags:
 | `--review-max-notes`, `--review-max-input-tokens`, `--review-max-output-tokens`, `--review-max-per-session` | `30`, `6000`, `1200`, `2` | Hard resource budgets for assisted review. |
 | `--candidate-budget` | `5000` | Newest active records kept ready in memory for ranking. Older records are looked up in the database, so they are still found. |
 | `--language {default,en,nordic,no,sv}` | `default` | Search profile: `default`, `en`, `nordic`, `sv` or `no`. The last three are the same profile and link Swedish and Norwegian word forms. |
+| `--timezone NAME` | *(this computer's)* | Where `today` and dates without a time zone are counted and shown: a name such as `Europe/Stockholm`, `local` or `UTC`. Without the option `MNEMOCORE_TIMEZONE` counts, and then the zone of this computer. |
 | `--tools {core,all}` | `core` | Tools listed to the client. `core`: `memory_search`, `memory_get`, `memory_history`, and with `--allow-write` also `memory_remember`, `memory_supersede`, `memory_forget`, `memory_revalidate`, with `--allow-export` also `memory_export`. `all` adds the tools for operators and integrations, and the options that `core` leaves out of the list. The flag shortens the list and is no access control: an unlisted tool can still be called if the other flags permit it, and an unlisted option is still accepted. |
-| `--response-format {full,compact}` | `compact` | Default `memory_search` payload. `compact` leaves out values at their default, component scores and metadata other than provenance. |
-| `--max-total-chars` | `6000` | Characters of stored text in one `memory_search` response, shared by its results. Longer texts are cut to the passages that match best. `0`: no limit. |
+| `--response-format {full,compact}` | `compact` | What the model gets; `memory_search` can choose for itself. `compact`: text with stored text escaped and marked as data, for searches, `memory_get`, `memory_history`, blocks, the compiled context and exports, and a short receipt for writes. Values at their default are left out. `full`: exact JSON with every field, for programs. |
+| `--max-total-chars` | `4000` | Characters of stored text in one `memory_search` response, shared by its results. Longer texts are cut to the passages that match best. `0`: no limit. |
 | `--later-related` | `2` | Per-question cap (`0` to `5`) on indirect newer-update hints in `later_related` (plus up to one newer direct answer per question, capped at `8` total across multi-part queries), on top of `--max-total-chars` (at most 240 characters each). |
 | `--max-payload-bytes` | `1048576` | Maximum JSON-RPC message payload size in bytes (1 MiB). |
 

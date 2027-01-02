@@ -63,9 +63,7 @@ from .sqlite_provenance import (
     _trace_downstream_sqlite,
 )
 from .sqlite_rebuild import _rebuild
-from .sqlite_recall import _apply_hdv_rerank as _recall_apply_hdv_rerank
-from .sqlite_recall import _lexical_candidates, _recall
-from .sqlite_recall import _rows_to_recall_results as _recall_rows_to_recall_results
+from .sqlite_recall import _lexical_candidates, _recall, _recall_keyword_ids
 from .sqlite_relations import (
     MemoryRelation,
     add_relation_sync,
@@ -144,10 +142,19 @@ def _with_conn(
 def _scope_watermark(
     conn: sqlite3.Connection, scope: MemoryScope
 ) -> tuple[int, int, str]:
+    # Mostly the newest events hold one of this scope; only if they do not is the
+    # whole scope read.
     row = conn.execute(
         """
         SELECT
-            COALESCE((SELECT MAX(rowid) FROM memory_events WHERE scope_key = ?), 0),
+            COALESCE(
+                (SELECT MAX(newest.number) FROM (
+                    SELECT rowid AS number, scope_key FROM memory_events
+                    ORDER BY rowid DESC LIMIT 32
+                ) AS newest WHERE newest.scope_key = ?),
+                (SELECT MAX(rowid) FROM memory_events WHERE scope_key = ?),
+                0
+            ),
             (SELECT COUNT(*) FROM memories WHERE scope_key = ? AND status = ?),
             COALESCE((
                 SELECT entry_hash FROM audit_journal
@@ -155,6 +162,7 @@ def _scope_watermark(
             ), '')
         """,
         (
+            scope.scope_key,
             scope.scope_key,
             scope.scope_key,
             MemoryStatus.ACTIVE.value,
@@ -336,38 +344,6 @@ def _compile_context_sqlite(
     except sqlite3.Error as error:
         raise StorageError(f"Failed to compile context in {path}: {error}") from error
     return (results_by_level, revisions)
-
-
-def _apply_hdv_rerank(
-    query: str,
-    rows: list[sqlite3.Row],
-) -> list[sqlite3.Row]:
-    return _recall_apply_hdv_rerank(
-        query,
-        rows,
-        fingerprint_fn=fingerprint_similarity,
-    )
-
-
-def _rows_to_recall_results(
-    path: Path,
-    rows: list[sqlite3.Row],
-    evidence_ids: Mapping[str, tuple[str, ...]],
-    limit: int,
-    *,
-    query: Optional[str] = None,
-    use_hdv_rerank: bool = False,
-) -> list[RecallResult]:
-    return _recall_rows_to_recall_results(
-        path,
-        rows,
-        evidence_ids,
-        limit,
-        query=query,
-        use_hdv_rerank=use_hdv_rerank,
-        fingerprint_fn=fingerprint_similarity,
-        row_to_record_fn=_row_to_lifecycle_record,
-    )
 
 
 class SQLiteMemoryStore:
@@ -613,13 +589,16 @@ class SQLiteMemoryStore:
         kind: Optional[MemoryKind] = None,
         limit: int = 200,
         prefixes: Sequence[str] = (),
+        keyword_ids: Optional[Sequence[str]] = None,
     ) -> builtins.list[MemoryRecord]:
         """Search the whole exact scope for records matching any of *terms*.
 
         Candidate generation for the hybrid runtime, not a ranking: up to
         *limit* content matches plus up to *limit* recall-keyword matches.
         Words that begin with one of *prefixes* match too; without any, longer
-        terms are used as beginnings themselves.
+        terms are used as beginnings themselves. A term of several words matches
+        only where they stand side by side. *keyword_ids*, from
+        :meth:`recall_keyword_ids`, saves reading every record for its keywords.
         """
         return await self._run(
             _lexical_candidates,
@@ -629,7 +608,14 @@ class SQLiteMemoryStore:
             kind=kind,
             limit=limit,
             prefixes=prefixes,
+            keyword_ids=keyword_ids,
         )
+
+    async def recall_keyword_ids(
+        self, scope: MemoryScope, status: MemoryStatus, *, limit: int
+    ) -> builtins.list[str]:
+        """Return up to *limit* ids of the records with write-time recall keywords."""
+        return await self._run(_recall_keyword_ids, scope, status, limit=limit)
 
     async def history(
         self,
@@ -828,6 +814,36 @@ class SQLiteMemoryStore:
             confidence=confidence,
             idempotency_key=idempotency_key,
             hmac_key=self._hmac_key,
+        )
+
+    async def supersede_with(
+        self,
+        scope: MemoryScope,
+        memory_id: str,
+        replacement_id: str,
+        *,
+        effective_at: Optional[str] = None,
+        reason: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> MemoryRecord:
+        """Supersede *memory_id* with the text of another active memory.
+
+        One transaction replaces the old memory and forgets *replacement_id*, so
+        that one active copy is left. It starts to hold at *effective_at*, else when
+        *replacement_id* does, else now.
+        """
+        return await self._run(
+            _supersede,
+            scope,
+            memory_id,
+            "",
+            effective_at=effective_at,
+            reason=reason,
+            metadata=None,
+            confidence=1.0,
+            idempotency_key=idempotency_key,
+            hmac_key=self._hmac_key,
+            merge_id=replacement_id,
         )
 
     async def rebuild(self, scope: MemoryScope) -> int:
@@ -1350,12 +1366,10 @@ class SQLiteMemoryStore:
 
 __all__ = [
     "SQLiteMemoryStore",
-    "_apply_hdv_rerank",
     "_canonical_json",
     "_connect",
     "_initialize_schema",
     "_row_to_lifecycle_record",
-    "_rows_to_recall_results",
     "_thaw_json",
     "fingerprint_similarity",
 ]

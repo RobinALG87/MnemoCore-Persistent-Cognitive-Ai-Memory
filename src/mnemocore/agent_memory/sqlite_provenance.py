@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Optional
 from uuid import uuid4
 
+from .canonical import canonical_sha256
 from .errors import (
     MemoryConflictError,
     MemoryNotFoundError,
@@ -46,6 +47,7 @@ from .provenance import (
 from .sqlite_codecs import _row_to_record, _timestamp_to_storage
 from .sqlite_writes import (
     _canonical_json,
+    _check_retry,
     _connection_scope,
     _next_event_time,
     _remember_on_conn,
@@ -504,12 +506,27 @@ def _remember_derived_sqlite(
         with _connection_scope(path) as connection:
             connection.row_factory = sqlite3.Row
             with write_tx(connection, allow_nested=False):
+                # Effective trust can be capped by a source, and caveats can
+                # be truncated. Keep the requested options for exact retries.
+                options_digest = None
+                if clean_idempotency_key is not None:
+                    if isinstance(caveats, (str, bytes)) or not isinstance(
+                        caveats, Sequence
+                    ):
+                        raise ValidationError("caveats must be a sequence of strings")
+                    options_digest = canonical_sha256(
+                        {
+                            "trust": requested_trust.value,
+                            "origin": origin,
+                            "caveats": list(caveats),
+                        }
+                    )
                 # An idempotency-key replay must map to a remembered event with
                 # the same source set (order-independent) and compatible kind.
                 if clean_idempotency_key is not None:
                     existing = connection.execute(
                         """
-                        SELECT memory_id, event_type FROM memory_events
+                        SELECT memory_id, event_type, payload_json FROM memory_events
                         WHERE scope_key = ? AND idempotency_key = ?
                         """,
                         (scope.scope_key, clean_idempotency_key),
@@ -531,6 +548,16 @@ def _remember_derived_sqlite(
                                 "Idempotency event refers to a missing memory projection"
                             )
                         replay = _row_to_record(path, existing_row)
+                        previous_options = json.loads(existing["payload_json"]).get(
+                            "derived_options_digest"
+                        )
+                        if (
+                            previous_options is not None
+                            and previous_options != options_digest
+                        ):
+                            raise MemoryConflictError(
+                                "idempotency_key replay with different provenance options"
+                            )
                         replay_prov = extract_provenance(replay)
                         replay_sources = (
                             tuple(replay_prov.derived_from)
@@ -547,6 +574,16 @@ def _remember_derived_sqlite(
                                 "idempotency_key replay with a different memory kind "
                                 "is not allowed"
                             )
+                        from .recall_keywords import validate_recall_keywords_metadata
+
+                        _check_retry(
+                            replay,
+                            content,
+                            resolved_kind,
+                            confidence,
+                            validate_recall_keywords_metadata(metadata),
+                            minted=True,
+                        )
                         return replay
 
                 # Re-check that all sources are ACTIVE inside the same transaction.
@@ -598,6 +635,7 @@ def _remember_derived_sqlite(
                     valid_from=None,
                     valid_to=None,
                     minted_provenance=provenance.to_dict(),
+                    derived_options_digest=options_digest,
                     hmac_key=hmac_key,
                 )
 

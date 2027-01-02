@@ -59,7 +59,7 @@ jobs:
     name: v3 Suite (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     needs: lint
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -80,27 +80,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
+      - name: Require SQLite FTS5 for retrieval tests
+        run: python -c "import sqlite3; sqlite3.connect(':memory:').execute('CREATE VIRTUAL TABLE probe USING fts5(content)')"
+
       - name: Prepare tokenizer vocabulary before offline tests
         run: python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
 
       - name: Run v3 test suite
         run: |
-          pytest tests/agent_memory \
-            tests/hybrid \
-            tests/integrations \
-            tests/api \
-            tests/deployment \
-            tests/test_version_contract.py \
-            tests/test_binary_hdv_properties.py \
-            tests/test_security_and_core_properties.py \
-            benchmarks/test_agent_memory_baseline.py \
-            benchmarks/test_public_eval_harness.py \
-            benchmarks/test_longmemeval_retrieval.py \
-            benchmarks/test_source_revision_eval.py \
-            benchmarks/test_asi06_security_eval.py \
-            benchmarks/test_wave2_evals.py \
-            benchmarks/test_aba_comparison_bench.py \
-            benchmarks/test_changed_values_eval.py \
+          pytest tests benchmarks \
             --cov=src/mnemocore \
             --cov-report=xml:coverage-v3.xml \
             --tb=short \
@@ -134,6 +122,9 @@ jobs:
       - name: Build wheel and sdist
         run: |
           python -m pip install --upgrade pip build twine
+          # A nested source tree must never enter the distribution.
+          mkdir -p build/packaging-check/src
+          touch build/packaging-check/src/unrelated.py
           python -m build
           # Metadata regressions must fail here, not at release time.
           python -m twine check dist/*
@@ -142,6 +133,10 @@ jobs:
         run: |
           SDIST=$(ls dist/*.tar.gz)
           tar -tzf "$SDIST" | tee sdist-files.txt
+          if grep -q '^[^/]*/build/' sdist-files.txt; then
+            echo "Unexpected build directory in source distribution"
+            exit 1
+          fi
           grep -q "src/mnemocore/py.typed" sdist-files.txt
           grep -q "src/mnemocore/__init__.py" sdist-files.txt
           grep -q "README.md" sdist-files.txt
@@ -169,13 +164,27 @@ jobs:
         run: |
           python -m venv /tmp/mnemocore-packaging-smoke
           /tmp/mnemocore-packaging-smoke/bin/pip install --upgrade pip
-          /tmp/mnemocore-packaging-smoke/bin/pip install dist/*.whl
+          # A clean install of the core must need no packages from an index.
+          /tmp/mnemocore-packaging-smoke/bin/pip install --no-index dist/*.whl
 
       - name: Resolve expected version from source
         id: version
         run: |
           EXPECTED=$(python -c "import re,pathlib; print(re.search(r'__version__\s*=\s*\"([^\"]+)\"', pathlib.Path('src/mnemocore/_version.py').read_text()).group(1))")
           echo "expected=$EXPECTED" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the 8.4.0 compatibility baseline
+        uses: actions/checkout@v7
+        with:
+          ref: c6189d872a0a6da39d497a547aacb10e94cbe41c
+          path: build/lts-baseline
+          persist-credentials: false
+          sparse-checkout: src
+
+      - name: Verify SQLite upgrade and rollback with the built wheel
+        run: |
+          python -m zipfile -e dist/*.whl build/lts-wheel
+          python scripts/ops/lts_compatibility.py build/lts-baseline/src build/lts-wheel "${{ steps.version.outputs.expected }}"
 
       - name: Verify import surface and version in clean venv
         env:
@@ -201,6 +210,7 @@ jobs:
         env:
           EXPECTED_VERSION: ${{ steps.version.outputs.expected }}
         run: |
+          /tmp/mnemocore-packaging-smoke/bin/mnemocore --version | grep -Fq "$EXPECTED_VERSION"
           /tmp/mnemocore-packaging-smoke/bin/mnemocore-v3 --version
           /tmp/mnemocore-packaging-smoke/bin/mnemocore-cli --version
           /tmp/mnemocore-packaging-smoke/bin/mnemocore-v3 --version | grep -Fq "$EXPECTED_VERSION"
@@ -232,7 +242,7 @@ jobs:
           assert (pathlib.Path(mnemocore.__file__).parent / "py.typed").is_file()
           print("sdist install OK:", mnemocore.__version__)
           PY
-          /tmp/mnemocore-packaging-sdist/bin/mnemocore-v3 --version | grep -Fq "$EXPECTED_VERSION"
+          /tmp/mnemocore-packaging-sdist/bin/mnemocore --version | grep -Fq "$EXPECTED_VERSION"
 
       - name: Upload built distributions
         uses: actions/upload-artifact@v7
@@ -269,12 +279,38 @@ jobs:
         run: bandit -r src/mnemocore -ll --skip B101,B601,B608
 
   # ===========================================================================
-  # BUILD STATUS - Summary Job
+  # Windows-specific storage checks
   # ===========================================================================
+  windows-storage:
+    name: Windows export and storage checks
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pytest pytest-asyncio
+      - name: Exercise Windows ACLs, long paths and WAL cleanup
+        run: >-
+          python -m pytest -q
+          tests/agent_memory/test_storage_security_audit.py
+          tests/agent_memory/test_v3_contract_hardening.py
+          tests/agent_memory/test_proposal_queue_and_flush.py
+          tests/integrations/test_v3_cli.py
+          tests/integrations/test_doctor_deep.py
+          -k "restrict_bundle_file_permissions or cli_export or erase_proposals_physically or doctor_survives_wal_cleanup"
+      - name: Exercise the commands that clients run, in cmd and PowerShell
+        run: >-
+          python -m pytest -q
+          tests/integrations/test_first_minutes.py
+          tests/integrations/test_entry_points.py
+
+  # Aggregate all required jobs.
   build-status:
     name: Build Status
     runs-on: ubuntu-latest
-    needs: [lint, test-v3, packaging-smoke, security]
+    needs: [lint, test-v3, packaging-smoke, security, windows-storage]
     if: always()
     timeout-minutes: 15
     steps:
@@ -301,6 +337,7 @@ jobs:
             "${{ needs.lint.result }}" \
             "${{ needs.test-v3.result }}" \
             "${{ needs.packaging-smoke.result }}" \
+            "${{ needs.windows-storage.result }}" \
             "${{ needs.security.result }}"; do
             if [ "$job" != "success" ]; then
               failed=true

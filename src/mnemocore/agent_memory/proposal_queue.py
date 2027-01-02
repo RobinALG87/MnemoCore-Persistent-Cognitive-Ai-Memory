@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from mnemocore._paths import sqlite_file_uri
+
 from ._util import format_utc_micro
 from .canonical import canonical_sha256
 from .client import SyncAgentMemory, _authorize_proposal_apply
@@ -167,7 +169,7 @@ class PersistentProposalQueue:
         # mode=rw: never create a fresh, unprotected, schema-less database file.
         try:
             conn = sqlite3.connect(
-                f"{self._path.as_uri()}?mode=rw", uri=True, timeout=10
+                sqlite_file_uri(self._path, writable=True), uri=True, timeout=10
             )
         except sqlite3.OperationalError as error:
             raise StorageError(

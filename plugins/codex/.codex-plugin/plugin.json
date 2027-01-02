@@ -1,7 +1,7 @@
 {
   "name": "mnemocore",
-  "version": "8.4.0",
-  "description": "Local-first, zero-dependency bitemporal SQLite memory engine for AI agents. Read-only MCP server by default.",
+  "version": "9.0.0",
+  "description": "Local long-term memory for coding agents: one SQLite file on your machine. Read-only until you turn on saving.",
   "author": {
     "name": "RobinALG87",
     "url": "https://github.com/RobinALG87"
@@ -12,22 +12,27 @@
   "keywords": [
     "memory",
     "sqlite",
-    "bitemporal",
     "mcp",
-    "local-first",
-    "codex",
-    "zero-dependencies"
+    "local-first"
   ],
   "mcpServers": {
     "mnemocore": {
       "command": "uvx",
       "args": [
         "--from",
-        "mnemocore==8.4.0",
-        "mnemocore-mcp",
-        "--db",
-        "./memory.db"
+        "mnemocore==9.0.0",
+        "python",
+        "-I",
+        "-m",
+        "mnemocore",
+        "mcp",
+        "--admission=strict"
+      ],
+      "env_vars": [
+        "MNEMOCORE_DB",
+        "MNEMOCORE_TIMEZONE"
       ]
     }
-  }
+  },
+  "hooks": "./hooks/hooks.json"
 }

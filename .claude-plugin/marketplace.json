@@ -1,0 +1,15 @@
+{
+  "name": "mnemocore",
+  "description": "Local long-term memory for coding agents: one SQLite file on your machine. Read-only until you turn on saving.",
+  "owner": {
+    "name": "RobinALG87",
+    "url": "https://github.com/RobinALG87"
+  },
+  "plugins": [
+    {
+      "name": "mnemocore",
+      "source": "./plugins/claude-code",
+      "description": "Local long-term memory for coding agents: one SQLite file on your machine. Read-only until you turn on saving."
+    }
+  ]
+}

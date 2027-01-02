@@ -1,6 +1,6 @@
-# MnemoCore Architecture — v8.4.0
+# MnemoCore Architecture — v9.0.0
 
-MnemoCore v8.4.0 is a **zero-dependency Python 3.10+ stdlib cognitive memory engine** backed by local SQLite (**Schema v3**). It provides exact multi-tenant scope isolation, bitemporal validity, hybrid lexical + 256-bit binary word-fingerprint (`BinaryHDV`) + associative retrieval, prompt-cache-stable context compilation, counterfactual utility learning, OWASP ASI06 provenance anti-laundering & quarantine forensics, and cryptographic GDPR erasure with zero external services required.
+MnemoCore v9.0.0 is a **zero-dependency Python 3.10+ stdlib cognitive memory engine** backed by local SQLite (**Schema v3**). It provides exact multi-tenant scope isolation, bitemporal validity, hybrid lexical + 256-bit binary word-fingerprint (`BinaryHDV`) + associative retrieval, prompt-cache-stable context compilation, counterfactual utility learning, OWASP ASI06 provenance anti-laundering & quarantine forensics, and cryptographic GDPR erasure with zero external services required.
 
 ---
 
@@ -15,7 +15,7 @@ flowchart TD
     Client["AI Agent / Application"]
     Py["Python API<br/>AgentMemory / SyncAgentMemory / HybridMemoryRuntime"]
     MCP["MCP stdio Server<br/>mnemocore-mcp"]
-    CLI["CLI<br/>mnemocore-v3"]
+    CLI["CLI<br/>mnemocore"]
     HTTP["Optional FastAPI Adapter<br/>mnemocore[server]"]
 
     Client --> Py
@@ -27,7 +27,7 @@ flowchart TD
     CLI --> Py
     HTTP --> Py
 
-    subgraph Engine["Pure-Stdlib Cognitive Engine (v8.x)"]
+    subgraph Engine["Pure-Stdlib Cognitive Engine (v9.x)"]
         Admission["Admission Control<br/>AdmissionFilter"]
         Store["SQLiteMemoryStore<br/>Schema v3 + WAL"]
         Hybrid["HybridRetriever<br/>FTS5 BM25 + ScopedHDVCache + Bitemporal PPR"]
@@ -56,7 +56,7 @@ All state is persisted in a single local SQLite database (`SCHEMA_VERSION = 3`) 
 | Table | Purpose |
 | --- | --- |
 | `memories` | Current memory state (`id`, `scope_key`, `tenant_id`, `user_id`, `agent_id`, `project_id`, `session_id`, `kind`, `content`, `metadata_json`, `status`, `confidence`, `observed_at`, `valid_from`, `valid_to`, `created_at`, `updated_at`). Supersession bookkeeping (`superseded_at`, `previous_valid_to`) lives on `MemoryRecord`, not in this table. |
-| `memory_events` | Immutable append-only event log (`remembered`, `superseded`, `quarantined`, `forgotten`, `restored` are emitted; `reinforced` and `contradicted` are reserved and not emitted in 8.x) guarded by `UPDATE`/`DELETE` triggers. |
+| `memory_events` | Immutable append-only event log (`remembered`, `superseded`, `quarantined`, `forgotten`, `restored` are emitted; `reinforced` and `contradicted` are reserved and not emitted) guarded by `UPDATE`/`DELETE` triggers. |
 | `memory_lifecycle` | Bitemporal event-time and transaction-time intervals (`valid_from`, `valid_to`, `known_from`, `known_to`, `status`) enabling point-in-time (`known_at`, `as_of`) reconstruction. |
 | `memory_fts` | Standalone FTS5 virtual table (`tokenize='unicode61'`, `memory_id UNINDEXED`) with shadow tables for fast BM25 lexical candidate retrieval. |
 | `memory_relations` | Directed typed edges (`supersedes`, `derived_from`, `related`, etc.) scoped per `scope_key`. |
@@ -152,7 +152,8 @@ Every query, index, and trigger enforces exact `scope_key` boundaries (`tenant_i
 | Component | Module | What it does |
 | --- | --- | --- |
 | Retrieval planner | `mnemocore.hybrid.planner` | `plan_retrieval()` produces a `RetrievalPlan` (effective query, intent, entities, `use_ppr`, `use_decay`). Used by `HybridMemoryRuntime.recall_with_plan()`. |
-| Contradiction detection (experimental) | `mnemocore.agent_memory.conflicts` | Import from `mnemocore.experimental`; no shipped surface calls it. `find_contradictions()` (pure) and `detect_contradictions()` (async, scope-checked) flag active stateful memories that a candidate write contradicts, with no LLM. Optional write-time use via `AdmissionConfig(detect_contradictions=True, auto_supersede=True)` in `admit_or_skip()`. |
+| Earlier values | `mnemocore.agent_memory.earlier` | `find_earlier_value()` finds the newest older memory that gives the same thing another stated value, with no LLM and no database access. `remember` (MCP and CLI) names it, `suggest-update` and `doctor --deep` list it, and strict admission uses the same reading to tell a value that comes back from a repeat. |
+| Contradiction detection (experimental) | `mnemocore.agent_memory.conflicts` | Import from `mnemocore.experimental`. `suggest-update` and `doctor --deep` use it for negations only. `find_contradictions()` (pure) and `detect_contradictions()` (async, scope-checked) flag active stateful memories that a candidate write contradicts, with no LLM. Optional write-time use via `AdmissionConfig(detect_contradictions=True, auto_supersede=True)` in `admit_or_skip()`. |
 | Dreamer | `mnemocore.hybrid.dream`, `dream_providers` | Opt-in, budget-bounded consolidation. Deterministic clustering and validation; an optional LLM only proposes. Never writes to storage. See [DREAM.md](DREAM.md). |
 | Onboarding | `mnemocore.onboarding` | `plan_onboarding()` / `apply_onboarding()` turn guided answers into pinned core blocks and seed facts, idempotently. See [ONBOARDING.md](ONBOARDING.md). |
 | Hybrid sidecar | `mnemocore.hybrid.projection_store` | Rebuildable `<db>.hybrid.db` projections (see above). |

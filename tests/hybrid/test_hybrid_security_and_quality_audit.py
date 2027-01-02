@@ -47,11 +47,6 @@ from mnemocore.hybrid.factory import RuntimeFactory
 from mnemocore.hybrid.fts_index import ScopedFTSIndex, fts5_available
 from mnemocore.hybrid.graph_builder import extract_entities, infer_associative_edges
 from mnemocore.hybrid.plans import CognitivePlan, ProposedMemory
-from mnemocore.hybrid.projections import (
-    MemoryTier,
-    rebuild_graph_projection,
-    rebuild_tier_projection,
-)
 from mnemocore.hybrid.query_parser import (
     compile_metadata_filter,
     matches_metadata,
@@ -61,7 +56,6 @@ from mnemocore.hybrid.retrieval import (
     AbstentionConfig,
     BinaryHDV,
     DecayConfig,
-    DeterministicHybridRetriever,
     HybridRetriever,
 )
 from mnemocore.hybrid.runtime import HybridMemoryRuntime, SyncHybridMemoryRuntime
@@ -360,46 +354,6 @@ class TestSleepAuditFixes:
 # ---------------------------------------------------------------------------
 
 
-class TestProjectionsAuditFixes:
-    def test_c3_m6_projections_filter_non_retrievable_dedup_latest_and_skip_bad_edges(
-        self,
-    ) -> None:
-        scope = _scope("alice")
-        r1 = _rec(
-            "r1",
-            "active fact",
-            scope=scope,
-            kind=MemoryKind.FACT,
-            metadata={"related_memory_ids": ["r1", "r2", "", 123, "q1"]},
-        )
-        r2 = _rec(
-            "r2",
-            "active procedure",
-            scope=scope,
-            kind=MemoryKind.PROCEDURE,
-            metadata={"related_memory_ids": "not-a-list"},
-        )
-        q1_old = _rec("q1", "was active", scope=scope, kind=MemoryKind.FACT)
-        q1_new = replace(q1_old, status=MemoryStatus.QUARANTINED)
-        f1 = _rec(
-            "f1",
-            "forgotten observation",
-            scope=scope,
-            kind=MemoryKind.OBSERVATION,
-            status=MemoryStatus.FORGOTTEN,
-        )
-
-        tier = rebuild_tier_projection(scope, [r1, r2, q1_old, q1_new, f1])
-        assert tier.memory_ids(MemoryTier.WARM) == ("r1",)
-        assert tier.memory_ids(MemoryTier.HOT) == ("r2",)
-        assert tier.memory_ids(MemoryTier.COLD) == ()
-
-        graph = rebuild_graph_projection(scope, [r1, r2, q1_old, q1_new, f1])
-        assert graph.node_ids == ("r1", "r2")
-        # Self-loop (r1, r1), quarantined target q1, malformed items, and non-list metadata all skipped
-        assert graph.edges == (("r1", "r2"),)
-
-
 # ---------------------------------------------------------------------------
 # 4. context_packer.py (C-5, H-12, M-8, L-3)
 # ---------------------------------------------------------------------------
@@ -656,10 +610,6 @@ class TestRetrievalAuditFixes:
         r_quarantined = replace(r_active, status=MemoryStatus.QUARANTINED)
         req = RetrievalRequest(scope=scope, query="production key rotation policy")
 
-        assert (
-            DeterministicHybridRetriever().retrieve(req, [r_active, r_quarantined])
-            == ()
-        )
         resp = HybridRetriever().retrieve_with_abstention(
             req, [r_active, r_quarantined]
         )
@@ -673,7 +623,6 @@ class TestRetrievalAuditFixes:
         punct_rec = _rec("p1", "---", scope=scope)
         req = RetrievalRequest(scope=scope, query="???")
 
-        assert DeterministicHybridRetriever().retrieve(req, [punct_rec]) == ()
         resp = HybridRetriever().retrieve_with_abstention(req, [punct_rec])
         assert resp.abstained is True
         assert resp.results == ()

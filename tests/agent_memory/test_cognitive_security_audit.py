@@ -1185,8 +1185,7 @@ class TestClientAndExportsHardening:
         assert "ContextualUtilityScore" not in mnemocore.__all__
         assert agent_memory_pkg.ContextualUtilityScore is ContextualUtilityScore
         assert mnemocore_experimental.ContextualUtilityScore is ContextualUtilityScore
-        with pytest.warns(DeprecationWarning, match="mnemocore.experimental"):
-            assert mnemocore.ContextualUtilityScore is ContextualUtilityScore
+        assert not hasattr(mnemocore, "ContextualUtilityScore")
 
 
 def test_many_marks_on_one_letter_take_linear_time() -> None:
